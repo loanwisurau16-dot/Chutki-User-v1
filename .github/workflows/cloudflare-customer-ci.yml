@@ -1,0 +1,27 @@
+name: Cloudflare Customer Migration CI
+
+on:
+  push:
+    branches:
+      - feature/cloudflare-d1-customer-migration
+  pull_request:
+    branches:
+      - main
+      - feature/cloudflare-d1-customer-migration
+
+jobs:
+  customer-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: TypeScript check
+        run: bun run lint
+      - name: Customer frontend build
+        run: bun run build
+      - name: Worker syntax check
+        run: node --check cloudflare-worker/src/index.js
