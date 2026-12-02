@@ -610,8 +610,9 @@ export default {
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
           const submittedCoupon=String(body.couponCode||"").trim().toUpperCase();
           let couponDiscount=0;
-          if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===String(settings.activeCouponCode||"").toUpperCase() && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
-            couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount||0)*100));
+          const activeCouponCode=String(settings.activeCouponCode||"GOSSAIGAON20").trim().toUpperCase();
+          if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
+            couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
           }
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
