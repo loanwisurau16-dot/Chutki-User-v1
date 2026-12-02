@@ -1,0 +1,41 @@
+name: Validate Cloudflare customer Worker
+
+on:
+  push:
+    branches:
+      - migration/cloudflare-d1-customer-phase1
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  worker-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker JavaScript syntax
+        run: node --check cloudflare/worker.js
+      - name: Verify required customer routes are present
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const source = readFileSync('cloudflare/worker.js', 'utf8');
+          const routes = [
+            '/api/customer/profile',
+            '/api/customer/favorites',
+            '/api/customer/wallet',
+            '/api/customer/wallet/requests',
+            '/api/customer/feedback',
+            '/api/customer/refunds',
+            '/api/customer/membership',
+          ];
+          const missing = routes.filter((route) => !source.includes(route));
+          if (missing.length) {
+            console.error('Missing customer routes:', missing.join(', '));
+            process.exit(1);
+          }
+          console.log('All customer API route declarations found.');
+          NODE
