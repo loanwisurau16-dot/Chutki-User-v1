@@ -306,17 +306,24 @@ export default {
 
         const storedHash = b64(salt) + ":" + b64(passwordHash);
 
-        await env.DB.prepare(`
-          INSERT INTO users
-          (id, email, password_hash, name, phone, role, status)
-          VALUES (?, ?, ?, ?, ?, 'customer', 'active')
-        `).bind(id, email, storedHash, name, phone || null).run();
-
-        return response({
-          success: true,
-          message: "Customer registered successfully",
-          userId: id
-        }, 201);
+        const address = String(body.address || "").trim().slice(0, 240);
+        const lat = Number.isFinite(Number(body.lat)) ? Number(body.lat) : null;
+        const lng = Number.isFinite(Number(body.lng)) ? Number(body.lng) : null;
+        const now = new Date().toISOString();
+        const profile = {name,email,phone:phone||"",address,lat,lng,
+          locationLink:String(body.locationLink||"").slice(0,500),
+          referralCode:"GB"+id.slice(0,6).toUpperCase(),referredBy:"",
+          walletBalance:0,blocked:false,createdAt:Date.now()};
+        const token = await makeToken({id,email,name,role:"customer",token_version:0},env.JWT_SECRET);
+        await env.DB.batch([
+          env.DB.prepare(`INSERT INTO users
+            (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude)
+            VALUES(?,?,?,?,?,'customer','active',?,?)`).bind(id,email,storedHash,name,phone||null,lat,lng),
+          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,0,?)").bind(id,now),
+          env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
+        ]);
+        return response({success:true,message:"Customer registered successfully",token,expiresIn:7200,
+          user:{id,uid:id,email,name,role:"customer"},userId:id},201);
 
       } catch (error) {
         if (error.message && error.message.toLowerCase().includes("unique")) {
@@ -443,6 +450,64 @@ export default {
     success: true,
     user: authResult.user
   });
+    // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
+    if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      try {
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ] = await Promise.all([
+          env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
+          env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
+          env.DB.prepare("SELECT id,type,amount_paise,note,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
+          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status)='approved' ORDER BY name LIMIT 500").all(),
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status)='approved' ORDER BY p.name LIMIT 3000").all(),
+          env.DB.prepare("SELECT id,store_id,rider_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,created_at,updated_at,delivery_latitude,delivery_longitude,transaction_id,payment_reference,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
+          env.DB.prepare("SELECT oi.order_id,oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.customer_id=? ORDER BY o.created_at DESC LIMIT 2000").bind(uid).all(),
+          env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all()
+        ]);
+        if (!user) return response({success:false,message:"Customer account not found"},404);
+        const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+        const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {};
+        for (const s of storesQ.results||[]) stores[s.id]={storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended};
+        for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key||"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
+        for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
+        for (const o of ordersQ.results||[]) orders[o.id]={orderId:o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""};
+        for (const t of txs.results||[]) walletTransactions[t.id]={type:t.type,amount:Number(t.amount_paise)/100,note:t.note||"",createdAt:Date.parse(t.created_at)||Date.now()};
+        for (const s of settingsQ.results||[]) { try { settings[s.key]=JSON.parse(s.value); } catch { settings[s.key]=s.value; } }
+        return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
+          profile:{...profile,name:user.name,email:user.email,phone:user.phone||profile.phone||"",walletBalance:Number(wallet?.balance_paise||0)/100,blocked:user.status==="blocked",restrictionReason:user.restriction_reason||"",restrictionNote:user.restriction_note||"",restrictionExpiresAt:user.restriction_expires_at||null,lat:user.current_latitude??profile.lat??null,lng:user.current_longitude??profile.lng??null},
+          stores,menus,orders,walletTransactions,settings});
+      } catch (error) { return response({success:false,message:"Could not load customer data from shared D1"},500); }
+    }
+
+    if (url.pathname === "/api/customer/profile" && request.method === "PUT") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      try {
+        const body=await request.json(), uid=authResult.user.id, now=new Date().toISOString();
+        const allowed=["name","phone","address","lat","lng","locationLink","favorites","favoriteStores"], patch={};
+        for(const key of allowed) if(Object.prototype.hasOwnProperty.call(body,key)) patch[key]=body[key];
+        if(patch.name!==undefined) patch.name=String(patch.name).trim().slice(0,100);
+        if(patch.phone!==undefined) patch.phone=String(patch.phone).replace(/\\D/g,"").slice(-10);
+        if(patch.address!==undefined) patch.address=String(patch.address).trim().slice(0,240);
+        if(patch.lat!==undefined && patch.lat!==null && !Number.isFinite(Number(patch.lat))) return response({success:false,message:"Invalid latitude"},400);
+        if(patch.lng!==undefined && patch.lng!==null && !Number.isFinite(Number(patch.lng))) return response({success:false,message:"Invalid longitude"},400);
+        const current=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+        const profile={...(current?.value_json?JSON.parse(current.value_json):{}),...patch};
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now),
+          env.DB.prepare("UPDATE users SET name=COALESCE(?,name),phone=COALESCE(?,phone),current_latitude=COALESCE(?,current_latitude),current_longitude=COALESCE(?,current_longitude) WHERE id=? AND role='customer'").bind(patch.name??null,patch.phone??null,patch.lat??null,patch.lng??null,uid)
+        ]);
+        return response({success:true,profile});
+      } catch(error) { return response({success:false,message:"Could not update customer profile"},500); }
+    }
+
 }if (url.pathname === "/api/admin/test" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
 
