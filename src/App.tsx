@@ -43,10 +43,8 @@ import {
   evaluateActionRateLimit,
   evaluateOrderFraudShield,
   evaluateWalletWithdrawalSafety,
-  mapAuthErrorSafe,
   reconcileCartWithCatalog,
   recordRateLimitedAction,
-  requiresStrictEmailVerification,
   sanitizeInputBounded,
   sanitizeStoredCartItems,
   stripForbiddenKeysDeep,
@@ -138,18 +136,10 @@ function loadSavedUsedUtrs(): string[] {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<(CloudflareUser & { displayName?: string; emailVerified?: boolean }) | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [authVerifyTick, setAuthVerifyTick] = useState(0);
-  const [isCheckingVerification, setIsCheckingVerification] = useState(false);
-  const [isResendingVerification, setIsResendingVerification] = useState(false);
-  const [verifyResendCooldownSec, setVerifyResendCooldownSec] = useState(0);
-  const [verifyStatusMsg, setVerifyStatusMsg] = useState('');
-  const [verifyStatusErr, setVerifyStatusErr] = useState('');
-
   const activeUserSnapshot = currentUser;
 
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
-  const needsEmailVerification = false;
 
   // Core Firebase states
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
@@ -610,12 +600,6 @@ export default function App() {
     };
   }, [currentUser?.uid]);
 
-  // Email verification is not currently part of the Cloudflare customer auth contract.
-  useEffect(() => {
-    if (verifyResendCooldownSec <= 0) return undefined;
-    const timer = window.setTimeout(() => setVerifyResendCooldownSec((sec) => Math.max(0, sec - 1)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [verifyResendCooldownSec]);
 
   const navStateRef = useRef({
     isInboxOpen,
@@ -2139,52 +2123,6 @@ export default function App() {
     );
   }, [cachedOrders, showToast]);
 
-  const handleCheckEmailVerified = async () => {
-    const targetUser = currentUser;
-    if (!targetUser) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsCheckingVerification(true);
-    try {
-      if (targetUser.emailVerified) {
-        triggerHaptic('success');
-        showToast('✅ Email verified! Welcome to Chutki.', 'success');
-      } else {
-        triggerHaptic('error');
-        setVerifyStatusErr(
-          'Email is not verified yet. Open the link in your inbox or spam folder first.'
-        );
-      }
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsCheckingVerification(false);
-    }
-  };
-
-  const handleResendVerificationEmail = async () => {
-    const targetUser = currentUser;
-    if (!targetUser || verifyResendCooldownSec > 0) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsResendingVerification(true);
-    try {
-      throw new Error('Email verification is not configured for Cloudflare Customer authentication yet.');
-      triggerHaptic('success');
-      setVerifyResendCooldownSec(60);
-      setVerifyStatusMsg(
-        `Fresh verification link sent to ${targetUser.email || 'your inbox'}.`
-      );
-      showToast('📧 Verification link sent again!', 'success');
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsResendingVerification(false);
-    }
-  };
-
   const handleEnablePush = async () => {
     const res = await enablePushNotifications();
     showToast(res.message, res.granted ? 'success' : 'info');
@@ -2326,20 +2264,6 @@ export default function App() {
           />
         )}
 
-        {authReady && currentUser && needsEmailVerification && (
-          <EmailVerificationScreen
-            brandName={settings.appBrandName || 'Chutki'}
-            userEmail={activeUserSnapshot?.email || ''}
-            isChecking={isCheckingVerification}
-            isResending={isResendingVerification}
-            resendCooldownSec={verifyResendCooldownSec}
-            statusMessage={verifyStatusMsg}
-            statusError={verifyStatusErr}
-            onCheckVerified={() => void handleCheckEmailVerified()}
-            onResendVerification={() => void handleResendVerificationEmail()}
-            onLogout={handleLogout}
-          />
-        )}
 
         {/* HEADER */}
         <header className="app-header">
