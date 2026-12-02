@@ -625,6 +625,11 @@ export default {
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=5) return response({success:false,message:"You already have too many active orders"},409);
           const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs;
+          const otpBytes=crypto.getRandomValues(new Uint32Array(1));
+          const deliveryOtp=String(1000+(otpBytes[0]%9000));
+          const otpDigest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
+          const deliveryOtpHash=Array.from(new Uint8Array(otpDigest)).map(v=>v.toString(16).padStart(2,"0")).join("");
+          const deliveryOtpExpires=new Date(nowMs+24*60*60*1000).toISOString();
           const orderRows=[];
           let first=true, remainingCoupon=couponDiscount;
           for(const group of groups.values()) {
@@ -649,10 +654,10 @@ export default {
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'WALLET_GUARD',NULL,NULL,NULL WHERE (SELECT balance_paise FROM wallet_accounts WHERE customer_id=?) != ?").bind(uid,Number((await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first())?.balance_paise||0)-total));
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:nowIso}),uid,nowIso,nowIso));
           for(const order of orderRows) {
-            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,transaction_id,payment_reference,order_notes) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,mode==="UPI"?utr:"",mode==="UPI"?utr:"",String(body.deliverySlot||"EXPRESS_15").slice(0,60)));
+            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,order_notes) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?)")
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,mode==="UPI"?utr:"",mode==="UPI"?utr:"",String(body.deliverySlot||"EXPRESS_15").slice(0,60)));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
-            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
@@ -668,7 +673,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
