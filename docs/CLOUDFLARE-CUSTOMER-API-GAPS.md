@@ -68,3 +68,24 @@ The checks validate compilation and route declarations, not live API behavior. C
 ## Safety boundary
 
 The production Worker and D1 remain unchanged. All new route code is only in the GitHub migration branch. Read-only SQL probes and `EXPLAIN` statements were used against production D1 to validate query shapes; no customer data was inserted or modified. Firebase imports and runtime listeners still remain in the customer frontend, so this is not a completed migration.
+
+## Checkout schema audit (2026-12-02)
+
+Read-only audit of the currently bound production D1 schema confirmed:
+
+- `orders` has `checkout_request_id`, `payment_method`, `transaction_id`, `customer_address`, `customer_phone`, `delivery_slot`, `discount_paise`, `handling_fee_paise`, and `rider_tip_paise` columns.
+- `customer_checkout_requests` enforces `UNIQUE(customer_id, idempotency_key)`; allowed payment methods in the table constraint are `cod`, `upi`, and `wallet`.
+- A unique partial index prevents duplicate order rows for the same `checkout_request_id` and store.
+- A unique partial index prevents duplicate non-empty UPI transaction IDs.
+- `payments` supports a gateway identifier, gateway payment ID, amount, and pending status.
+- Product approval fields are `available`, `admin_approved`, and `approval_status`; store eligibility fields are `status`, `approved`, and `suspended`.
+
+The current production sample rows are not valid checkout fixtures: the sample store is not approved and is closed; the sample product is not admin-approved and remains pending. These are observations from read-only queries, not changes to production.
+
+### Implementation guardrails
+
+Do not trust client-supplied prices, totals, delivery fees, payment success, stock, store approval, or product approval. UPI orders must remain unpaid/pending until a trusted payment verification process confirms them; a customer-entered UTR is not proof of payment. COD orders may be created as pending payment, but must still pass all stock and eligibility checks. Checkout must use the existing idempotency constraints and handle concurrent stock changes safely. The current `POST /api/orders` handler does not yet meet these requirements and must not be treated as production-ready.
+
+### Latest branch validation
+
+GitHub Actions run `46915369873` for commit `a2d51eb99c47b653c611dc4f4cbaeb75485a5b40` completed with conclusion `success`. This validates the branch's configured build checks; it does not certify live checkout behavior.
