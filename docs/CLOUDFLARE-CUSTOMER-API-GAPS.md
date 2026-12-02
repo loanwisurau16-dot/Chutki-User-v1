@@ -89,3 +89,9 @@ Do not trust client-supplied prices, totals, delivery fees, payment success, sto
 ### Latest branch validation
 
 GitHub Actions run `46915369873` for commit `a2d51eb99c47b653c611dc4f4cbaeb75485a5b40` completed with conclusion `success`. This validates the branch's configured build checks; it does not certify live checkout behavior.
+
+## Customer authentication frontend cutover (branch-only)
+
+The customer AuthScreen now calls the Cloudflare JWT `/api/auth/login` and `/api/auth/register` APIs. The app restores and validates its saved session through `GET /api/auth/me`, listens for the app's auth-changed event, and clears the Cloudflare session on logout. Registration validation now matches the Worker requirement of a 10-character minimum password. Google sign-in is intentionally disabled because there is no Cloudflare Google-token exchange endpoint. Customer password reset is also not offered in this cutover because the existing Worker forgot-password handler is rider-only and must not be reused for customer accounts.
+
+**This is not a deployable full Firebase removal yet.** `src/App.tsx` still imports Firebase Realtime Database and still uses RTDB listeners/writes for catalog, profile, orders, wallet, settings, and other customer state. Switching the login identity to Cloudflare while those paths remain Firebase-backed would leave the customer runtime partially disconnected. Keep this branch in review; do not deploy it as a completed migration. Next work must migrate the RTDB data flows to the corresponding D1 APIs and remove `src/firebase.ts` and the Firebase dependency only after the last import is gone.
