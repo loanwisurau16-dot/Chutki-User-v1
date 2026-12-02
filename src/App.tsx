@@ -2084,7 +2084,7 @@ export default function App() {
       await customerAction('schedule_delete');
       triggerHaptic('warning');
       showToast(
-        '⏳ Account scheduled for auto-deletion in 30 days. You can cancel anytime before then.',
+        '⏳ Account deletion request recorded. Contact support to complete erasure; automatic data purge is not active yet.',
         'info'
       );
     } catch (err) {
