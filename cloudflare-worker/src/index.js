@@ -510,6 +510,146 @@ export default {
       } catch(error) { return response({success:false,message:"Could not update customer profile"},500); }
     }
 
+    // CUSTOMER ACTIONS: all customer-originated writes are authenticated and validated by the Worker.
+    if (url.pathname === "/api/customer/action" && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      const body = await request.json().catch(() => ({}));
+      const action = String(body.action || "");
+      const now = new Date().toISOString();
+      const id = crypto.randomUUID();
+      const getProfile = async () => {
+        const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+        return row?.value_json ? JSON.parse(row.value_json) : {};
+      };
+      const saveProfile = async (profile) => env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now).run();
+      try {
+        if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
+          const profile = await getProfile();
+          if (action === "favorite_item") {
+            const key=String(body.key||"").slice(0,180);
+            if(!key || !/^[A-Za-z0-9_-]+___[A-Za-z0-9_-]+$/.test(key)) return response({success:false,message:"Invalid favorite item"},400);
+            profile.favorites=profile.favorites||{};
+            if(body.enabled===true) profile.favorites[key]=true; else delete profile.favorites[key];
+          } else if (action === "favorite_store") {
+            const key=String(body.storeId||"").slice(0,100);
+            if(!key) return response({success:false,message:"Store is required"},400);
+            profile.favoriteStores=profile.favoriteStores||{};
+            if(body.enabled===true) profile.favoriteStores[key]=true; else delete profile.favoriteStores[key];
+          } else if (action === "profile_patch") {
+            for(const key of ["name","phone","address","lat","lng","locationLink"]) if(Object.prototype.hasOwnProperty.call(body,key)) profile[key]=body[key];
+          } else if (action === "schedule_delete") {
+            profile.deleteScheduledAt=Date.now(); profile.deleteAutoPurgeDays=30;
+          } else {
+            profile.deleteScheduledAt=null; profile.deleteAutoPurgeDays=null;
+          }
+          await saveProfile(profile);
+          if(action==="profile_patch") {
+            await env.DB.prepare("UPDATE users SET name=COALESCE(?,name),phone=COALESCE(?,phone),current_latitude=COALESCE(?,current_latitude),current_longitude=COALESCE(?,current_longitude) WHERE id=? AND role='customer'")
+              .bind(profile.name??null,profile.phone??null,profile.lat??null,profile.lng??null,uid).run();
+          }
+          return response({success:true,profile});
+        }
+
+        if (action === "activate_plus") {
+          const amount=Math.round(Number(body.amount||0)*100);
+          const days=Math.max(1,Math.min(365,Number(body.days||30)));
+          if(!Number.isInteger(amount)||amount<=0) return response({success:false,message:"Invalid plan amount"},400);
+          const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
+            .bind(amount,now,uid,amount).run();
+          if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          const profile=await getProfile();
+          profile.plusActiveUntil=Date.now()+days*86400000;
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Chutki Plus membership','PLUS',?,?,?)").bind(id,uid,amount,id,uid,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now)
+          ]);
+          return response({success:true,plusActiveUntil:profile.plusActiveUntil});
+        }
+
+        if (action === "deposit_request") {
+          const amount=Math.round(Number(body.amount||0)*100);
+          const utr=String(body.utr||"").replace(/\s/g,"").toUpperCase();
+          if(!Number.isInteger(amount)||amount<5000||amount>500000||!/^\d{12}$/.test(utr)) return response({success:false,message:"Invalid deposit amount or UTR"},400);
+          const profile=await getProfile();
+          const prior=await env.DB.prepare("SELECT path FROM admin_documents WHERE path=?").bind("used_utr/"+utr).first();
+          if(prior) return response({success:false,message:"This UTR has already been submitted"},409);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:now}),uid,now,now),
+            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,created_at,updated_at) VALUES(?,?,'DEPOSIT',?,?,'PENDING',?,?)").bind(id,uid,amount,utr,now,now)
+          ]);
+          return response({success:true,requestId:id});
+        }
+
+        if (action === "withdraw_request") {
+          const amount=Math.round(Number(body.amount||0)*100);
+          const upi=String(body.upiId||"").trim().slice(0,120);
+          if(!Number.isInteger(amount)||amount<5000||amount>500000||!upi||upi.length>120) return response({success:false,message:"Invalid withdrawal amount or UPI ID"},400);
+          const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
+            .bind(amount,now,uid,amount).run();
+          if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,?,'WITHDRAWAL',?,?,?)").bind(id,uid,amount,"Withdrawal request to "+upi,id,uid,now),
+            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,admin_note,created_at,updated_at) VALUES(?,?,'WITHDRAWAL',?,'','PENDING',?,?,?)").bind(crypto.randomUUID(),uid,amount,"UPI: "+upi,now,now)
+          ]);
+          return response({success:true});
+        }
+
+        if (action === "refund_request") {
+          const orderId=String(body.orderId||"");
+          const order=await env.DB.prepare("SELECT id,store_id,total_paise,status FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
+          if(!order) return response({success:false,message:"Order not found"},404);
+          const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise:order.total_paise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("refund_requests/"+id,JSON.stringify(payload),uid,now,now).run();
+          return response({success:true,requestId:id});
+        }
+
+        if (action === "feedback") {
+          const subject=String(body.subject||"").trim().slice(0,120), message=String(body.message||"").trim().slice(0,600);
+          if(subject.length<3||message.length<5) return response({success:false,message:"Feedback subject and message are required"},400);
+          const user=await env.DB.prepare("SELECT name,phone FROM users WHERE id=?").bind(uid).first();
+          const payload={id,role:"CUSTOMER",uid,name:user?.name||"",phone:user?.phone||"",subject,message,status:"OPEN",createdAt:Date.now()};
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("feedbacks/"+id,JSON.stringify(payload),uid,now,now).run();
+          return response({success:true,feedbackId:id});
+        }
+
+        if (action === "cancel_order") {
+          const orderId=String(body.orderId||""), reason=String(body.reason||"Ordered by mistake").slice(0,120);
+          const changed=await env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='CUSTOMER',cancel_reason=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=? AND lower(status) IN ('placed','accepted') AND cancellation_locked=0")
+            .bind(reason,orderId,uid).run();
+          if(Number(changed.meta?.changes||0)!==1) return response({success:false,message:"Order can no longer be cancelled"},409);
+          await env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'cancelled',?)").bind(id,orderId,uid,reason).run();
+          return response({success:true});
+        }
+
+        if (action === "tip_order") {
+          const orderId=String(body.orderId||""), amount=Math.round(Number(body.amount||0)*100), payVia=String(body.payVia||"WALLET");
+          if(!Number.isInteger(amount)||amount<500||amount>50000) return response({success:false,message:"Invalid tip amount"},400);
+          const order=await env.DB.prepare("SELECT id,total_paise FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
+          if(!order) return response({success:false,message:"Order not found"},404);
+          if(payVia==="WALLET") {
+            const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,uid,amount).run();
+            if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+            await env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Rider tip','TIP',?,?,?)").bind(id,uid,amount,orderId,uid,now).run();
+          }
+          await env.DB.prepare("UPDATE orders SET total_paise=total_paise+?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=?").bind(amount,orderId,uid).run();
+          const old=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_tips/"+orderId).first();
+          const tip=Number(old?.value_json?JSON.parse(old.value_json).amountPaise:0)+amount;
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_tips/"+orderId,JSON.stringify({amountPaise:tip}),uid,now,now).run();
+          return response({success:true});
+        }
+
+        return response({success:false,message:"Unsupported customer action"},400);
+      } catch (error) {
+        return response({success:false,message:"Customer action failed. No success was reported."},500);
+      }
+    }
+
 if (url.pathname === "/api/admin/test" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
 
