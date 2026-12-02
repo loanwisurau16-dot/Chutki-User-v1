@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
-import { auth, db } from './firebase';
+import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -74,7 +66,7 @@ import {
   checkAccount30DayAutoDeleteStatus,
   prune30DayExpiredOrders,
 } from './utils/dataRetention';
-import { AuthScreen, EmailVerificationScreen } from './components/AuthScreen';
+import { AuthScreen } from './components/AuthScreen';
 import { HomeTab } from './components/HomeTab';
 import { OrdersTab } from './components/OrdersTab';
 import { WalletTab } from './components/WalletTab';
@@ -144,7 +136,7 @@ function loadSavedUsedUtrs(): string[] {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<(CloudflareUser & { displayName?: string; emailVerified?: boolean }) | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authVerifyTick, setAuthVerifyTick] = useState(0);
   const [isCheckingVerification, setIsCheckingVerification] = useState(false);
@@ -153,20 +145,11 @@ export default function App() {
   const [verifyStatusMsg, setVerifyStatusMsg] = useState('');
   const [verifyStatusErr, setVerifyStatusErr] = useState('');
 
-  const activeUserSnapshot = useMemo(() => {
-    void authVerifyTick;
-    if (!currentUser) return null;
-    if (auth.currentUser && auth.currentUser.uid === currentUser.uid) {
-      return auth.currentUser;
-    }
-    return currentUser;
-  }, [authVerifyTick, currentUser]);
+  const activeUserSnapshot = currentUser;
 
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
-  const needsEmailVerification = requiresStrictEmailVerification({
-    user: activeUserSnapshot,
-  });
+  const needsEmailVerification = false;
 
   // Core Firebase states
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
@@ -578,178 +561,61 @@ export default function App() {
     }
   }, [settings]);
 
-  // Auth listener
+  // Restore the Cloudflare JWT session; all customer state is read from the shared D1 API.
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setVerifyStatusMsg('');
-      setVerifyStatusErr('');
-      setVerifyResendCooldownSec(0);
-      setAuthReady(true);
-    });
-    return () => unsub();
+    const saved = cloudflareSession.getUser();
+    if (saved?.role === 'customer') setCurrentUser({ ...saved, displayName: saved.name, emailVerified: true });
+    setAuthReady(true);
   }, []);
 
   useEffect(() => {
+    if (!currentUser?.uid) return;
+    let cancelled = false;
+    let inFlight = false;
+    const syncCustomer = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        const snapshot = await getCustomerBootstrap();
+        if (cancelled) return;
+        const profile = snapshot.profile as CustomerProfile;
+        setCustomerProfile(profile);
+        setStores(snapshot.stores as Record<string, Store>);
+        setAllMenus(snapshot.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
+        setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+        setWalletTransactions(snapshot.walletTransactions as Record<string, WalletTransaction>);
+        setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
+        const extra = snapshot as CustomerBootstrap & {
+          deliveryPartners?: Record<string, DeliveryPartner>;
+          feedbacks?: Record<string, FeedbackItem>;
+        };
+        setDeliveryPartners(extra.deliveryPartners || {});
+        setMyFeedbacks(extra.feedbacks || {});
+        ordersHydratedRef.current = true;
+      } catch (error) {
+        if (!cancelled && error instanceof Error && /401|403|session/i.test(error.message)) {
+          cloudflareSession.clear();
+          setCurrentUser(null);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    void syncCustomer();
+    const timer = window.setInterval(() => void syncCustomer(), 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      ordersHydratedRef.current = false;
+    };
+  }, [currentUser?.uid]);
+
+  // Email verification is not currently part of the Cloudflare customer auth contract.
+  useEffect(() => {
     if (verifyResendCooldownSec <= 0) return undefined;
-    const timer = window.setTimeout(() => {
-      setVerifyResendCooldownSec((sec) => Math.max(0, sec - 1));
-    }, 1000);
+    const timer = window.setTimeout(() => setVerifyResendCooldownSec((sec) => Math.max(0, sec - 1)), 1000);
     return () => window.clearTimeout(timer);
   }, [verifyResendCooldownSec]);
-
-  // Refs for diffing push notifications cleanly without duplicate triggers
-  const orderSnapshotRef = useRef<Record<string, OrderSnapshotState> | null>(null);
-  const ordersHydratedRef = useRef<boolean>(false);
-  const prevUidForSnapshotRef = useRef<string | null>(null);
-  const walletKeysRef = useRef<Set<string> | null>(null);
-  const lastAnnouncementRef = useRef<string | null>(null);
-
-  // Global public real-time RTDB listeners (syncs live stores, menus, settings)
-  useEffect(() => {
-    const unsubs: Array<() => void> = [];
-
-    unsubs.push(
-      onValue(ref(db, 'admin/settings'), (snap) => {
-        const s = snap.val() as AdminSettings | null;
-        if (s && Object.keys(s).length > 0) {
-          setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...s }));
-          const activeAnn =
-            s.announcementActive && s.announcementText ? s.announcementText : '';
-          if (
-            lastAnnouncementRef.current !== null &&
-            activeAnn &&
-            activeAnn !== lastAnnouncementRef.current
-          ) {
-            pushNotification(
-              {
-                id: `promo_${Date.now()}`,
-                title: '📢 Chutki Offer Alert',
-                body: activeAnn,
-                tag: 'gb-announcement',
-                type: 'PROMO',
-                targetTab: 'home',
-                createdAt: Date.now(),
-                read: false,
-              },
-              true
-            );
-          }
-          lastAnnouncementRef.current = activeAnn;
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'restaurants'), (snap) => {
-        const val = snap.val() as Record<string, Store> | null;
-        if (val && Object.keys(val).length > 0) {
-          setStores(val);
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'menus'), (snap) => {
-        const val = snap.val() as Record<
-          string,
-          Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>
-        > | null;
-        if (val && Object.keys(val).length > 0) {
-          setAllMenus(val);
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'deliveryPartners'), (snap) => {
-        const val = snap.val() as Record<string, DeliveryPartner> | null;
-        if (val && Object.keys(val).length > 0) {
-          setDeliveryPartners(val);
-        }
-      })
-    );
-
-    return () => {
-      unsubs.forEach((fn) => fn());
-    };
-  }, [pushNotification]);
-
-  // Authenticated customer-specific real-time listeners
-  useEffect(() => {
-    if (!currentUser || needsEmailVerification) return;
-    const uid = currentUser.uid;
-    orderSnapshotRef.current = null;
-    walletKeysRef.current = null;
-
-    const unsubs: Array<() => void> = [];
-
-    unsubs.push(
-      onValue(ref(db, `customers/${uid}`), (snap) => {
-        const data = (snap.val() || {}) as CustomerProfile;
-        if (!data.referralCode) {
-          const code = 'GB' + uid.slice(0, 6).toUpperCase();
-          void set(ref(db, `customers/${uid}/referralCode`), code);
-          data.referralCode = code;
-        }
-        setCustomerProfile(data);
-        if (data.lat && data.lng) {
-          setDetectedLat(data.lat);
-          setDetectedLng(data.lng);
-          setDetectedLocationLink(data.locationLink || '');
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, `walletTransactions/${uid}`), (snap) => {
-        const txMap = (snap.val() || {}) as Record<string, WalletTransaction>;
-        setWalletTransactions(txMap);
-
-        const keys = new Set(Object.keys(txMap));
-        if (walletKeysRef.current !== null) {
-          const newAlerts = detectWalletNotificationEvents(
-            walletKeysRef.current,
-            txMap
-          );
-          newAlerts.forEach((n) => pushNotification(n, true));
-        }
-        walletKeysRef.current = keys;
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'feedbacks'), (snap) => {
-        const allFb = (snap.val() || {}) as Record<string, FeedbackItem>;
-        const mine: Record<string, FeedbackItem> = {};
-        Object.entries(allFb).forEach(([id, f]) => {
-          if (f.uid === uid) mine[id] = f;
-        });
-        setMyFeedbacks(mine);
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'orders'), (snap) => {
-        const allOrd = (snap.val() || {}) as Record<
-          string,
-          Omit<OrderRecord, 'orderId'>
-        >;
-        const mine: Record<string, Omit<OrderRecord, 'orderId'>> = {};
-        Object.entries(allOrd).forEach(([id, o]) => {
-          if (o.customerUid === uid) mine[id] = o;
-        });
-        ordersHydratedRef.current = true;
-        const { retainedOrders } = prune30DayExpiredOrders(mine);
-        setCachedOrders(retainedOrders);
-      })
-    );
-
-    return () => {
-      ordersHydratedRef.current = false;
-      unsubs.forEach((fn) => fn());
-    };
-  }, [currentUser, needsEmailVerification, pushNotification]);
 
   const navStateRef = useRef({
     isInboxOpen,
@@ -2511,7 +2377,8 @@ export default function App() {
     setWalletTransactions({});
     setMyFeedbacks({});
     if (currentUser) {
-      void signOut(auth);
+      cloudflareSession.clear();
+      setCurrentUser(null);
     }
     triggerHaptic('tap');
     showToast('👋 Signed out successfully.', 'info');
@@ -2607,9 +2474,7 @@ export default function App() {
     setVerifyStatusErr('');
     setIsCheckingVerification(true);
     try {
-      await targetUser.reload();
-      setAuthVerifyTick((t) => t + 1);
-      if (auth.currentUser?.emailVerified) {
+      if (targetUser.emailVerified) {
         triggerHaptic('success');
         showToast('✅ Email verified! Welcome to Chutki.', 'success');
       } else {
@@ -2633,7 +2498,7 @@ export default function App() {
     setVerifyStatusErr('');
     setIsResendingVerification(true);
     try {
-      await sendEmailVerification(targetUser);
+      throw new Error('Email verification is not configured for Cloudflare Customer authentication yet.');
       triggerHaptic('success');
       setVerifyResendCooldownSec(60);
       setVerifyStatusMsg(
@@ -2665,7 +2530,7 @@ export default function App() {
       return;
     }
     try {
-      await sendPasswordResetEmail(auth, targetEmail);
+      await cloudflareRequest('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: targetEmail }) });
       showToast(`📧 Password reset link sent to ${targetEmail}`, 'success');
     } catch {
       showToast('Could not send reset email right now. Try again shortly.', 'danger');
@@ -2777,6 +2642,7 @@ export default function App() {
             referrerBonus={referrerBonus}
             refereeBonus={refereeBonus}
             showToast={showToast}
+            onAuthSuccess={(user) => setCurrentUser({ ...user, displayName: user.name, emailVerified: true })}
             onDetectedGps={(lat, lng, link) => {
               setDetectedLat(lat);
               setDetectedLng(lng);
