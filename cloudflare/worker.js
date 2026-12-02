@@ -3149,6 +3149,259 @@ if (
     }
 
 
+
+    // CUSTOMER PROFILE: only the authenticated customer's own profile is accessible.
+    if (url.pathname === "/api/customer/profile" && request.method === "GET") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const profile = await env.DB.prepare(
+          "SELECT u.id,u.name,u.email,u.phone,u.current_latitude,u.current_longitude,cp.address,cp.location_link,cp.referral_code,cp.referred_by FROM users u LEFT JOIN customer_profiles cp ON cp.customer_id=u.id WHERE u.id=? LIMIT 1"
+        ).bind(a.user.id).first();
+        if (!profile) return response({ success: false, message: "Customer profile not found" }, 404);
+        return response({ success: true, profile });
+      } catch {
+        return response({ success: false, message: "Could not load customer profile" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/customer/profile" && request.method === "PUT") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const body = await request.json();
+        const name = String(body.name || "").trim().slice(0, 100);
+        const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
+        const address = String(body.address || "").trim().slice(0, 500);
+        const locationLink = String(body.location_link || "").trim().slice(0, 500);
+        const lat = body.latitude == null ? null : Number(body.latitude);
+        const lng = body.longitude == null ? null : Number(body.longitude);
+        if (name.length < 2 || phone.length !== 10 || address.length < 5) {
+          return response({ success: false, message: "Name, 10-digit mobile number and delivery address are required" }, 400);
+        }
+        if ((lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+            (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) ||
+            ((lat === null) !== (lng === null))) {
+          return response({ success: false, message: "Delivery coordinates are invalid" }, 400);
+        }
+        const duplicate = await env.DB.prepare("SELECT id FROM users WHERE phone=? AND id<>? LIMIT 1").bind(phone, a.user.id).first();
+        if (duplicate) return response({ success: false, message: "This mobile number is already registered" }, 409);
+        await env.DB.batch([
+          env.DB.prepare("UPDATE users SET name=?,phone=?,current_latitude=?,current_longitude=? WHERE id=? AND role='customer'").bind(name, phone, lat, lng, a.user.id),
+          env.DB.prepare("INSERT INTO customer_profiles (customer_id,address,location_link,updated_at) VALUES (?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=CURRENT_TIMESTAMP").bind(a.user.id, address, locationLink)
+        ]);
+        return response({ success: true, message: "Customer profile updated" });
+      } catch {
+        return response({ success: false, message: "Could not update customer profile" }, 500);
+      }
+    }
+
+    // CUSTOMER FAVORITES.
+    if (url.pathname === "/api/customer/favorites" && request.method === "GET") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const [products, stores] = await Promise.all([
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.image_key,p.category,p.stock FROM customer_favorites f JOIN products p ON p.id=f.product_id JOIN stores s ON s.id=p.store_id WHERE f.customer_id=? AND p.active=1 AND p.available=1 AND p.admin_approved=1 AND lower(COALESCE(p.approval_status,''))='approved' AND p.stock>0 AND s.status='active' AND s.approved=1 AND s.suspended=0 ORDER BY f.created_at DESC").bind(a.user.id).all(),
+          env.DB.prepare("SELECT s.id,s.name,s.address,s.image_url,s.is_open FROM customer_store_favorites f JOIN stores s ON s.id=f.store_id WHERE f.customer_id=? AND s.status='active' AND s.approved=1 AND s.suspended=0 ORDER BY f.created_at DESC").bind(a.user.id).all()
+        ]);
+        return response({ success: true, products: products.results || [], stores: stores.results || [] });
+      } catch {
+        return response({ success: false, message: "Could not load favorites" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/customer/favorites" && request.method === "POST") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const body = await request.json();
+        const type = String(body.type || "product").toLowerCase();
+        const itemId = String(body.item_id || "").trim();
+        if (!itemId || itemId.length > 128 || !["product", "store"].includes(type)) {
+          return response({ success: false, message: "Valid favorite type and item ID are required" }, 400);
+        }
+        if (type === "product") {
+          const item = await env.DB.prepare("SELECT p.id FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.active=1 AND p.available=1 AND p.admin_approved=1 AND lower(COALESCE(p.approval_status,''))='approved' AND p.stock>0 AND s.status='active' AND s.approved=1 AND s.suspended=0 LIMIT 1").bind(itemId).first();
+          if (!item) return response({ success: false, message: "Product is unavailable" }, 404);
+          await env.DB.prepare("INSERT OR IGNORE INTO customer_favorites (customer_id,product_id) VALUES (?,?)").bind(a.user.id, itemId).run();
+        } else {
+          const item = await env.DB.prepare("SELECT id FROM stores WHERE id=? AND status='active' AND approved=1 AND suspended=0 LIMIT 1").bind(itemId).first();
+          if (!item) return response({ success: false, message: "Store is unavailable" }, 404);
+          await env.DB.prepare("INSERT OR IGNORE INTO customer_store_favorites (customer_id,store_id) VALUES (?,?)").bind(a.user.id, itemId).run();
+        }
+        return response({ success: true, message: "Favorite saved" });
+      } catch {
+        return response({ success: false, message: "Could not save favorite" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/customer/favorites" && request.method === "DELETE") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const body = await request.json();
+        const type = String(body.type || "product").toLowerCase();
+        const itemId = String(body.item_id || "").trim();
+        if (!itemId || !["product", "store"].includes(type)) {
+          return response({ success: false, message: "Valid favorite type and item ID are required" }, 400);
+        }
+        const table = type === "store" ? "customer_store_favorites" : "customer_favorites";
+        const column = type === "store" ? "store_id" : "product_id";
+        await env.DB.prepare("DELETE FROM " + table + " WHERE customer_id=? AND " + column + "=?").bind(a.user.id, itemId).run();
+        return response({ success: true, message: "Favorite removed" });
+      } catch {
+        return response({ success: false, message: "Could not remove favorite" }, 500);
+      }
+    }
+
+    // CUSTOMER WALLET: customer can read ledger and submit requests, never edit balance.
+    if (url.pathname === "/api/customer/wallet" && request.method === "GET") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const [account, transactions, requests] = await Promise.all([
+          env.DB.prepare("SELECT balance_paise,updated_at FROM wallet_accounts WHERE customer_id=? LIMIT 1").bind(a.user.id).first(),
+          env.DB.prepare("SELECT id,type,amount_paise,note,reference_type,reference_id,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(a.user.id).all(),
+          env.DB.prepare("SELECT id,type,amount_paise,utr,status,admin_note,created_at,updated_at,payout_upi_id FROM wallet_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(a.user.id).all()
+        ]);
+        return response({ success: true, balance_paise: Number(account?.balance_paise || 0), updated_at: account?.updated_at || null, transactions: transactions.results || [], requests: requests.results || [] });
+      } catch {
+        return response({ success: false, message: "Could not load wallet" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/customer/wallet/requests" && request.method === "POST") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const body = await request.json();
+        const type = String(body.type || "").toUpperCase();
+        const amount = Number(body.amount_paise);
+        const utr = String(body.utr || "").trim().slice(0, 64);
+        const upi = String(body.payout_upi_id || "").trim().slice(0, 120);
+        if (!["DEPOSIT", "WITHDRAWAL"].includes(type) || !Number.isSafeInteger(amount) || amount < 100 || amount > 10000000) {
+          return response({ success: false, message: "Valid wallet request and amount are required (₹1 to ₹1,00,000)" }, 400);
+        }
+        if (type === "DEPOSIT" && !/^[A-Za-z0-9-]{6,64}$/.test(utr)) {
+          return response({ success: false, message: "Enter a valid UPI transaction reference (UTR)" }, 400);
+        }
+        if (type === "WITHDRAWAL" && !/^[A-Za-z0-9._-]{2,80}@[A-Za-z0-9.-]{2,40}$/.test(upi)) {
+          return response({ success: false, message: "Enter a valid payout UPI ID" }, 400);
+        }
+        if (type === "WITHDRAWAL") {
+          const funds = await env.DB.prepare("SELECT COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0) AS available_paise").bind(a.user.id, a.user.id).first();
+          if (Number(funds?.available_paise || 0) < amount) return response({ success: false, message: "Insufficient available wallet balance" }, 409);
+        }
+        const id = crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO wallet_requests (id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id, a.user.id, type, amount, utr, upi).run();
+        return response({ success: true, request_id: id, message: "Wallet request submitted for Admin review" }, 201);
+      } catch {
+        return response({ success: false, message: "Could not submit wallet request" }, 500);
+      }
+    }
+
+    // CUSTOMER FEEDBACK.
+    if (url.pathname === "/api/customer/feedback" && request.method === "GET") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const result = await env.DB.prepare("SELECT id,subject,message,status,admin_reply,created_at,updated_at FROM customer_feedback WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(a.user.id).all();
+        return response({ success: true, feedback: result.results || [] });
+      } catch {
+        return response({ success: false, message: "Could not load customer feedback" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/customer/feedback" && request.method === "POST") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const body = await request.json();
+        const subject = String(body.subject || "").trim().slice(0, 120);
+        const message = String(body.message || "").trim().slice(0, 2000);
+        if (subject.length < 3 || message.length < 10) return response({ success: false, message: "Subject and a message of at least 10 characters are required" }, 400);
+        const id = crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO customer_feedback (id,customer_id,subject,message,status,created_at,updated_at) VALUES (?,?,?,?,'OPEN',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id, a.user.id, subject, message).run();
+        return response({ success: true, feedback_id: id, message: "Feedback submitted" }, 201);
+      } catch {
+        return response({ success: false, message: "Could not submit feedback" }, 500);
+      }
+    }
+
+    // CUSTOMER REFUND REQUESTS: never credit wallet or mark a refund paid from this endpoint.
+    if (url.pathname === "/api/customer/refunds" && request.method === "GET") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const result = await env.DB.prepare("SELECT id,order_id,amount_paise,reason,status,admin_note,created_at,updated_at FROM refund_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(a.user.id).all();
+        return response({ success: true, refunds: result.results || [] });
+      } catch {
+        return response({ success: false, message: "Could not load refund requests" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/customer/refunds" && request.method === "POST") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const body = await request.json();
+        const orderId = String(body.order_id || "").trim();
+        const reason = String(body.reason || "").trim().slice(0, 1000);
+        if (!orderId || orderId.length > 128 || reason.length < 10) return response({ success: false, message: "Order ID and a reason of at least 10 characters are required" }, 400);
+        const order = await env.DB.prepare("SELECT id,total_paise,status,payment_status FROM orders WHERE id=? AND customer_id=? LIMIT 1").bind(orderId, a.user.id).first();
+        if (!order) return response({ success: false, message: "Order not found" }, 404);
+        const status = String(order.status || "").toLowerCase();
+        const payment = String(order.payment_status || "").toLowerCase();
+        if (!["delivered", "cancelled"].includes(status) || !["paid", "success", "completed"].includes(payment)) {
+          return response({ success: false, message: "Refund request is available only for paid delivered or cancelled orders" }, 409);
+        }
+        const existing = await env.DB.prepare("SELECT id FROM refund_requests WHERE order_id=? AND status IN ('PENDING','APPROVED') LIMIT 1").bind(orderId).first();
+        if (existing) return response({ success: false, message: "A refund request is already active for this order" }, 409);
+        const id = crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO refund_requests (id,order_id,customer_id,amount_paise,reason,status,created_at,updated_at) VALUES (?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id, orderId, a.user.id, Number(order.total_paise || 0), reason).run();
+        return response({ success: true, refund_id: id, amount_paise: Number(order.total_paise || 0), message: "Refund request submitted for Admin review" }, 201);
+      } catch {
+        return response({ success: false, message: "Could not submit refund request" }, 500);
+      }
+    }
+
+    // CUSTOMER MEMBERSHIP: read-only entitlement.
+    if (url.pathname === "/api/customer/membership" && request.method === "GET") {
+      const a = await getAuthUser(request, env);
+      if (a.error) return a.error;
+      const denied = checkRole(a.user, ["customer"]);
+      if (denied) return denied;
+      try {
+        const membership = await env.DB.prepare("SELECT plan_code,starts_at,expires_at,status,updated_at FROM customer_memberships WHERE customer_id=? AND status='ACTIVE' AND expires_at>CURRENT_TIMESTAMP ORDER BY expires_at DESC LIMIT 1").bind(a.user.id).first();
+        return response({ success: true, membership: membership || null });
+      } catch {
+        return response({ success: false, message: "Could not load membership" }, 500);
+      }
+    }
+
     return response({
       success: false,
       message: "API endpoint not found"
