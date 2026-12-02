@@ -1,15 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  GoogleAuthProvider,
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithCredential,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-} from 'firebase/auth';
-import { get, push, ref, runTransaction, set } from 'firebase/database';
-import { auth, db } from '../firebase';
+import { customerLogin, customerRegister, cloudflareRequest, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -60,6 +50,7 @@ interface AuthScreenProps {
   detectedLat: number | null;
   detectedLng: number | null;
   detectedLocationLink: string;
+  onAuthSuccess: (user: CloudflareUser) => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
@@ -72,6 +63,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   detectedLat,
   detectedLng,
   detectedLocationLink,
+  onAuthSuccess,
 }) => {
   const [authTab, setAuthTab] = useState<'login' | 'signup'>('login');
   const [authError, setAuthError] = useState('');
@@ -129,7 +121,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     setIsSubmitting(true);
     try {
-      await signInWithEmailAndPassword(auth, email, loginPassword);
+      const result = await customerLogin(email, loginPassword);
+      onAuthSuccess(result.user);
       const reset = recordAuthAttemptState(authGuard, true);
       setAuthGuard(reset);
       saveAuthGuard(reset);
@@ -159,7 +152,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     setIsSubmitting(true);
     try {
-      await sendPasswordResetEmail(auth, email);
+      await cloudflareRequest('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
       triggerHaptic('success');
       showToast(`📧 Password reset link sent to ${email}! Check inbox/spam.`, 'success');
     } catch (err) {
@@ -237,71 +230,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     setIsSubmitting(true);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, email, signupPassword);
-      const newUid = cred.user.uid;
-      const myRefCode = 'GB' + newUid.slice(0, 6).toUpperCase();
-      let initialWallet = 0;
-
-      if (refCodeInput && refCodeInput !== myRefCode && allowReferrals) {
-        try {
-          const allCustSnap = await get(ref(db, 'customers'));
-          const allCust = (allCustSnap.val() || {}) as Record<string, { referralCode?: string }>;
-          const referrerEntry = Object.entries(allCust).find(
-            ([uid, c]) =>
-              uid !== newUid &&
-              (c.referralCode || 'GB' + uid.slice(0, 6).toUpperCase()) === refCodeInput
-          );
-          if (referrerEntry) {
-            const [refUid] = referrerEntry;
-            initialWallet = refereeBonus;
-            if (referrerBonus > 0) {
-              await runTransaction(ref(db, `customers/${refUid}/walletBalance`), (bal) =>
-                Number(bal || 0) + referrerBonus
-              );
-              await push(ref(db, `walletTransactions/${refUid}`), {
-                type: 'CREDIT',
-                amount: referrerBonus,
-                note: `Referral bonus for inviting ${name}`,
-                createdAt: Date.now(),
-              });
-            }
-          }
-        } catch {
-          // Ignore referral lookup failure
-        }
-      }
-
-      await set(ref(db, 'customers/' + newUid), {
-        name,
-        email,
-        phone,
-        address,
-        lat: detectedLat || null,
-        lng: detectedLng || null,
-        locationLink: detectedLocationLink || '',
-        referralCode: myRefCode,
-        referredBy: refCodeInput && refCodeInput !== myRefCode ? refCodeInput : '',
-        walletBalance: initialWallet,
-        blocked: false,
-        createdAt: Date.now(),
+      const result = await customerRegister({
+        name, email, password: signupPassword, phone, address,
+        lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
+        referralCode: refCodeInput,
       });
-
-      if (initialWallet > 0) {
-        await push(ref(db, `walletTransactions/${newUid}`), {
-          type: 'CREDIT',
-          amount: initialWallet,
-          note: `Welcome Referral Bonus (${refCodeInput})`,
-          createdAt: Date.now(),
-        });
-      }
-
-      try {
-        await sendEmailVerification(cred.user);
-        triggerHaptic('success');
-        showToast('📧 Verification link sent to your email inbox!', 'success');
-      } catch {
-        showToast('Account created! Tap Resend Email to verify your inbox.', 'info');
-      }
+      onAuthSuccess(result.user);
+      triggerHaptic('success');
+      showToast('Account created successfully!', 'success');
     } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'signup'));
     } finally {
@@ -310,90 +246,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
-    setAuthError('');
-    triggerHaptic('tap');
-    setIsSubmitting(true);
-
-    const isNativeApk =
-      (typeof (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor !== 'undefined' &&
-        Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.())) ||
-      window.location.protocol === 'capacitor:' ||
-      window.location.hostname === 'localhost';
-
-    try {
-      let idToken: string | undefined;
-
-      if (isNativeApk) {
-        // Native Google Play Services Account Chooser on Android Phone
-        const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
-        GoogleAuth.initialize({
-          clientId: GOOGLE_WEB_CLIENT_ID,
-          scopes: ['profile', 'email'],
-          grantOfflineAccess: true,
-        });
-        const googleUser = await GoogleAuth.signIn();
-        idToken = googleUser?.authentication?.idToken;
-
-        if (!idToken) {
-          throw new Error('Google token receive nahi hua. Kripya dobara koshish karein.');
-        }
-
-        const credential = GoogleAuthProvider.credential(idToken);
-        await signInWithCredential(auth, credential);
-      } else {
-        // Desktop / PWA Web Browser Popup
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        await signInWithPopup(auth, provider);
-      }
-
-      const user = auth.currentUser;
-      if (user) {
-        const uid = user.uid;
-        const custRef = ref(db, `customers/${uid}`);
-        const snap = await get(custRef);
-
-        if (!snap.exists()) {
-          const myRefCode = 'GB' + uid.slice(0, 6).toUpperCase();
-          const fallbackName = sanitizeInputBounded(
-            user.displayName || user.email?.split('@')[0] || 'Gossaigaon Customer',
-            80
-          );
-          await set(custRef, {
-            name: fallbackName,
-            email: sanitizeInputBounded(user.email || '', 120),
-            phone: sanitizeInputBounded((user.phoneNumber || '').replace(/\D/g, '').slice(-10), 10),
-            address: sanitizeInputBounded(signupAddress || '', 200),
-            lat: detectedLat || null,
-            lng: detectedLng || null,
-            locationLink: detectedLocationLink || '',
-            referralCode: myRefCode,
-            referredBy: '',
-            walletBalance: 0,
-            blocked: false,
-            createdAt: Date.now(),
-          });
-        }
-
-        triggerHaptic('success');
-        showToast(`👋 Welcome ${user.displayName || 'back'}!`, 'success');
-      }
-    } catch (err: unknown) {
-      triggerHaptic('error');
-      const errStr = String(err instanceof Error ? err.message : err || '');
-
-      if (errStr.includes('10') || errStr.includes('DEVELOPER_ERROR')) {
-        setAuthError(
-          'Firebase Console me SHA-1 fingerprint add karein (Error 10), ya upar Email & Password se login karein.'
-        );
-      } else if (errStr.includes('popup-closed')) {
-        setAuthError('Google sign-in popup band kar diya gaya tha.');
-      } else {
-        setAuthError(mapAuthErrorSafe(err, 'google'));
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
+    setAuthError('Google sign-in is temporarily unavailable during Cloudflare account migration. Please use email and password.');
   };
 
   const pwdStrength = evaluatePasswordStrength(signupPassword);
