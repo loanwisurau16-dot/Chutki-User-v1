@@ -2134,17 +2134,7 @@ export default function App() {
   };
 
   const handleSendPasswordReset = async () => {
-    const targetEmail = currentUser?.email || customerProfile?.email || '';
-    if (!targetEmail) {
-      showToast('No verified account email found for reset.', 'danger');
-      return;
-    }
-    try {
-      await cloudflareRequest('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: targetEmail }) });
-      showToast(`📧 Password reset link sent to ${targetEmail}`, 'success');
-    } catch {
-      showToast('Could not send reset email right now. Try again shortly.', 'danger');
-    }
+    showToast('Customer password-reset email is not configured on the Cloudflare backend yet. Contact support for a reset.', 'info');
   };
 
   const favCount = Object.keys(customerProfile?.favorites || {}).length;
