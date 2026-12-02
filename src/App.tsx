@@ -1971,33 +1971,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      if (strictAntiScamShield) {
-        const existingUtrSnap = await get(ref(db, `usedUtrs/${cleanUtr}`));
-        if (existingUtrSnap.exists()) {
-          showToast(
-            '🛡️ This UTR has already been submitted. Duplicate UTR replay is blocked.',
-            'danger'
-          );
-          return;
-        }
-      }
-      await push(ref(db, 'walletRequests'), {
-        type: 'DEPOSIT',
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        amount: cleanAmt,
-        utr: cleanUtr,
-        screenshot: screenshotData || '',
-        status: 'PENDING',
-        createdAt: Date.now(),
-      });
-      if (strictAntiScamShield && activeUid) {
-        await set(ref(db, `usedUtrs/${cleanUtr}`), {
-          uid: activeUid,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
-      }
+      await customerAction('deposit_request', { amount: cleanAmt, utr: cleanUtr, screenshot: screenshotData || '' });
       recordRateLimitedAction(actionRateHistoryRef.current, 'DEPOSIT');
       recordUsedUtr(cleanUtr);
       setIsDepositOpen(false);
@@ -2032,35 +2006,8 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      const txRes = await runTransaction(
-        ref(db, `customers/${activeUid}/walletBalance`),
-        (b) => {
-          const cur = Number(b || 0);
-          if (cur < amt) return;
-          return Math.max(0, cur - amt);
-        }
-      );
-      if (!txRes.committed) {
-        showToast('Insufficient wallet balance!', 'danger');
-        return;
-      }
+      await customerAction('withdraw_request', { amount: amt, upiId });
       lastWithdrawAtRef.current = Date.now();
-      await push(ref(db, `walletTransactions/${activeUid}`), {
-        type: 'DEBIT',
-        amount: amt,
-        note: `Withdrawal requested to ${upiId}`,
-        createdAt: Date.now(),
-      });
-      await push(ref(db, 'walletRequests'), {
-        type: 'WITHDRAW',
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        amount: amt,
-        upiId,
-        status: 'PENDING',
-        createdAt: Date.now(),
-      });
       setIsWithdrawOpen(false);
       showToast('✅ Withdrawal request submitted to Admin!', 'success');
     } catch (err) {
@@ -2106,33 +2053,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      if (payVia === 'WALLET') {
-        const txRes = await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => {
-            const cur = Number(bal || 0);
-            if (cur < cleanTip) return;
-            return Number((cur - cleanTip).toFixed(2));
-          }
-        );
-        if (!txRes.committed) {
-          triggerHaptic('error');
-          showToast('Insufficient Wallet balance!', 'danger');
-          return;
-        }
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'DEBIT',
-          amount: cleanTip,
-          note: `🛵 Rider tip for order #${group.groupKey.slice(-6)}`,
-          createdAt: Date.now(),
-        });
-      }
-
-      await update(ref(db, `orders/${primaryOrder.orderId}`), {
-        riderTip: Number(primaryOrder.riderTip || 0) + cleanTip,
-        totalAmount: Number((Number(primaryOrder.totalAmount || 0) + cleanTip).toFixed(2)),
-        updatedAt: Date.now(),
-      });
+      await customerAction('tip_order', { orderId: primaryOrder.orderId, amount: cleanTip, payVia });
       setTipRiderGroupKey(null);
       triggerHaptic('success');
       showToast(`❤️ ₹${cleanTip} tip added for your delivery partner!`, 'success');
@@ -2195,26 +2116,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      await update(ref(db, `orders/${order.orderId}`), {
-        refundStatus: 'REQUESTED',
-        refundReason: cleanReason,
-        refundMethod: method,
-        refundRequestedAt: requestedAt,
-        updatedAt: requestedAt,
-      });
-      await push(ref(db, 'refundRequests'), {
-        orderId: order.orderId,
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        restaurantId: order.restaurantId,
-        amount: Number(order.totalAmount || 0),
-        reason: cleanReason,
-        method,
-        note: cleanNote,
-        status: 'REQUESTED',
-        createdAt: requestedAt,
-      });
+      await customerAction('refund_request', { orderId: order.orderId, reason: cleanReason, method, note: cleanNote });
       recordRateLimitedAction(actionRateHistoryRef.current, 'REFUND');
       setRefundOrderTarget(null);
       triggerHaptic('success');
@@ -2276,7 +2178,7 @@ export default function App() {
     };
     setIsSubmittingAction(true);
     try {
-      await push(ref(db, 'feedbacks'), item);
+      await customerAction('feedback', { subject: cleanSubject, message: cleanMessage });
       recordRateLimitedAction(actionRateHistoryRef.current, 'FEEDBACK');
       setIsFeedbackOpen(false);
       showToast('💬 Feedback sent to Admin Helpline!', 'success');
@@ -2306,18 +2208,9 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      await Promise.all(
-        targetGroup.orders.map((o) =>
-          update(ref(db, `orders/${o.orderId}`), {
-            status: 'CANCELLED',
-            cancelledBy: 'CUSTOMER',
-            cancelReason: cleanReason,
-            cancelledAt: nowTs,
-            'statusTimestamps/CANCELLED': nowTs,
-            updatedAt: nowTs,
-          })
-        )
-      );
+      await Promise.all(targetGroup.orders.map((o) =>
+        customerAction('cancel_order', { orderId: o.orderId, reason: cleanReason })
+      ));
       setCancelGroupKey(null);
       triggerHaptic('warning');
       showToast('Order Cancelled', 'info');
@@ -2380,11 +2273,7 @@ export default function App() {
     if (!activeUid) return;
     const nowTs = Date.now();
     try {
-      await update(ref(db, `customers/${activeUid}`), {
-        deleteScheduledAt: nowTs,
-        deleteAutoPurgeDays: 30,
-        updatedAt: nowTs,
-      });
+      await customerAction('schedule_delete');
       triggerHaptic('warning');
       showToast(
         '⏳ Account scheduled for auto-deletion in 30 days. You can cancel anytime before then.',
@@ -2402,11 +2291,7 @@ export default function App() {
     if (!activeUid) return;
     const nowTs = Date.now();
     try {
-      await update(ref(db, `customers/${activeUid}`), {
-        deleteScheduledAt: null,
-        deleteAutoPurgeDays: null,
-        updatedAt: nowTs,
-      });
+      await customerAction('cancel_delete');
       triggerHaptic('success');
       showToast(
         '✅ Account deletion request cancelled. Your account remains active.',
