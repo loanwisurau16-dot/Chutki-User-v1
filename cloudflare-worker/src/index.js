@@ -412,6 +412,9 @@ export default {
         }
 
         const token = await makeToken(user, env.JWT_SECRET);
+        if (user.role === "customer") {
+          await env.DB.prepare("INSERT OR IGNORE INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,0,CURRENT_TIMESTAMP)").bind(user.id).run();
+        }
 
         return response({
           success: true,
