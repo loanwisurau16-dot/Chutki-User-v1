@@ -782,7 +782,13 @@ export default {
           await env.DB.prepare("UPDATE orders SET total_paise=total_paise+?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=?").bind(amount,orderId,uid).run();
           const old=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_tips/"+orderId).first();
           const tip=Number(old?.value_json?JSON.parse(old.value_json).amountPaise:0)+amount;
-          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_tips/"+orderId,JSON.stringify({amountPaise:tip}),uid,now,now).run();
+          const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+orderId).first();
+          const meta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
+          meta.riderTipPaise=tip;
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_tips/"+orderId,JSON.stringify({amountPaise:tip}),uid,now,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_meta/"+orderId,JSON.stringify(meta),uid,now,now)
+          ]);
           return response({success:true});
         }
 
