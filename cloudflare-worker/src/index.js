@@ -506,8 +506,9 @@ export default {
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
         const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+        const orderMeta = {};
         for (const m of orderMetaQ.results||[]) { try { orderMeta[m.path.split("/").pop()]=JSON.parse(m.value_json); } catch {} }
-        const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {}, orderMeta = {};
+        const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {};
         for (const s of storesQ.results||[]) stores[s.id]={storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended};
         for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key||"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
         for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
