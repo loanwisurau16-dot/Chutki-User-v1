@@ -487,7 +487,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, ridersQ, feedbackQ] = await Promise.all([
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, ridersQ, feedbackQ, orderMetaQ] = await Promise.all([
           env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
@@ -498,17 +498,19 @@ export default {
           env.DB.prepare("SELECT oi.order_id,oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.customer_id=? ORDER BY o.created_at DESC LIMIT 2000").bind(uid).all(),
           env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all(),
           env.DB.prepare("SELECT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,r.vehicle_type,r.approved,r.online,r.suspended,r.rating_avg,r.rating_count FROM users u JOIN rider_profiles r ON r.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND r.approved=1 AND r.suspended=0").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 300").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 300").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'order_meta/%' ORDER BY updated_at DESC LIMIT 1000").all()
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
         const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
-        const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {};
+        const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {}, orderMeta = {};
         for (const s of storesQ.results||[]) stores[s.id]={storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended};
         for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key||"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
         for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
-        for (const o of ordersQ.results||[]) orders[o.id]={orderId:o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""};
+        for (const o of ordersQ.results||[]) { const meta=orderMeta[o.id]||{}; orders[o.id]={orderId:o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,address:meta.address||profile.address||"",phone:meta.phone||user.phone||"",locationLink:meta.locationLink||"",riderTip:Number(meta.riderTipPaise||0)/100,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""}; }
         for (const t of txs.results||[]) walletTransactions[t.id]={type:t.type,amount:Number(t.amount_paise)/100,note:t.note||"",createdAt:Date.parse(t.created_at)||Date.now()};
         for (const s of settingsQ.results||[]) { try { settings[s.key]=JSON.parse(s.value); } catch { settings[s.key]=s.value; } }
+        for (const m of orderMetaQ.results||[]) { try { orderMeta[m.path.split("/").pop()]=JSON.parse(m.value_json); } catch {} }
         for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
         for (const f of feedbackQ.results||[]) { try { const item=JSON.parse(f.value_json); if(item.uid===uid) feedbacks[item.id||f.path.split("/").pop()]=item; } catch {} }
         return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
@@ -716,9 +718,12 @@ export default {
           const profile=await getProfile();
           const prior=await env.DB.prepare("SELECT path FROM admin_documents WHERE path=?").bind("used_utr/"+utr).first();
           if(prior) return response({success:false,message:"This UTR has already been submitted"},409);
+          const screenshot=String(body.screenshot||"");
+          if(screenshot.length>900000) return response({success:false,message:"Payment screenshot is too large"},413);
           await env.DB.batch([
             env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:now}),uid,now,now),
-            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,created_at,updated_at) VALUES(?,?,'DEPOSIT',?,?,'PENDING',?,?)").bind(id,uid,amount,utr,now,now)
+            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,created_at,updated_at) VALUES(?,?,'DEPOSIT',?,?,'PENDING',?,?)").bind(id,uid,amount,utr,now,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("wallet_request_meta/"+id,JSON.stringify({customerId:uid,screenshot,createdAt:now}),uid,now,now)
           ]);
           return response({success:true,requestId:id});
         }
