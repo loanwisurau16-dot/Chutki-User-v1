@@ -94,6 +94,7 @@ interface ToastItem {
 const CART_STORAGE_KEY = 'gb_ultra_cart';
 const USED_UTRS_STORAGE_KEY = 'gb_used_utrs';
 const TIMELINE_TS_STORAGE_KEY = 'gb_order_timeline_ts_v1';
+const CHECKOUT_ATTEMPT_STORAGE_KEY = 'gb_checkout_attempt_v1';
 
 function loadSavedTimelineTimestamps(): Record<string, Record<string, number>> {
   try {
@@ -1683,6 +1684,26 @@ export default function App() {
       return;
     }
 
+    const checkoutFingerprint = JSON.stringify({
+      items: verifiedCartItems.map((item) => ({ storeId: item.storeId, itemId: item.itemId, qty: item.qty })),
+      address, phone, paymentMode: payload.paymentMode, utr,
+      lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
+      deliverySlot, riderTip: cleanTip, couponCode: effectiveCouponCode,
+      expectedTotalPaise: Math.round(netPayableTotal * 100),
+    });
+    let checkoutAttempt: { fingerprint: string; key: string } | null = null;
+    try {
+      const rawAttempt = localStorage.getItem(CHECKOUT_ATTEMPT_STORAGE_KEY);
+      if (rawAttempt) checkoutAttempt = JSON.parse(rawAttempt) as { fingerprint: string; key: string };
+    } catch { /* Ignore invalid local checkout state */ }
+    if (!checkoutAttempt || checkoutAttempt.fingerprint !== checkoutFingerprint || !checkoutAttempt.key) {
+      const key = typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `checkout_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      checkoutAttempt = { fingerprint: checkoutFingerprint, key };
+      try { localStorage.setItem(CHECKOUT_ATTEMPT_STORAGE_KEY, JSON.stringify(checkoutAttempt)); } catch {}
+    }
+
     setIsPlacingOrder(true);
 
     try {
@@ -1699,6 +1720,7 @@ export default function App() {
         phone,
         paymentMode: payload.paymentMode,
         utr,
+        idempotencyKey: checkoutAttempt.key,
         lat: detectedLat,
         lng: detectedLng,
         locationLink: detectedLocationLink,
@@ -1708,6 +1730,7 @@ export default function App() {
         expectedTotalPaise: Math.round(netPayableTotal * 100),
       });
       if (payload.paymentMode === 'UPI') recordUsedUtr(utr);
+      try { localStorage.removeItem(CHECKOUT_ATTEMPT_STORAGE_KEY); } catch {}
       setCartItems([]);
       setIsCheckoutOpen(false);
       setMenuStoreId(null);
