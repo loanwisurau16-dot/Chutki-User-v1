@@ -574,7 +574,7 @@ export default {
           if(address.length<6 || !/^\\d{10}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit phone are required"},400);
           if(!["COD","UPI","WALLET"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
-          if(rawItems.length<1||rawItems.length>100) return response({success:false,message:"Cart is empty or too large"},400);
+          if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
           const qtyByProduct=new Map();
           for(const item of rawItems) {
             const productId=String(item.itemId||item.productId||"");
