@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { customerLogin, customerRegister, cloudflareRequest, type CloudflareUser } from '../services/cloudflareApi';
+import { customerLogin, customerRegister, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -152,9 +152,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     setIsSubmitting(true);
     try {
-      await cloudflareRequest('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
-      triggerHaptic('success');
-      showToast(`📧 Password reset link sent to ${email}! Check inbox/spam.`, 'success');
+      throw new Error('Cloudflare customer password-reset email is not configured yet. Please contact Chutki support to reset your password.');
     } catch (err) {
       triggerHaptic('error');
       setAuthError(mapAuthErrorSafe(err, 'login'));
@@ -556,7 +554,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           id="btn-google-signin"
           data-testid="google-signin-btn"
           className="auth-google-btn"
-          disabled={isSubmitting}
+          disabled={true}
           onClick={() => void handleGoogleSignIn()}
         >
           <svg
@@ -583,7 +581,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               d="M12 4.83c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.04 2.83 1.03 6.83l4 3.14c.98-2.95 3.73-5.14 6.97-5.14Z"
             />
           </svg>
-          <span>{isSubmitting ? 'Connecting to Google...' : 'Continue with Google'}</span>
+          <span>Google sign-in temporarily unavailable</span>
         </button>
 
         <PWAInstallButton />
