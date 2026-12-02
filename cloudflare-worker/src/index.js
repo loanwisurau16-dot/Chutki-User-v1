@@ -307,21 +307,48 @@ export default {
         const storedHash = b64(salt) + ":" + b64(passwordHash);
 
         const address = String(body.address || "").trim().slice(0, 240);
-        const lat = Number.isFinite(Number(body.lat)) ? Number(body.lat) : null;
-        const lng = Number.isFinite(Number(body.lng)) ? Number(body.lng) : null;
+        const lat = body.lat == null || body.lat === "" ? null : (Number.isFinite(Number(body.lat)) ? Number(body.lat) : null);
+        const lng = body.lng == null || body.lng === "" ? null : (Number.isFinite(Number(body.lng)) ? Number(body.lng) : null);
         const now = new Date().toISOString();
+        const myReferralCode="GB"+id.slice(0,6).toUpperCase();
+        const submittedReferral=String(body.referralCode||"").trim().toUpperCase();
+        let referredBy="", refereeBonus=0, referrerId="", referrerBonus=0;
+        if(submittedReferral && submittedReferral!==myReferralCode) {
+          const allowRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowReferrals'").first();
+          let allow=true; try { if(allowRow) allow=JSON.parse(allowRow.value)!==false; } catch {}
+          if(allow) {
+            const referrer=await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1").bind(submittedReferral).first();
+            if(referrer) {
+              referrerId=String(referrer.path).split("/")[1];
+              if(referrerId && referrerId!==id) {
+                referredBy=submittedReferral;
+                const refBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='referrerBonus'").first();
+                const refereeBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='refereeBonus'").first();
+                try { referrerBonus=Math.max(0,Math.round(Number(JSON.parse(refBonusRow?.value||"25"))*100)); } catch { referrerBonus=2500; }
+                try { refereeBonus=Math.max(0,Math.round(Number(JSON.parse(refereeBonusRow?.value||"25"))*100)); } catch { refereeBonus=2500; }
+              }
+            }
+          }
+        }
         const profile = {name,email,phone:phone||"",address,lat,lng,
           locationLink:String(body.locationLink||"").slice(0,500),
-          referralCode:"GB"+id.slice(0,6).toUpperCase(),referredBy:"",
-          walletBalance:0,blocked:false,createdAt:Date.now()};
+          referralCode:myReferralCode,referredBy,
+          walletBalance:refereeBonus/100,blocked:false,createdAt:Date.now()};
         const token = await makeToken({id,email,name,role:"customer",token_version:0},env.JWT_SECRET);
-        await env.DB.batch([
+        const registrationBatch=[
           env.DB.prepare(`INSERT INTO users
             (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude)
             VALUES(?,?,?,?,?,'customer','active',?,?)`).bind(id,email,storedHash,name,phone||null,lat,lng),
-          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,0,?)").bind(id,now),
+          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,refereeBonus,now),
           env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
-        ]);
+        ];
+        if(refereeBonus>0) registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,?)").bind(crypto.randomUUID(),id,refereeBonus,referrerId,id,now));
+        if(referrerId && referrerBonus>0) {
+          registrationBatch.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(referrerBonus,now,referrerId));
+          registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,?,'REFERRAL',?,?,?)").bind(crypto.randomUUID(),referrerId,referrerBonus,"Referral bonus for "+name,id,id,now));
+          registrationBatch.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("referral_rewards/"+id,JSON.stringify({referrerId,refereeId:id,referrerBonusPaise:referrerBonus,refereeBonusPaise:refereeBonus,createdAt:now}),id,now,now));
+        }
+        await env.DB.batch(registrationBatch);
         return response({success:true,message:"Customer registered successfully",token,expiresIn:7200,
           user:{id,uid:id,email,name,role:"customer"},userId:id},201);
 
