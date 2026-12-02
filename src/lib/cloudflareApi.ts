@@ -53,8 +53,9 @@ export function saveSession(session: CloudflareSession): void {
   if (!session?.token || !session.user?.id) {
     throw new Error('The server returned an invalid login session.');
   }
+  const normalizedUser = { ...session.user, uid: session.user.uid || session.user.id };
   localStorage.setItem(TOKEN_KEY, session.token);
-  localStorage.setItem(USER_KEY, JSON.stringify(session.user));
+  localStorage.setItem(USER_KEY, JSON.stringify(normalizedUser));
   window.dispatchEvent(new CustomEvent('chutki:auth-changed'));
 }
 
