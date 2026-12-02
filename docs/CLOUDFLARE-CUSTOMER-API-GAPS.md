@@ -21,18 +21,19 @@ Customer-related tables include `customer_profiles`, `customer_favorites`, `cust
 
 The presence of a table does not mean a Worker API exists or that the customer app is connected to it.
 
-## Missing customer API routes
+## Customer API routes added on the migration branch (not deployed)
 
-No deployed Worker routes were found for:
-- Reading/updating customer address and profile details
-- Customer product/store favorites
-- Wallet balance and transaction history
-- Wallet deposit/withdrawal requests
-- UPI payment verification or payment status
-- Customer refund requests and refund status
-- Customer feedback submission/history
-- Account deletion request/cancellation
-- Membership/Chutki Plus status
+The following authenticated routes have now been added to `cloudflare/worker.js` on branch `migration/cloudflare-d1-customer-phase1`, with matching typed wrappers in `src/lib/cloudflareApi.ts`:
+
+- `GET/PUT /api/customer/profile`
+- `GET/POST/DELETE /api/customer/favorites` (product and store favorites)
+- `GET /api/customer/wallet` (read-only balance, ledger and request history)
+- `POST /api/customer/wallet/requests` (Admin-reviewed deposit/withdrawal request; never directly changes balance)
+- `GET/POST /api/customer/feedback`
+- `GET/POST /api/customer/refunds` (only paid delivered/cancelled orders; never pays a refund)
+- `GET /api/customer/membership`
+
+Important: these are branch-only code changes. They are not active on the deployed production Worker until reviewed and deliberately deployed. SQL statements were syntax-probed against production D1 using read-only `SELECT` and `EXPLAIN` requests; no customer rows were inserted or modified.
 
 ## Checkout blockers that must be fixed before frontend cutover
 
@@ -55,4 +56,4 @@ The deployed registration endpoint requires a password of at least 10 characters
 
 ## Safety boundary
 
-This audit made read-only requests to inspect the Worker and D1 schema. It did not write to production D1, change Worker code, delete Firebase code, or claim the app is migrated.
+The production Worker and D1 remain unchanged. All new route code is only in the GitHub migration branch. Read-only SQL probes and `EXPLAIN` statements were used against production D1 to validate query shapes; no customer data was inserted or modified. Firebase imports and runtime listeners still remain in the customer frontend, so this is not a completed migration.
