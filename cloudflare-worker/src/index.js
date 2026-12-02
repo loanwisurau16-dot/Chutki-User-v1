@@ -597,7 +597,7 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
-          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent')").all();
+          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all();
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
@@ -623,7 +623,10 @@ export default {
           const utr=String(body.utr||"").replace(/\\s/g,"");
           if(mode==="UPI"&&!/^\\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
-          if(Number(activeCount?.count||0)>=5) return response({success:false,message:"You already have too many active orders"},409);
+          if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
+          if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
+          if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount||3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
+          if(mode==="COD" && settings.blockCodForFlaggedUsers!==false && Number(customerProfile.spamScore||0)>=Number(settings.spamAutoBlockThreshold||3)) return response({success:false,message:"COD is restricted for this account. Choose prepaid payment."},403);
           const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs;
           const otpBytes=crypto.getRandomValues(new Uint32Array(1));
           const deliveryOtp=String(1000+(otpBytes[0]%9000));
@@ -704,6 +707,8 @@ export default {
         }
 
         if (action === "activate_plus") {
+          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowChutkiPlus'").first();
+          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Chutki Plus is disabled by Admin"},403); } catch {}
           const amount=Math.round(Number(body.amount||0)*100);
           const days=Math.max(1,Math.min(365,Number(body.days||30)));
           if(!Number.isInteger(amount)||amount<=0) return response({success:false,message:"Invalid plan amount"},400);
@@ -721,6 +726,11 @@ export default {
 
         if (action === "deposit_request") {
           const amount=Math.round(Number(body.amount||0)*100);
+          const [minRow,maxRow]=await Promise.all([
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='minCustomerDeposit'").first(),
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerDeposit'").first()
+          ]);
+          const minDeposit=Math.round(Number(minRow?.value||50)*100), maxDeposit=Math.round(Number(maxRow?.value||5000)*100);
           const utr=String(body.utr||"").replace(/\s/g,"").toUpperCase();
           if(!Number.isInteger(amount)||amount<5000||amount>500000||!/^\d{12}$/.test(utr)) return response({success:false,message:"Invalid deposit amount or UTR"},400);
           const profile=await getProfile();
@@ -738,8 +748,13 @@ export default {
 
         if (action === "withdraw_request") {
           const amount=Math.round(Number(body.amount||0)*100);
+          const [minRow,maxRow]=await Promise.all([
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='minCustomerWithdraw'").first(),
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerWithdraw'").first()
+          ]);
+          const minWithdraw=Math.round(Number(minRow?.value||50)*100), maxWithdraw=Math.round(Number(maxRow?.value||5000)*100);
           const upi=String(body.upiId||"").trim().slice(0,120);
-          if(!Number.isInteger(amount)||amount<5000||amount>500000||!upi||upi.length>120) return response({success:false,message:"Invalid withdrawal amount or UPI ID"},400);
+          if(!Number.isInteger(amount)||amount<minWithdraw||amount>maxWithdraw||!upi||upi.length>120) return response({success:false,message:"Invalid withdrawal amount or UPI ID"},400);
           const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
             .bind(amount,now,uid,amount).run();
           if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
@@ -751,6 +766,8 @@ export default {
         }
 
         if (action === "refund_request") {
+          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRefundRequests'").first();
+          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Refund requests are disabled by Admin"},403); } catch {}
           const orderId=String(body.orderId||"");
           const order=await env.DB.prepare("SELECT id,store_id,total_paise,status FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
           if(!order) return response({success:false,message:"Order not found"},404);
@@ -778,7 +795,10 @@ export default {
         }
 
         if (action === "tip_order") {
+          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRiderTip'").first();
+          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Rider tips are disabled by Admin"},403); } catch {}
           const orderId=String(body.orderId||""), amount=Math.round(Number(body.amount||0)*100), payVia=String(body.payVia||"WALLET");
+          if(!["WALLET","DOORSTEP"].includes(payVia)) return response({success:false,message:"Invalid tip payment mode"},400);
           if(!Number.isInteger(amount)||amount<500||amount>50000) return response({success:false,message:"Invalid tip amount"},400);
           const order=await env.DB.prepare("SELECT id,total_paise FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
           if(!order) return response({success:false,message:"Order not found"},404);
