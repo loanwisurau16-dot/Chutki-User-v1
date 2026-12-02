@@ -450,6 +450,8 @@ export default {
     success: true,
     user: authResult.user
   });
+ }
+
     // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
     if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
@@ -508,7 +510,7 @@ export default {
       } catch(error) { return response({success:false,message:"Could not update customer profile"},500); }
     }
 
-}if (url.pathname === "/api/admin/test" && request.method === "GET") {
+if (url.pathname === "/api/admin/test" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
 
   if (authResult.error) {
