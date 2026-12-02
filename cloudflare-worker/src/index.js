@@ -561,11 +561,14 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
-          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus')").all();
+          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent')").all();
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
-          const deliveryFee= subtotal>=Number(settings.freeDeliveryAbove||299)?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          const profileRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+          const customerProfile=profileRow?.value_json?JSON.parse(profileRow.value_json):{};
+          const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
+          const deliveryFee= (plusActive || subtotal>=Number(settings.freeDeliveryAbove||299))?0:Math.round(Number(settings.deliveryCharge??25)*100);
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
           const tip=Math.round(Number(body.riderTip||0)*100);
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
@@ -575,6 +578,7 @@ export default {
             couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount||0)*100));
           }
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
+          const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
           const expected=Number(body.expectedTotalPaise);
           if(Number.isFinite(expected)&&Math.abs(expected-total)>100) return response({success:false,message:"Cart total changed after server price verification. Refresh checkout before paying.",serverTotalPaise:total},409);
           if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
@@ -602,9 +606,10 @@ export default {
           }
           for(const p of products) statements.push(env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=? WHERE id=? AND stock>=? AND active=1 AND available=1 AND admin_approved=1").bind(p.qty,nowIso,p.id,p.qty));
           // Force the complete D1 batch to roll back if any conditional wallet/stock reservation lost a race.
-          const guards=[];
-          for(const p of products) guards.push("(id="+JSON.stringify(p.id)+" AND stock="+(Number(p.stock)-p.qty)+")");
-          statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CHECKOUT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM products WHERE "+guards.join(" OR ")+") != ?").bind(products.length));
+          const stockGuards=products.map(()=>"(id=? AND stock=?)").join(" OR ");
+          const stockGuardValues=[];
+          for(const p of products) stockGuardValues.push(p.id,Number(p.stock)-p.qty);
+          statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CHECKOUT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM products WHERE "+stockGuards+") != ?").bind(...stockGuardValues,products.length));
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'WALLET_GUARD',NULL,NULL,NULL WHERE (SELECT balance_paise FROM wallet_accounts WHERE customer_id=?) != ?").bind(uid,Number((await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first())?.balance_paise||0)-total));
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:nowIso}),uid,nowIso,nowIso));
           for(const order of orderRows) {
@@ -615,9 +620,19 @@ export default {
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
+          if(cashback>0) {
+            statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
+            statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
+          }
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
           const results=await env.DB.batch(statements);
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,groupId,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          if(cashback>0) {
+            const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+            const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
+            profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
+          }
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
