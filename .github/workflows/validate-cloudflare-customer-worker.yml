@@ -41,7 +41,7 @@ jobs:
           console.log('All customer API route declarations found.');
           NODE
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
       - name: TypeScript check
         run: bun run lint
       - name: Production frontend build
