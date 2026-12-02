@@ -157,9 +157,6 @@ export default function App() {
 
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
-  const needsEmailVerification = requiresStrictEmailVerification({
-    user: activeUserSnapshot,
-  });
 
   // Core Firebase states
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
