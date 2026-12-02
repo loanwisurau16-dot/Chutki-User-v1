@@ -110,6 +110,7 @@ export async function customerRegister(input: {
   lat?: number | null;
   lng?: number | null;
   locationLink?: string;
+  referralCode?: string;
 }) {
   const result = await cloudflareRequest<{
     success: true;
@@ -137,3 +138,9 @@ export const updateCustomerProfile = (patch: Record<string, unknown>) =>
   });
 
 export const logoutCustomer = (): void => cloudflareSession.clear();
+
+export const customerAction = (action: string, payload: Record<string, unknown> = {}) =>
+  cloudflareRequest<{ success: true; [key: string]: unknown }>("/api/customer/action", {
+    method: "POST",
+    body: JSON.stringify({ action, ...payload }),
+  });
