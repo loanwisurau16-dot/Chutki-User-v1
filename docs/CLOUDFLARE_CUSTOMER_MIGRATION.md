@@ -1,27 +1,42 @@
-# Chutki Customer — Shared Cloudflare D1 migration
+# Chutki Customer — shared Cloudflare D1 migration
 
-## Fixed infrastructure
-- All panels use the same production D1 database: `chutki-production`.
-- Shared production Worker: `chutki-api`.
-- Customer frontend branch: `feature/cloudflare-d1-customer-migration`.
-- The Worker source in this folder was exported from the current production Worker and versioned here as a development baseline. This does not deploy it.
+## Shared production infrastructure
+- Worker source snapshot: `cloudflare-worker/src/index.js` (current production `chutki-api` source plus un-deployed customer additions).
+- Customer API base: `https://chutki-api.nurhussainpramanik15.workers.dev`.
+- Shared D1 binding: `DB` -> existing `chutki-production` database.
+- The Worker source is version-controlled here but is not deployed automatically.
 
 ## Implemented in this branch
-- Versioned the current shared Worker source at `cloudflare-worker/src/index.js`.
-- Customer registration now creates a JWT session and initializes the wallet account plus customer profile document in the existing D1 tables.
-- Added authenticated `GET /api/customer/bootstrap` read model for the current customer's profile, stores, products/menus, orders/order-items, wallet transactions and app settings.
-- Added authenticated `PUT /api/customer/profile` for the customer's own profile document and location fields.
-- Added a typed frontend API/session client at `src/services/cloudflareApi.ts`.
+- Removed Firebase initialization module, Firebase SDK dependency, Firebase RTDB rules file, and Firebase Messaging integration.
+- Replaced Customer email/password login and signup with the shared Worker JWT session.
+- Added D1-backed customer registration, zero-balance wallet initialization, and referral bonus ledger writes.
+- Replaced Firebase realtime listeners with authenticated D1 bootstrap polling (15-second interval).
+- Bootstrap reads customer profile, approved stores/products, order history and items, wallet ledger, rider availability, customer feedback and app settings.
+- Added authenticated profile/location, favorite product/store, account deletion request scheduling/cancellation, Chutki Plus wallet debit, deposit request, withdrawal request, refund request, feedback, order cancellation, rider tip, and multi-store checkout APIs.
+- Multi-store checkout re-reads product/store prices and stock from D1, validates availability, reserves stock, conditionally debits wallet, rejects duplicate UPI UTRs, creates order/order-item/payment records, and generates a server-side delivery PIN whose hash is stored on the order.
+- Added D1 metadata records for order delivery details, tips, feedback, refunds and wallet deposit proof.
+- Customer push behavior now uses local/browser notifications only; Firebase Cloud Messaging token registration was removed.
+- Added CI for TypeScript, Vite production build and Worker syntax validation.
 
-## Important limitations — not yet complete
-- The React app still contains Firebase Auth and Realtime Database calls in `src/App.tsx`, `src/components/AuthScreen.tsx`, and `src/hooks/usePushNotifications.ts`. Firebase package removal is intentionally deferred until every call site is migrated.
-- Existing customer password-reset/email-verification and Google sign-in flows do not yet have compatible production Worker endpoints.
-- Multi-store checkout, wallet debit/credit, deposit/withdrawal requests, UPI UTR uniqueness, refund requests, tips, referral bonuses, feedback and notification-token registration still need dedicated server-authoritative endpoints.
-- The existing Worker order API is not a safe drop-in replacement for the current multi-store checkout. Do not route checkout or wallet mutations through it yet.
-- Catalog/bootstrap mapping is a first API read model; it has not yet been validated against a running customer browser session.
+## Verification
+- Latest checked CI run: https://github.com/loanwisurau16-dot/Chutki-User-v1/actions/runs/46823477365
+- TypeScript check: passed.
+- Vite production build: passed.
+- Worker JavaScript syntax check: passed.
+- No authenticated customer browser/device session or production API runtime test has been performed.
+
+## Known gaps before production release
+- Google sign-in is disabled until a Google identity-token exchange endpoint is implemented in the shared Worker.
+- Customer password-reset email is not configured; UI explicitly tells the user to contact support rather than claiming a reset email was sent.
+- Remote push delivery is not implemented; only local/browser notifications work.
+- Admin panel must be updated to display and review customer refund/feedback metadata and wallet deposit proof documents; these are persisted in D1 `admin_documents`, while wallet requests and payment records use their D1 tables.
+- Store-specific discounts are not represented in the current production D1 store schema. If the client-displayed total includes unsupported discounts, checkout rejects the mismatch instead of trusting a client price.
+- Automatic 30-day account erasure is not implemented. The customer can submit/cancel a deletion request; final erasure needs a reviewed server-side retention job that preserves required financial audit records.
+- Payment gateway capture/verification is not implemented. UPI orders remain pending manual Admin verification; CARD checkout is disabled.
+- Rider assignment and live remote notification delivery remain dependent on the existing Admin/Rider workflows.
 
 ## Production safety
-- No production D1 schema or data was changed by this migration work.
 - No production Worker deployment was performed.
-- No customer frontend deployment or PR merge was performed.
-- Do not run schema seed/reset scripts against the production database.
+- No production D1 schema migration, reset, seed, or historical Firebase data import was performed.
+- Customer frontend was not deployed and PR remains draft.
+- Do not deploy this Worker snapshot until the Admin/Rider endpoint compatibility and the known gaps above are reviewed.
