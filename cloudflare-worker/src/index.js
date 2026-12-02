@@ -495,8 +495,8 @@ export default {
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
           env.DB.prepare("SELECT id,type,amount_paise,note,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
-          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
-          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
+          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE (approved=1 OR lower(status) IN ('active','approved')) AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND (s.approved=1 OR lower(s.status) IN ('active','approved')) AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
           env.DB.prepare("SELECT id,store_id,rider_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,created_at,updated_at,delivery_latitude,delivery_longitude,transaction_id,payment_reference,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
           env.DB.prepare("SELECT oi.order_id,oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.customer_id=? ORDER BY o.created_at DESC LIMIT 2000").bind(uid).all(),
           env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all(),
@@ -588,7 +588,7 @@ export default {
           const products=[];
           for(const [key,qty] of qtyByProduct) {
             const [storeId,productId]=key.split("::");
-            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,s.approved AS store_approved,s.suspended AS store_suspended,s.status AS store_status FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
+            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,CASE WHEN s.approved=1 OR lower(s.status) IN ('active','approved') THEN 1 ELSE 0 END AS store_approved,s.suspended AS store_suspended,s.status AS store_status FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
             if(!p||!p.active||!p.available||!p.admin_approved||!p.store_approved||p.store_suspended||!["approved","active"].includes(String(p.store_status||"").toLowerCase())) return response({success:false,message:"A cart product or store is no longer available. Refresh your cart."},409);
             if(Number(p.stock)<qty) return response({success:false,message:p.name+" is out of stock or has insufficient quantity"},409);
             products.push({...p,qty});
