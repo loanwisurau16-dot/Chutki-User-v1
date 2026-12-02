@@ -141,7 +141,7 @@ export default function App() {
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
 
-  // Core Firebase states
+  // Customer state loaded from Cloudflare D1
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
   const [stores, setStores] = useState<Record<string, Store>>({});
   const [allMenus, setAllMenus] = useState<
