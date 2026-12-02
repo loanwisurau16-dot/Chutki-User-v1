@@ -166,6 +166,117 @@ export async function getCustomerOrders<T = unknown>(): Promise<T> {
   return apiRequest<T>('/api/orders');
 }
 
+
+export interface CustomerProfile {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  current_latitude: number | null;
+  current_longitude: number | null;
+  address: string;
+  location_link: string;
+  referral_code?: string | null;
+  referred_by?: string | null;
+}
+
+export interface CustomerWallet {
+  balance_paise: number;
+  updated_at: string | null;
+  transactions: Array<Record<string, unknown>>;
+  requests: Array<Record<string, unknown>>;
+}
+
+export interface CustomerFeedback {
+  id: string;
+  subject: string;
+  message: string;
+  status: string;
+  admin_reply: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerRefund {
+  id: string;
+  order_id: string;
+  amount_paise: number;
+  reason: string;
+  status: string;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function getCustomerProfile(): Promise<CustomerProfile> {
+  const result = await apiRequest<{ success: boolean; profile: CustomerProfile }>('/api/customer/profile');
+  return result.profile;
+}
+
+export async function updateCustomerProfile(input: {
+  name: string;
+  phone: string;
+  address: string;
+  location_link?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}): Promise<void> {
+  await apiRequest('/api/customer/profile', { method: 'PUT', body: input });
+}
+
+export async function getCustomerFavorites<T = unknown>(): Promise<T> {
+  return apiRequest<T>('/api/customer/favorites');
+}
+
+export async function addCustomerFavorite(type: 'product' | 'store', itemId: string): Promise<void> {
+  await apiRequest('/api/customer/favorites', {
+    method: 'POST',
+    body: { type, item_id: itemId },
+  });
+}
+
+export async function removeCustomerFavorite(type: 'product' | 'store', itemId: string): Promise<void> {
+  await apiRequest('/api/customer/favorites', {
+    method: 'DELETE',
+    body: { type, item_id: itemId },
+  });
+}
+
+export async function getCustomerWallet(): Promise<CustomerWallet> {
+  return apiRequest<CustomerWallet>('/api/customer/wallet');
+}
+
+export async function createCustomerWalletRequest(input: {
+  type: 'DEPOSIT' | 'WITHDRAWAL';
+  amount_paise: number;
+  utr?: string;
+  payout_upi_id?: string;
+}): Promise<{ success: boolean; request_id: string; message: string }> {
+  return apiRequest('/api/customer/wallet/requests', { method: 'POST', body: input });
+}
+
+export async function getCustomerFeedback(): Promise<CustomerFeedback[]> {
+  const result = await apiRequest<{ success: boolean; feedback: CustomerFeedback[] }>('/api/customer/feedback');
+  return result.feedback || [];
+}
+
+export async function submitCustomerFeedback(input: { subject: string; message: string }): Promise<void> {
+  await apiRequest('/api/customer/feedback', { method: 'POST', body: input });
+}
+
+export async function getCustomerRefunds(): Promise<CustomerRefund[]> {
+  const result = await apiRequest<{ success: boolean; refunds: CustomerRefund[] }>('/api/customer/refunds');
+  return result.refunds || [];
+}
+
+export async function createCustomerRefund(input: { order_id: string; reason: string }): Promise<void> {
+  await apiRequest('/api/customer/refunds', { method: 'POST', body: input });
+}
+
+export async function getCustomerMembership<T = unknown>(): Promise<T> {
+  return apiRequest<T>('/api/customer/membership');
+}
+
 export async function logoutFromCloudflare(): Promise<void> {
   clearSession();
 }
