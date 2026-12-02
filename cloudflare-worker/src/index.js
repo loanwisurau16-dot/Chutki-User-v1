@@ -529,6 +529,97 @@ export default {
         "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
       ).bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now).run();
       try {
+        if (action === "checkout") {
+          const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
+          if(!customer || customer.status!=="active") return response({success:false,message:"Customer account is restricted"},403);
+          const address=String(body.address||"").trim().slice(0,240);
+          const phone=String(body.phone||"").replace(/\\D/g,"").slice(-10);
+          const mode=String(body.paymentMode||"").toUpperCase();
+          if(address.length<6 || !/^\\d{10}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit phone are required"},400);
+          if(!["COD","UPI","WALLET"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
+          const rawItems=Array.isArray(body.items)?body.items:[];
+          if(rawItems.length<1||rawItems.length>100) return response({success:false,message:"Cart is empty or too large"},400);
+          const qtyByProduct=new Map();
+          for(const item of rawItems) {
+            const productId=String(item.itemId||item.productId||"");
+            const storeId=String(item.storeId||"");
+            const qty=Math.floor(Number(item.qty||item.quantity||0));
+            if(!productId||!storeId||!Number.isInteger(qty)||qty<1||qty>50) return response({success:false,message:"Invalid cart item"},400);
+            const key=storeId+"::"+productId;
+            qtyByProduct.set(key,(qtyByProduct.get(key)||0)+qty);
+          }
+          const products=[];
+          for(const [key,qty] of qtyByProduct) {
+            const [storeId,productId]=key.split("::");
+            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,s.approved AS store_approved,s.suspended AS store_suspended,s.status AS store_status FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
+            if(!p||!p.active||!p.available||!p.admin_approved||!p.store_approved||p.store_suspended||!["approved","active"].includes(String(p.store_status||"").toLowerCase())) return response({success:false,message:"A cart product or store is no longer available. Refresh your cart."},409);
+            if(Number(p.stock)<qty) return response({success:false,message:p.name+" is out of stock or has insufficient quantity"},409);
+            products.push({...p,qty});
+          }
+          const groups=new Map();
+          for(const p of products) {
+            const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
+            group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
+          }
+          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus')").all();
+          const settings={};
+          for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
+          const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
+          const deliveryFee= subtotal>=Number(settings.freeDeliveryAbove||299)?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
+          const tip=Math.round(Number(body.riderTip||0)*100);
+          if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
+          const submittedCoupon=String(body.couponCode||"").trim().toUpperCase();
+          let couponDiscount=0;
+          if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===String(settings.activeCouponCode||"").toUpperCase() && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
+            couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount||0)*100));
+          }
+          const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
+          const expected=Number(body.expectedTotalPaise);
+          if(Number.isFinite(expected)&&Math.abs(expected-total)>100) return response({success:false,message:"Cart total changed after server price verification. Refresh checkout before paying.",serverTotalPaise:total},409);
+          if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
+          if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
+          if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
+          const utr=String(body.utr||"").replace(/\\s/g,"");
+          if(mode==="UPI"&&!/^\\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
+          const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
+          if(Number(activeCount?.count||0)>=5) return response({success:false,message:"You already have too many active orders"},409);
+          const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs;
+          const orderRows=[];
+          let first=true, remainingCoupon=couponDiscount;
+          for(const group of groups.values()) {
+            const fee=first?deliveryFee:0, handling=first?handlingFee:0, groupTip=first?tip:0;
+            const discount=first?remainingCoupon:0; remainingCoupon-=discount; first=false;
+            const groupTotal=Math.max(100,group.subtotal+fee+handling+groupTip-discount);
+            const orderId=crypto.randomUUID();
+            orderRows.push({id:orderId,storeId:group.storeId,items:group.items,subtotal:group.subtotal,delivery:fee,total:groupTotal,tip:groupTip,handling,couponDiscount:discount});
+          }
+          const statements=[];
+          if(mode==="WALLET") {
+            const wallet=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first();
+            if(Number(wallet?.balance_paise||0)<total) return response({success:false,message:"Insufficient wallet balance"},409);
+            statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(total,nowIso,uid,total));
+          }
+          for(const p of products) statements.push(env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=? WHERE id=? AND stock>=? AND active=1 AND available=1 AND admin_approved=1").bind(p.qty,nowIso,p.id,p.qty));
+          // Force the complete D1 batch to roll back if any conditional wallet/stock reservation lost a race.
+          const guards=[];
+          for(const p of products) guards.push("(id="+JSON.stringify(p.id)+" AND stock="+(Number(p.stock)-p.qty)+")");
+          statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CHECKOUT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM products WHERE "+guards.join(" OR ")+") != ?").bind(products.length));
+          if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'WALLET_GUARD',NULL,NULL,NULL WHERE (SELECT balance_paise FROM wallet_accounts WHERE customer_id=?) != ?").bind(uid,Number((await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first())?.balance_paise||0)-total));
+          if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:nowIso}),uid,nowIso,nowIso));
+          for(const order of orderRows) {
+            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,transaction_id,payment_reference,order_notes) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?)")
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,mode==="UPI"?utr:"",mode==="UPI"?utr:"",String(body.deliverySlot||"EXPRESS_15").slice(0,60)));
+            for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
+          }
+          if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
+          if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+          const results=await env.DB.batch(statements);
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,groupId,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+        }
+
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
           const profile = await getProfile();
           if (action === "favorite_item") {
