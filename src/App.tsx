@@ -205,6 +205,9 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(0);
+  const orderSnapshotRef = useRef<Record<string, OrderSnapshotState> | null>(null);
+  const ordersHydratedRef = useRef(false);
+  const prevUidForSnapshotRef = useRef<string | null>(null);
   const lastBackPressRef = useRef(0);
   const lastWithdrawAtRef = useRef(0);
   const actionRateHistoryRef = useRef<Record<string, number[]>>({});
@@ -573,7 +576,7 @@ export default function App() {
         setStores(snapshot.stores as Record<string, Store>);
         setAllMenus(snapshot.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
         setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
-        setWalletTransactions(snapshot.walletTransactions as Record<string, WalletTransaction>);
+        setWalletTransactions(snapshot.walletTransactions as unknown as Record<string, WalletTransaction>);
         setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
         const extra = snapshot as CustomerBootstrap & {
           deliveryPartners?: Record<string, DeliveryPartner>;
