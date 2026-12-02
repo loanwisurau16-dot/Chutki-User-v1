@@ -1,0 +1,12 @@
+name = "chutki-api"
+main = "cloudflare/worker.js"
+compatibility_date = "2026-11-27"
+compatibility_flags = []
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chutki-production"
+database_id = "abcb8897-0059-4a36-be4b-7ad661c0f71b"
+
+# JWT_SECRET and RESEND_API_KEY are secret bindings in Cloudflare.
+# Never place their values in this file or commit them to Git.
