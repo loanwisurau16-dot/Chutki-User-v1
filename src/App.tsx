@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signOut,
-  type User,
-} from 'firebase/auth';
+
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
-import { auth, db } from './firebase';
+import { db } from './firebase';
+import {
+  getCloudflareSession,
+  getCurrentUserFromServer,
+  logoutFromCloudflare,
+  type CloudflareUser,
+} from './lib/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -54,7 +54,6 @@ import {
   mapAuthErrorSafe,
   reconcileCartWithCatalog,
   recordRateLimitedAction,
-  requiresStrictEmailVerification,
   sanitizeInputBounded,
   sanitizeStoredCartItems,
   stripForbiddenKeysDeep,
@@ -144,7 +143,7 @@ function loadSavedUsedUtrs(): string[] {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<CloudflareUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authVerifyTick, setAuthVerifyTick] = useState(0);
   const [isCheckingVerification, setIsCheckingVerification] = useState(false);
@@ -153,14 +152,8 @@ export default function App() {
   const [verifyStatusMsg, setVerifyStatusMsg] = useState('');
   const [verifyStatusErr, setVerifyStatusErr] = useState('');
 
-  const activeUserSnapshot = useMemo(() => {
-    void authVerifyTick;
-    if (!currentUser) return null;
-    if (auth.currentUser && auth.currentUser.uid === currentUser.uid) {
-      return auth.currentUser;
-    }
-    return currentUser;
-  }, [authVerifyTick, currentUser]);
+  const activeUserSnapshot = currentUser;
+  const needsEmailVerification = false;
 
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
@@ -578,16 +571,34 @@ export default function App() {
     }
   }, [settings]);
 
-  // Auth listener
+  // Cloudflare JWT session listener (Firebase Auth removed from customer runtime).
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setVerifyStatusMsg('');
-      setVerifyStatusErr('');
-      setVerifyResendCooldownSec(0);
-      setAuthReady(true);
-    });
-    return () => unsub();
+    let mounted = true;
+    const syncSession = async () => {
+      const session = getCloudflareSession();
+      if (!session) {
+        if (mounted) {
+          setCurrentUser(null);
+          setAuthReady(true);
+        }
+        return;
+      }
+      try {
+        const user = await getCurrentUserFromServer();
+        if (mounted) setCurrentUser(user);
+      } catch {
+        logoutFromCloudflare();
+        if (mounted) setCurrentUser(null);
+      } finally {
+        if (mounted) setAuthReady(true);
+      }
+    };
+    window.addEventListener('chutki:auth-changed', syncSession);
+    void syncSession();
+    return () => {
+      mounted = false;
+      window.removeEventListener('chutki:auth-changed', syncSession);
+    };
   }, []);
 
   useEffect(() => {
@@ -2511,7 +2522,7 @@ export default function App() {
     setWalletTransactions({});
     setMyFeedbacks({});
     if (currentUser) {
-      void signOut(auth);
+      logoutFromCloudflare();
     }
     triggerHaptic('tap');
     showToast('👋 Signed out successfully.', 'info');
@@ -2601,51 +2612,15 @@ export default function App() {
   }, [cachedOrders, showToast]);
 
   const handleCheckEmailVerified = async () => {
-    const targetUser = auth.currentUser || currentUser;
-    if (!targetUser) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsCheckingVerification(true);
-    try {
-      await targetUser.reload();
-      setAuthVerifyTick((t) => t + 1);
-      if (auth.currentUser?.emailVerified) {
-        triggerHaptic('success');
-        showToast('✅ Email verified! Welcome to Chutki.', 'success');
-      } else {
-        triggerHaptic('error');
-        setVerifyStatusErr(
-          'Email is not verified yet. Open the link in your inbox or spam folder first.'
-        );
-      }
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsCheckingVerification(false);
-    }
+    showToast('Cloudflare customer accounts do not require email verification.', 'info');
   };
 
   const handleResendVerificationEmail = async () => {
-    const targetUser = auth.currentUser || currentUser;
-    if (!targetUser || verifyResendCooldownSec > 0) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsResendingVerification(true);
-    try {
-      await sendEmailVerification(targetUser);
-      triggerHaptic('success');
-      setVerifyResendCooldownSec(60);
-      setVerifyStatusMsg(
-        `Fresh verification link sent to ${targetUser.email || 'your inbox'}.`
-      );
-      showToast('📧 Verification link sent again!', 'success');
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsResendingVerification(false);
-    }
+    showToast('Email verification is not enabled for Cloudflare customer accounts.', 'info');
+  };
+
+  const handleSendPasswordReset = async () => {
+    showToast('Customer password reset is not enabled yet. Please contact Chutki support.', 'danger');
   };
 
   const handleEnablePush = async () => {
@@ -2658,19 +2633,7 @@ export default function App() {
     showToast(res.message, res.granted ? 'success' : 'info');
   };
 
-  const handleSendPasswordReset = async () => {
-    const targetEmail = currentUser?.email || customerProfile?.email || '';
-    if (!targetEmail) {
-      showToast('No verified account email found for reset.', 'danger');
-      return;
-    }
-    try {
-      await sendPasswordResetEmail(auth, targetEmail);
-      showToast(`📧 Password reset link sent to ${targetEmail}`, 'success');
-    } catch {
-      showToast('Could not send reset email right now. Try again shortly.', 'danger');
-    }
-  };
+
 
   const favCount = Object.keys(customerProfile?.favorites || {}).length;
   const totalCartCount = cartItems.reduce((acc, curr) => acc + curr.qty, 0);
