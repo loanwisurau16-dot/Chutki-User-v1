@@ -4,7 +4,7 @@ const USER_KEY = 'chutki_cloudflare_user';
 
 export interface CloudflareUser {
   id: string;
-  uid?: string;
+  uid: string;
   name: string;
   email: string;
   phone?: string;
@@ -151,7 +151,8 @@ export function getCurrentCloudflareUser(): CloudflareUser | null {
 
 export async function getCurrentUserFromServer(): Promise<CloudflareUser> {
   const result = await apiRequest<{ success: boolean; user: CloudflareUser }>('/api/auth/me');
-  return result.user;
+  const user = result.user;
+  return { ...user, uid: user.uid || user.id };
 }
 
 export async function getPublicCatalog<T = unknown>(): Promise<T> {
