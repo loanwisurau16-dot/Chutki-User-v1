@@ -3303,12 +3303,15 @@ if (
         if (type === "WITHDRAWAL" && !/^[A-Za-z0-9._-]{2,80}@[A-Za-z0-9.-]{2,40}$/.test(upi)) {
           return response({ success: false, message: "Enter a valid payout UPI ID" }, 400);
         }
-        if (type === "WITHDRAWAL") {
-          const funds = await env.DB.prepare("SELECT COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0) AS available_paise").bind(a.user.id, a.user.id).first();
-          if (Number(funds?.available_paise || 0) < amount) return response({ success: false, message: "Insufficient available wallet balance" }, 409);
-        }
         const id = crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO wallet_requests (id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id, a.user.id, type, amount, utr, upi).run();
+        if (type === "WITHDRAWAL") {
+          const inserted = await env.DB.prepare(
+            "INSERT INTO wallet_requests (id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) SELECT ?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0) >= ? + COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0)"
+          ).bind(id, a.user.id, type, amount, utr, upi, a.user.id, amount, a.user.id).run();
+          if (Number(inserted.meta?.changes || 0) !== 1) return response({ success: false, message: "Insufficient available wallet balance" }, 409);
+        } else {
+          await env.DB.prepare("INSERT INTO wallet_requests (id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id, a.user.id, type, amount, utr, upi).run();
+        }
         return response({ success: true, request_id: id, message: "Wallet request submitted for Admin review" }, 201);
       } catch {
         return response({ success: false, message: "Could not submit wallet request" }, 500);
@@ -3378,10 +3381,9 @@ if (
         if (!["delivered", "cancelled"].includes(status) || !["paid", "success", "completed"].includes(payment)) {
           return response({ success: false, message: "Refund request is available only for paid delivered or cancelled orders" }, 409);
         }
-        const existing = await env.DB.prepare("SELECT id FROM refund_requests WHERE order_id=? AND status IN ('PENDING','APPROVED') LIMIT 1").bind(orderId).first();
-        if (existing) return response({ success: false, message: "A refund request is already active for this order" }, 409);
         const id = crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO refund_requests (id,order_id,customer_id,amount_paise,reason,status,created_at,updated_at) VALUES (?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id, orderId, a.user.id, Number(order.total_paise || 0), reason).run();
+        const inserted = await env.DB.prepare("INSERT INTO refund_requests (id,order_id,customer_id,amount_paise,reason,status,created_at,updated_at) SELECT ?,?,?,?,?, 'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM refund_requests WHERE order_id=? AND status IN ('PENDING','APPROVED'))").bind(id, orderId, a.user.id, Number(order.total_paise || 0), reason, orderId).run();
+        if (Number(inserted.meta?.changes || 0) !== 1) return response({ success: false, message: "A refund request is already active for this order" }, 409);
         return response({ success: true, refund_id: id, amount_paise: Number(order.total_paise || 0), message: "Refund request submitted for Admin review" }, 201);
       } catch {
         return response({ success: false, message: "Could not submit refund request" }, 500);
