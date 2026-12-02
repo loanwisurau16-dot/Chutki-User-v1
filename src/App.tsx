@@ -1723,7 +1723,7 @@ export default function App() {
         {
           id: `placed_${String(checkout.groupId || Date.now())}`,
           title: '🛍️ Order Placed!',
-          body: `Your order from ${Object.keys(storeBatches).length} store(s) is scheduled. Check Orders for updates.`,
+          body: `Your order from ${Object.keys(storeBatches).length} store(s) is scheduled. Delivery PIN: ${String(checkout.deliveryOtp || 'shown in order details')}.`,
           tag: `gb-order-${String(checkout.groupId || Date.now())}`,
           type: 'ORDER',
           targetTab: 'orders',
