@@ -40,3 +40,11 @@
 - No production D1 schema migration, reset, seed, or historical Firebase data import was performed.
 - Customer frontend was not deployed and PR remains draft.
 - Do not deploy this Worker snapshot until the Admin/Rider endpoint compatibility and the known gaps above are reviewed.
+
+
+## Admin shared-D1 support follow-up
+- The Admin dashboard-data endpoint now projects Customer feedback documents, Customer refund requests, and wallet deposit screenshot metadata from `admin_documents`.
+- Customer feedback remains in `feedbacks/{id}`; Admin resolution writes the reply/status back to that same D1 document.
+- Admin Customer refund review uses `customer-refund-review`. Approval credits the customer's D1 wallet, creates a wallet transaction and writes an Admin audit record. Rejection records the decision without a credit.
+- Matching Admin frontend integration is in the separate draft PR in `loanwisurau16-dot/chutki-admin-upgrade-`.
+- These Worker source changes are not deployed. Admin and Customer production traffic continues to use the current deployed Worker until an explicitly approved deployment.
