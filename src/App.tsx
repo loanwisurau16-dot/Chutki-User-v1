@@ -1699,215 +1699,45 @@ export default function App() {
     setIsPlacingOrder(true);
 
     try {
-      if (payload.paymentMode === 'UPI' && strictAntiScamShield) {
-        const existingUtrSnap = await get(ref(db, `usedUtrs/${utr}`));
-        if (existingUtrSnap.exists()) {
-          triggerHaptic('error');
-          showToast(
-            '🛡️ This UPI UTR has already been submitted. Duplicate UTR replay is blocked.',
-            'danger'
-          );
-          return;
-        }
+      if (payload.paymentMode === 'CARD') {
+        throw new Error('Card gateway checkout is not yet available on the Cloudflare backend. Please choose UPI, COD or Wallet.');
       }
-      const storeCount = Object.keys(storeBatches).length;
-      const deliveryOtp = Math.floor(1000 + Math.random() * 9000).toString();
-      const deliveryQrToken = generateDeliveryQrToken();
-      const accurateLocationLink =
-        detectedLat && detectedLng
-          ? `https://www.google.com/maps?q=${detectedLat},${detectedLng}`
-          : '';
-      const batchGroupId = 'COMBO_' + Date.now();
-      const cardTxRef = payload.paymentMode === 'CARD' ? `CARD_${Date.now().toString().slice(-8)}` : '';
-
-      if (payload.paymentMode === 'WALLET') {
-        const txResult = await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => {
-            const cur = Number(bal || 0);
-            if (cur < netPayableTotal) return;
-            return Number((cur - netPayableTotal).toFixed(2));
-          }
-        );
-        if (!txResult.committed) {
-          triggerHaptic('error');
-          showToast('Insufficient Wallet balance!', 'danger');
-          return;
-        }
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'DEBIT',
-          amount: Number(netPayableTotal.toFixed(2)),
-          note: 'Paid for grocery order',
-          createdAt: Date.now(),
-        });
-      }
-
-      const orderPromises: Array<PromiseLike<unknown>> = [];
-      let isFirstStore = true;
-      let remainingCoupon = effectiveCouponDiscount;
-
-      Object.entries(storeBatches).forEach(([sId, batch]) => {
-        const currentStore = stores[sId] || {};
-        const assignedRiderUid = findNearestAvailableRider(
-          deliveryPartners,
-          currentStore.lat,
-          currentStore.lng
-        );
-        const assignedRiderObj = assignedRiderUid
-          ? deliveryPartners[assignedRiderUid]
-          : null;
-        const isFirst = isFirstStore;
-        const batchDeliveryCharge = isFreeDelivery
-          ? 0
-          : isFirst
-            ? baseDeliveryCharge
-            : 0;
-        const batchHandlingFee =
-          handlingFee > 0 && isFirst ? handlingFee : 0;
-        const batchTip = isFirst ? cleanTip : 0;
-        const batchCashback = isFirst ? cashbackEarned : 0;
-        const pct = Number(currentStore.storeDiscountPercent || 0);
-        const minOrd = Number(currentStore.storeDiscountMinOrder || 0);
-        const batchStoreDiscount =
-          pct > 0 && batch.subtotal >= minOrd
-            ? Math.round((batch.subtotal * pct) / 100)
-            : 0;
-        const maxCouponForBatch = Math.max(0, batch.subtotal - batchStoreDiscount);
-        const batchCouponDiscount = Math.min(remainingCoupon, maxCouponForBatch);
-        remainingCoupon = Math.max(0, remainingCoupon - batchCouponDiscount);
-        isFirstStore = false;
-
-        const batchTotal = Math.max(
-          1,
-          batch.subtotal +
-            batchDeliveryCharge +
-            batchHandlingFee +
-            batchTip -
-            batchStoreDiscount -
-            batchCouponDiscount
-        );
-
-        const orderData = {
-          batchGroupId,
-          customerUid: activeUid,
-          restaurantId: sId,
-          deliveryUid: assignedRiderUid || null,
-          riderLat: assignedRiderObj?.lat || null,
-          riderLng: assignedRiderObj?.lng || null,
-          assignedAt: assignedRiderUid ? Date.now() : null,
-          items: batch.items,
-          subtotalAmount: Number(batch.subtotal.toFixed(2)),
-          deliveryCharge: Number(batchDeliveryCharge.toFixed(2)),
-          handlingFee: Number(batchHandlingFee.toFixed(2)),
-          riderTip: batchTip,
-          deliverySlot,
-          cashbackEarned: batchCashback,
-          storeDiscountAmount: Number(batchStoreDiscount.toFixed(2)),
-          discountAmount: Number(batchCouponDiscount.toFixed(2)),
-          couponCode: effectiveCouponCode,
-          totalAmount: Number(batchTotal.toFixed(2)),
-          address,
-          phone,
-          customerLat: detectedLat || null,
-          customerLng: detectedLng || null,
-          locationLink: accurateLocationLink,
-          deliveryOtp,
-          deliveryQrToken,
-          status: 'PLACED',
-          paymentMode: payload.paymentMode,
-          paymentStatus:
-            payload.paymentMode === 'UPI'
-              ? 'PENDING_VERIFICATION'
-              : payload.paymentMode === 'WALLET' || payload.paymentMode === 'CARD'
-                ? 'VERIFIED'
-                : 'COD',
-          transactionId:
-            payload.paymentMode === 'UPI'
-              ? utr
-              : payload.paymentMode === 'CARD'
-                ? cardTxRef
-                : '',
-          ...(cardLast4 ? { cardLast4 } : {}),
-          paymentScreenshot:
-            payload.paymentMode === 'UPI' ? payload.screenshotData || '' : '',
-          isSpamSuspect: spamCheck.isSpamSuspect || false,
-          spamReason: spamCheck.spamReason || '',
-          placedAt: Date.now(),
-          statusTimestamps: { PLACED: Date.now() },
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        orderPromises.push(push(ref(db, 'orders'), stripForbiddenKeysDeep(orderData)));
+      const checkout = await customerAction('checkout', {
+        items: verifiedCartItems.map((item) => ({
+          storeId: item.storeId,
+          itemId: item.itemId,
+          qty: item.qty,
+        })),
+        address,
+        phone,
+        paymentMode: payload.paymentMode,
+        utr,
+        lat: detectedLat,
+        lng: detectedLng,
+        locationLink: detectedLocationLink,
+        deliverySlot,
+        riderTip: cleanTip,
+        couponCode: effectiveCouponCode,
+        expectedTotalPaise: Math.round(netPayableTotal * 100),
       });
-
-      await Promise.all(orderPromises);
-
-      if (payload.paymentMode === 'UPI' && strictAntiScamShield && activeUid) {
-        await set(ref(db, `usedUtrs/${utr}`), {
-          uid: activeUid,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
-      }
-
-      // Decrement product stockCount in RTDB if configured
-      verifiedCartItems.forEach((item) => {
-        const menuProd = allMenus[item.storeId]?.[item.itemId];
-        if (menuProd && typeof menuProd.stockCount === 'number') {
-          void runTransaction(
-            ref(db, `menus/${item.storeId}/${item.itemId}/stockCount`),
-            (curStock) => {
-              if (curStock === null || curStock === undefined) return curStock;
-              return Math.max(0, Number(curStock) - item.qty);
-            }
-          );
-        }
-      });
-
-      // Credit prepaid wallet cashback if earned
-      if (cashbackEarned > 0) {
-        await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => Number((Number(bal || 0) + cashbackEarned).toFixed(2))
-        );
-        await runTransaction(
-          ref(db, `customers/${activeUid}/totalCashbackEarned`),
-          (tot) => Number((Number(tot || 0) + cashbackEarned).toFixed(2))
-        );
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'CREDIT',
-          amount: cashbackEarned,
-          note: `🎉 ${cashbackPercent}% Cashback (${payload.paymentMode})`,
-          createdAt: Date.now(),
-        });
-      }
-
-      if (payload.paymentMode === 'UPI') {
-        recordUsedUtr(utr);
-      }
-      if (spamCheck.isSpamSuspect || fraudCheck.isSpamSuspect) {
-        void runTransaction(
-          ref(db, `customers/${activeUid}/spamScore`),
-          (s) => Number(s || 0) + 1
-        );
-      }
-
+      if (payload.paymentMode === 'UPI') recordUsedUtr(utr);
       setCartItems([]);
       setIsCheckoutOpen(false);
       setMenuStoreId(null);
       switchNav('orders');
       triggerHaptic('success');
-      if (cashbackEarned > 0) {
-        showToast(
-          `🎉 Order placed! ₹${cashbackEarned} cashback credited to Bazar Wallet.`,
-          'success'
-        );
+      const serverCashback = Number(checkout.cashbackPaise || 0) / 100;
+      if (serverCashback > 0) {
+        showToast(`🎉 Order placed! ₹${serverCashback} cashback credited to Wallet.`, 'success');
+      } else {
+        showToast('Order placed successfully. Order details are syncing from Cloudflare.', 'success');
       }
       pushNotification(
         {
-          id: `placed_${batchGroupId}`,
-          title: `🛍️ Order Placed! PIN: ${deliveryOtp}`,
-          body: `Your order from ${storeCount} store${storeCount > 1 ? 's' : ''} is scheduled (${deliverySlot === 'EXPRESS_15' ? '15-min Express' : deliverySlot}).${allowDeliveryQr ? ' Delivery PIN & QR ready.' : ''}`,
-          tag: `gb-order-${batchGroupId}`,
+          id: `placed_${String(checkout.groupId || Date.now())}`,
+          title: '🛍️ Order Placed!',
+          body: `Your order from ${Object.keys(storeBatches).length} store(s) is scheduled. Check Orders for updates.`,
+          tag: `gb-order-${String(checkout.groupId || Date.now())}`,
           type: 'ORDER',
           targetTab: 'orders',
           createdAt: Date.now(),
