@@ -1041,10 +1041,7 @@ export default function App() {
       const currentlyFav = Boolean(customerProfile?.favorites?.[key]);
       triggerHaptic(currentlyFav ? 'tap' : 'favorite');
 
-      void set(
-        ref(db, `customers/${activeUid}/favorites/${key}`),
-        currentlyFav ? null : true
-      )
+      void customerAction('favorite_item', { key, enabled: !currentlyFav })
         .then(() => {
           showToast(
             currentlyFav ? 'Removed from Favorites' : '❤️ Added to Favorites!',
@@ -1066,10 +1063,7 @@ export default function App() {
       const storeName = stores[storeId]?.name || 'Store';
       triggerHaptic(currentlyFav ? 'tap' : 'favorite');
 
-      void set(
-        ref(db, `customers/${activeUid}/favoriteStores/${storeId}`),
-        currentlyFav ? null : true
-      )
+      void customerAction('favorite_store', { storeId, enabled: !currentlyFav })
         .then(() => {
           showToast(
             currentlyFav
@@ -1110,29 +1104,7 @@ export default function App() {
     setIsActivatingPlus(true);
     try {
       const activeUntil = Date.now() + plusValidityDays * 24 * 60 * 60 * 1000;
-      const txResult = await runTransaction(
-        ref(db, `customers/${activeUid}/walletBalance`),
-        (bal) => {
-          const cur = Number(bal || 0);
-          if (cur < plusPlanPrice) return;
-          return Number((cur - plusPlanPrice).toFixed(2));
-        }
-      );
-      if (!txResult.committed) {
-        triggerHaptic('error');
-        showToast('Insufficient Wallet balance for Chutki Plus!', 'danger');
-        return;
-      }
-      await update(ref(db, `customers/${activeUid}`), {
-        plusActiveUntil: activeUntil,
-        updatedAt: Date.now(),
-      });
-      await push(ref(db, `walletTransactions/${activeUid}`), {
-        type: 'DEBIT',
-        amount: plusPlanPrice,
-        note: `👑 Chutki Plus ${plusValidityDays}-Day Free Delivery Pass`,
-        createdAt: Date.now(),
-      });
+      await customerAction('activate_plus', { amount: plusPlanPrice, days: plusValidityDays });
       triggerHaptic('success');
       showToast(
         `👑 Chutki Plus Activated for ${plusValidityDays} days! Enjoy FREE delivery.`,
@@ -1397,13 +1369,7 @@ export default function App() {
             address: newAddress,
           }));
           if (currentUser) {
-            await update(ref(db, `customers/${currentUser.uid}`), {
-              lat,
-              lng,
-              locationLink: link,
-              address: newAddress,
-              updatedAt: Date.now(),
-            });
+            await customerAction('profile_patch', { lat, lng, locationLink: link, address: newAddress });
           }
           showToast('📍 Exact Profile GPS Saved!', 'success');
         } catch {
@@ -1457,7 +1423,7 @@ export default function App() {
     }
 
     if (currentUser) {
-      void update(ref(db, `customers/${currentUser.uid}`), updates)
+      void customerAction('profile_patch', updates as Record<string, unknown>)
         .then(() => showToast('Profile saved!', 'success'))
         .catch(() => showToast('Could not save profile. Please retry.', 'danger'));
     }
