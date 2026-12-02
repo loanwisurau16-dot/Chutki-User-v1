@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: oven-sh/setup-bun@v2
       - name: Check Worker JavaScript syntax
         run: node --check cloudflare/worker.js
       - name: Verify required customer routes are present
