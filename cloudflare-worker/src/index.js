@@ -3427,6 +3427,18 @@ if (
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
           if(!fid) return response({success:false,message:"Feedback ID required"},400);
+          const path="feedbacks/"+fid;
+          const doc=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(path).first();
+          if(doc) {
+            const feedback=JSON.parse(doc.value_json);
+            feedback.adminReply=reply;
+            feedback.status="RESOLVED";
+            feedback.resolvedAt=Date.now();
+            feedback.resolvedBy=actor.email||actor.id;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(feedback),actor.id,now,path).run();
+            await audit("CUSTOMER_FEEDBACK_RESOLVED","customer_feedback",fid,{});
+            return response({success:true});
+          }
           const res=await env.DB.prepare("UPDATE rider_feedback SET status='resolved',admin_reply=? WHERE id=?").bind(reply,fid).run();
           if(!res.meta.changes) return response({success:false,message:"Feedback not found"},404);
           await audit("FEEDBACK_RESOLVED","rider_feedback",fid,{});
