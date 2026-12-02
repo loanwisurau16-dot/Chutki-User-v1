@@ -614,6 +614,7 @@ export default {
           if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
             couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
           }
+          const utr=String(body.utr||"").replace(/\\s/g,"");
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
           const idempotencyKey=String(body.idempotencyKey||"").trim();
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
@@ -635,7 +636,6 @@ export default {
           if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
           if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
           if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
-          const utr=String(body.utr||"").replace(/\\s/g,"");
           if(mode==="UPI"&&!/^\\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
