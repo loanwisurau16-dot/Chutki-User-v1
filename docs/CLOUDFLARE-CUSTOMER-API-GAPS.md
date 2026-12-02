@@ -54,6 +54,17 @@ The customer app still imports Firebase Auth and Realtime Database in `src/App.t
 
 The deployed registration endpoint requires a password of at least 10 characters. The current AuthScreen validation and UI copy should be aligned before enabling Cloudflare registration. The Worker does not currently implement the existing referral bonus flow.
 
+
+## Validation results
+
+GitHub Actions passed the following checks for this migration branch:
+- Worker JavaScript syntax validation
+- Required customer API route declaration checks
+- TypeScript check (`bun run lint`)
+- Vite production build (`bun run build`)
+
+The checks validate compilation and route declarations, not live API behavior. Customer endpoint SQL query shapes were separately checked with read-only `SELECT` and `EXPLAIN` requests against production D1. No insert/update/delete was executed against production.
+
 ## Safety boundary
 
 The production Worker and D1 remain unchanged. All new route code is only in the GitHub migration branch. Read-only SQL probes and `EXPLAIN` statements were used against production D1 to validate query shapes; no customer data was inserted or modified. Firebase imports and runtime listeners still remain in the customer frontend, so this is not a completed migration.
