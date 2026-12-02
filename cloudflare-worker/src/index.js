@@ -3247,6 +3247,31 @@ if (
           if(out[0]?.meta?.changes!==1) return response({success:false,message:"Wallet request changed; refresh and retry"},409);
           return response({success:true,status});
         }
+        if (b.action === "customer-refund-review") {
+          const refundId=id(b.refundId), approve=b.approve===true, adminNote=note(b.adminNote);
+          if(!refundId) return response({success:false,message:"Refund request ID required"},400);
+          const path="refund_requests/"+refundId;
+          const row=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(path).first();
+          if(!row) return response({success:false,message:"Customer refund request not found"},404);
+          const refund=JSON.parse(row.value_json);
+          if(String(refund.status||"").toUpperCase()!=="REQUESTED") return response({success:false,message:"Refund request has already been reviewed"},409);
+          const amount=Number(refund.amountPaise||0), customerId=id(refund.customerId), orderId=id(refund.orderId);
+          if(approve && (!customerId || !Number.isSafeInteger(amount) || amount<=0)) return response({success:false,message:"Refund amount or customer is invalid"},400);
+          refund.status=approve?"APPROVED":"REJECTED";
+          refund.adminNote=adminNote;
+          refund.reviewedAt=now;
+          refund.reviewedBy=actor.email||actor.id;
+          const update=env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=? AND json_extract(value_json,'$.status')='REQUESTED'").bind(JSON.stringify(refund),actor.id,now,path);
+          const stmts=[update];
+          if(approve) {
+            stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(crypto.randomUUID(),customerId,amount,refundId,actor.id,now));
+            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
+          }
+          stmts.push(audit("CUSTOMER_REFUND_"+refund.status,"customer_refund",refundId,{customerId,orderId,amount_paise:amount,approve}));
+          const out=await env.DB.batch(stmts);
+          if(out[0]?.meta?.changes!==1) return response({success:false,message:"Refund request changed; refresh and retry"},409);
+          return response({success:true,status:refund.status,credited:approve,amountPaise:approve?amount:0});
+        }
         if (b.action === "wallet-adjust") {
           const uid=id(b.customerId),amount=Math.round(Number(b.amount)*100),kind=String(b.kind||"").toUpperCase();
           if(!uid||!Number.isSafeInteger(amount)||amount<=0||!["CREDIT","DEBIT"].includes(kind)) return response({success:false,message:"Invalid wallet adjustment"},400);
@@ -3454,7 +3479,7 @@ if (
       const roleError = checkRole(authResult.user, ["admin"]);
       if (roleError) return roleError;
       try {
-        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks] = await Promise.all([
+        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
@@ -3462,14 +3487,29 @@ if (
           env.DB.prepare("SELECT sp.id,sp.store_id,s.name AS store_name,sp.amount_paise,sp.status,sp.payment_reference,sp.payment_mode,sp.admin_note,sp.created_at,sp.paid_at FROM store_payouts sp LEFT JOIN stores s ON s.id=sp.store_id ORDER BY sp.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'wallet_request_meta/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
+        const walletMeta = {};
+        for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
+        const customerWalletRequests = (walletRequests.results||[]).map(row => ({...row,screenshot:walletMeta[row.id]?.screenshot||""}));
+        const customerFeedbacks = [];
+        for (const row of customerFeedbackRows.results||[]) {
+          try {
+            const item=JSON.parse(row.value_json);
+            customerFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:"CUSTOMER",name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
+          } catch {}
+        }
+        const refundRequests = [];
+        for (const row of refundRows.results||[]) { try { refundRequests.push(JSON.parse(row.value_json)); } catch {} }
         return response({
           success:true,
           stores:stores.results||[], products:products.results||[], customers:customers.results||[],
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
-          riderPayouts:riderPayouts.results||[], walletRequests:walletRequests.results||[],
-          feedbacks:feedbacks.results||[]
+          riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
+          feedbacks:[...(feedbacks.results||[]),...customerFeedbacks], refundRequests
         });
       } catch (error) {
         return response({success:false,message:"Could not load Admin dashboard data from D1"},500);
