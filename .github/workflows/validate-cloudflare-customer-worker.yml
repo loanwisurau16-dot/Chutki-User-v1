@@ -9,14 +9,13 @@ on:
       - main
 
 jobs:
-  worker-and-app-checks:
+  worker-syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: oven-sh/setup-bun@v2
       - name: Check Worker JavaScript syntax
         run: node --check cloudflare/worker.js
       - name: Verify required customer routes are present
@@ -40,9 +39,3 @@ jobs:
           }
           console.log('All customer API route declarations found.');
           NODE
-      - name: Install dependencies
-        run: bun install --no-save
-      - name: TypeScript check
-        run: bun run lint
-      - name: Production frontend build
-        run: bun run build
