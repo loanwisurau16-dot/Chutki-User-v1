@@ -2250,19 +2250,10 @@ export default function App() {
     if (!status.isScheduled || !status.isExpired) return;
     let cancelled = false;
     void (async () => {
-      if (activeUid) {
-        try {
-          await set(ref(db, `customers/${activeUid}`), null);
-        } catch {
-          // Proceed with local cleanup and logout even if remote node was already removed
-        }
-      }
+      // D1 account erasure is intentionally not performed by the client; retain financial audit records.
       if (cancelled) return;
       handleLogout();
-      showToast(
-        '⚠️ Your account and personal data were automatically deleted after 30 days as requested.',
-        'info'
-      );
+      showToast('Your scheduled deletion period elapsed. Contact support to complete verified account erasure.', 'info');
     })();
     return () => {
       cancelled = true;
@@ -2319,7 +2310,7 @@ export default function App() {
   }, [cachedOrders, showToast]);
 
   const handleCheckEmailVerified = async () => {
-    const targetUser = auth.currentUser || currentUser;
+    const targetUser = currentUser;
     if (!targetUser) return;
     setVerifyStatusMsg('');
     setVerifyStatusErr('');
@@ -2343,7 +2334,7 @@ export default function App() {
   };
 
   const handleResendVerificationEmail = async () => {
-    const targetUser = auth.currentUser || currentUser;
+    const targetUser = currentUser;
     if (!targetUser || verifyResendCooldownSec > 0) return;
     setVerifyStatusMsg('');
     setVerifyStatusErr('');
