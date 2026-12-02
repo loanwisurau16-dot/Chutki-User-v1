@@ -48,3 +48,16 @@
 - Admin Customer refund review uses `customer-refund-review`. Approval credits the customer's D1 wallet, creates a wallet transaction and writes an Admin audit record. Rejection records the decision without a credit.
 - Matching Admin frontend integration is in the separate draft PR in `loanwisurau16-dot/chutki-admin-upgrade-`.
 - These Worker source changes are not deployed. Admin and Customer production traffic continues to use the current deployed Worker until an explicitly approved deployment.
+
+## Follow-up checkout and catalog correctness fixes (2026-12-02)
+
+- Customer bootstrap now includes stores with `approved=1`, `suspended=0`, and status `active` or `approved`. The Admin approval handler sets an approved store's status to `active`; the old bootstrap filter required `approved` and therefore hid approved stores.
+- Order metadata is hydrated before order records are assembled, so batch group, delivery address/phone, delivery PIN, and rider tip metadata can be mapped into the customer order history.
+- Checkout now requires a client idempotency key, records it in the existing `customer_checkout_requests` table, and links each store order to that checkout request. A replay with the same key returns the already-created order IDs rather than placing the order again.
+- Multi-store UPI checkout now attaches the unique UTR to the first order only. The checkout-level request and payment record retain the UTR; child orders no longer violate the unique UPI transaction index by repeating the same UTR.
+- The client persists a checkout key for the same cart/payment payload until a successful response, so retrying after an uncertain network failure reuses the same key.
+
+Validation:
+- GitHub Actions run `46917550541` passed TypeScript, Vite production build, and Worker syntax for the store visibility and order metadata fixes.
+- Production D1 was queried read-only to confirm the `customer_checkout_requests` unique constraint, allowed payment methods, `orders.checkout_request_id`, and unique UPI transaction index. `EXPLAIN` checks for the checkout request and order insert statements passed. No production rows were written.
+- The additional idempotency and multi-store UPI fixes were committed after that CI run and still require a fresh CI run before release.
