@@ -1,10 +1,10 @@
 # Chutki Customer — shared Cloudflare D1 migration
 
 ## Shared production infrastructure
-- Worker source snapshot: `cloudflare-worker/src/index.js` (current production `chutki-api` source plus un-deployed customer additions).
+- Worker source snapshot: `cloudflare-worker/src/index.js` (canonical shared `chutki-api` source). Cloudflare inspection on 2026-12-03 confirmed the deployed Worker code exactly matches this file.
 - Customer API base: `https://chutki-api.nurhussainpramanik15.workers.dev`.
 - Shared D1 binding: `DB` -> existing `chutki-production` database.
-- The Worker source is version-controlled here but is not deployed automatically.
+- The Worker source is version-controlled here; GitHub changes do not deploy automatically. Cloudflare inspection confirmed the current deployed script was last modified at 2026-12-03 03:09:30 UTC and its code matched this file byte-for-byte.
 
 ## Implemented in this branch
 - Removed Firebase initialization module, Firebase SDK dependency, Firebase RTDB rules file, and Firebase Messaging integration.
@@ -36,10 +36,10 @@
 - Rider assignment and live remote notification delivery remain dependent on the existing Admin/Rider workflows.
 
 ## Production safety
-- No production Worker deployment was performed.
-- No production D1 schema migration, reset, seed, or historical Firebase data import was performed.
+- The shared production Worker is deployed; its code was read back and compared with this repository's source during the 2026-12-03 audit.
+- No production D1 schema migration, reset, seed, or historical Firebase data import was performed. Read-only D1 schema inspection was performed; no production rows were written during the audit.
 - Customer frontend was not deployed and PR remains draft.
-- Do not deploy this Worker snapshot until the Admin/Rider endpoint compatibility and the known gaps above are reviewed.
+- Do not deploy further Worker changes until Admin/Rider endpoint compatibility and the known gaps above are reviewed and device-level tests pass.
 
 
 ## Admin shared-D1 support follow-up
@@ -47,7 +47,7 @@
 - Customer feedback remains in `feedbacks/{id}`; Admin resolution writes the reply/status back to that same D1 document.
 - Admin Customer refund review uses `customer-refund-review`. Approval credits the customer's D1 wallet, creates a wallet transaction and writes an Admin audit record. Rejection records the decision without a credit.
 - Matching Admin frontend integration is in the separate draft PR in `loanwisurau16-dot/chutki-admin-upgrade-`.
-- These Worker source changes are not deployed. Admin and Customer production traffic continues to use the current deployed Worker until an explicitly approved deployment.
+- The deployed shared Worker code was verified against this source snapshot during the 2026-12-03 audit. Admin and Customer production traffic uses the shared `chutki-api`; device-level end-to-end behavior remains unverified.
 
 ## Follow-up checkout and catalog correctness fixes (2026-12-02)
 
