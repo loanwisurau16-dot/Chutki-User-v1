@@ -3759,8 +3759,21 @@ if (
       for(const id of ids){
         const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider: "+id},403);
-        if(!["confirmed","preparing","ready_for_pickup"].includes(o.status))return response({success:false,message:"Order cannot be accepted in current status"},409);
-        await env.DB.prepare("UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=?").bind(now,now,id,a.user.id).run();
+        // A rider may accept an Admin-assigned order as soon as checkout places it.
+        // Store readiness is a separate gate enforced by /api/rider/verify-pickup.
+        const acceptableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
+        if(!acceptableStatuses.includes(String(o.status||"").toLowerCase())) {
+          return response({success:false,message:"Order cannot be accepted in current status",current_status:o.status},409);
+        }
+        // Recheck status and assignment atomically so a cancellation/reassignment
+        // between the read and write cannot be accepted.
+        const update=await env.DB.prepare(
+          "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')"
+        ).bind(now,now,id,a.user.id).run();
+        if(update.meta.changes!==1) {
+          const latest=await env.DB.prepare("SELECT status,rider_id FROM orders WHERE id=?").bind(id).first();
+          return response({success:false,message:"Order status or assignment changed. Refresh assigned trips.",current_status:latest?.status||"missing"},409);
+        }
         accepted.push(id);
       }
       return response({success:true,acceptedOrderIds:accepted,acceptedAt:now});
