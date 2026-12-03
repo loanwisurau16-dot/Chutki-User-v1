@@ -587,9 +587,14 @@ export default function App() {
         setMyFeedbacks(extra.feedbacks || {});
         ordersHydratedRef.current = true;
       } catch (error) {
-        if (!cancelled && error instanceof Error && /401|403|session/i.test(error.message)) {
-          cloudflareSession.clear();
-          setCurrentUser(null);
+        if (!cancelled) {
+          console.error('[Chutki] Customer bootstrap failed:', error);
+          const message = error instanceof Error ? error.message : 'Unknown catalog loading error';
+          showToast(`Catalog load failed: ${message}`, 'danger');
+          if (error instanceof Error && /401|403|session/i.test(error.message)) {
+            cloudflareSession.clear();
+            setCurrentUser(null);
+          }
         }
       } finally {
         inFlight = false;
