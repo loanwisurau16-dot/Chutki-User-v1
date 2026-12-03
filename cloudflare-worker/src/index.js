@@ -1252,6 +1252,85 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: OPEN/CLOSED STATUS
+if (url.pathname === "/api/store/open-status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const isOpen = body.is_open === true || body.is_open === 1;
+    const store = await env.DB.prepare("SELECT id, status, approved, suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) {
+      return response({ success: false, message: "Store must be approved and active before opening" }, 403);
+    }
+    await env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(isOpen ? 1 : 0, new Date().toISOString(), store.id, authResult.user.id).run();
+    return response({ success: true, is_open: isOpen });
+  } catch {
+    return response({ success: false, message: "Could not update store availability" }, 500);
+  }
+}
+
+// STORE: ORDER STATUS TRANSITIONS (accept and start preparation only)
+if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const nextStatus = String(body.status || "").trim().toLowerCase();
+    if (!orderId || !["confirmed", "preparing"].includes(nextStatus)) {
+      return response({ success: false, message: "Valid order ID and status required" }, 400);
+    }
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT id, status FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
+      (order.status === "confirmed" && nextStatus === "preparing");
+    if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?").bind(nextStatus, now, orderId, store.id, order.status).run();
+    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now).run();
+    return response({ success: true, order_id: orderId, status: nextStatus });
+  } catch {
+    return response({ success: false, message: "Could not update order status" }, 500);
+  }
+}
+
+// STORE: REJECT ORDER BEFORE PICKUP ONLY
+if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const reason = String(body.reason || "Rejected by store").trim().slice(0, 500);
+    if (!orderId) return response({ success: false, message: "Order ID required" }, 400);
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT id, status, cancellation_locked FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(order.status)) {
+      return response({ success: false, message: "Order can no longer be rejected by the store" }, 409);
+    }
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare("UPDATE orders SET status = 'cancelled', cancelled_by = 'store', cancel_reason = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ? AND cancellation_locked = 0").bind(reason, now, orderId, store.id, order.status).run();
+    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, 'cancelled', ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, reason, now).run();
+    return response({ success: true, order_id: orderId, status: "cancelled" });
+  } catch {
+    return response({ success: false, message: "Could not reject order" }, 500);
+  }
+}
+
 // STORE: PRODUCT MANAGEMENT
 const productPath = url.pathname;
 const productPrefix = "/api/store/products";
