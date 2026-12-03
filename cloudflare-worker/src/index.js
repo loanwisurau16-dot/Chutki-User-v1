@@ -1289,6 +1289,110 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: EARNINGS LEDGER (computed from authoritative D1 orders and Admin commission settings)
+if (url.pathname === "/api/store/earnings" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const store = await env.DB.prepare("SELECT id,name FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
+    let settings = {};
+    try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const [ordersResult, payoutsResult] = await Promise.all([
+      env.DB.prepare(`
+        SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
+        FROM orders WHERE store_id=? ORDER BY created_at DESC LIMIT 500
+      `).bind(store.id).all(),
+      env.DB.prepare(`
+        SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_at,updated_at,paid_at
+        FROM store_payouts WHERE store_id=? ORDER BY created_at DESC LIMIT 200
+      `).bind(store.id).all()
+    ]);
+    const ledger = (ordersResult.results || []).map(order => {
+      const delivered = String(order.status).toLowerCase() === "delivered";
+      const grossAmount = delivered ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
+      const commissionAmount = Math.round(grossAmount * commissionPercent / 100);
+      return {
+        orderId: order.id, storeId: store.id, storeName: store.name,
+        orderStatus: String(order.status || "").toUpperCase(),
+        paymentStatus: String(order.payment_status || "").toUpperCase(),
+        ledgerStatus: delivered ? "ACTIVE" : "REVERSED",
+        grossAmount, commissionPercentage: commissionPercent,
+        commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
+        commissionRuleSource: "GLOBAL", commissionDeducted: delivered,
+        createdAt: order.created_at, updatedAt: order.updated_at
+      };
+    });
+    const payouts = payoutsResult.results || [];
+    const gross = ledger.reduce((sum,row)=>sum+row.grossAmount,0);
+    const commission = ledger.reduce((sum,row)=>sum+row.commissionAmount,0);
+    const storeEarning = ledger.reduce((sum,row)=>sum+row.storeEarning,0);
+    const reservedPayouts = payouts.filter(p=>["PENDING","APPROVED","PAID","PROCESSING"].includes(String(p.status).toUpperCase())).reduce((sum,p)=>sum+Number(p.amount_paise||0),0);
+    return response({
+      success:true, commissionRules:{globalCommissionPercent:commissionPercent,globalRuleEnabled:true,allowLossMakingProducts:false},
+      ledger, payouts, totals:{grossAmountPaise:gross,commissionAmountPaise:commission,storeEarningPaise:storeEarning,payoutReservedPaise:reservedPayouts,availablePaise:Math.max(0,storeEarning-reservedPayouts)}
+    });
+  } catch {
+    return response({ success:false, message:"Could not load Store earnings" },500);
+  }
+}
+
+// STORE: PAYOUT REQUESTS
+if (url.pathname === "/api/store/payouts" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id,name,phone,upi_id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const result = await env.DB.prepare("SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_at,updated_at,paid_at FROM store_payouts WHERE store_id=? ORDER BY created_at DESC LIMIT 200").bind(store.id).all();
+  return response({success:true,payouts:(result.results||[]).map(p=>({...p,store_name:store.name,store_phone:store.phone,store_upi_id:store.upi_id}))});
+}
+if (url.pathname === "/api/store/payouts" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const amountPaise = Number.isSafeInteger(Number(body.amount_paise))
+      ? Number(body.amount_paise)
+      : Math.round(Number(body.amount || 0) * 100);
+    if (!Number.isSafeInteger(amountPaise) || amountPaise < 1000 || amountPaise > 5000000) {
+      return response({success:false,message:"Payout amount must be between ₹10 and ₹50,000"},400);
+    }
+    const store = await env.DB.prepare("SELECT id,status,approved,suspended,upi_id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    if (store.status !== "active" || Number(store.approved)!==1 || Number(store.suspended)===1) {
+      return response({success:false,message:"Only an approved active Store can request payout"},403);
+    }
+    if (!String(store.upi_id||"").trim()) return response({success:false,message:"Add a Store UPI ID before requesting payout"},400);
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
+    let settings = {};
+    try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const id = crypto.randomUUID(), now = new Date().toISOString();
+    const inserted = await env.DB.prepare(`
+      INSERT INTO store_payouts
+      (id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,created_at,updated_at)
+      SELECT ?,?,?, 'PENDING','', 'UPI', '', ?, ?, ?
+      WHERE ? <=
+        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-?/100.0))
+          FROM orders WHERE store_id=? AND LOWER(status)='delivered'),0)
+        - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
+          WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
+    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,commissionPercent,store.id,store.id).run();
+    if (inserted.meta.changes !== 1) return response({success:false,message:"Requested amount exceeds your available settled earnings"},409);
+    return response({success:true,payoutId:id,status:"PENDING",amount_paise:amountPaise,message:"Payout request sent to Admin"});
+  } catch {
+    return response({success:false,message:"Could not submit Store payout request"},500);
+  }
+}
+
 // STORE: OPEN/CLOSED STATUS
 if (url.pathname === "/api/store/open-status" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
