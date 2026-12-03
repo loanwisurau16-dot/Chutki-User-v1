@@ -23,6 +23,88 @@ export interface CustomerBootstrap {
   feedbacks?: Record<string, Record<string, unknown>>;
 }
 
+
+export interface NormalizedCustomerCatalog {
+  stores: Record<string, Record<string, unknown>>;
+  menus: Record<string, Record<string, Record<string, unknown>>>;
+}
+
+const catalogFlag = (value: unknown): boolean => {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0 || value == null) return false;
+  return ["1", "true", "yes", "approved", "active", "open"].includes(
+    String(value).trim().toLowerCase()
+  );
+};
+
+/**
+ * Normalize both D1 bootstrap and public-catalog payloads into the exact
+ * boolean/key shape consumed by the Customer home filters.
+ */
+export function normalizeCustomerCatalog(input: {
+  stores?: Record<string, Record<string, unknown>>;
+  menus?: Record<string, Record<string, Record<string, unknown>>>;
+}): NormalizedCustomerCatalog {
+  const stores: NormalizedCustomerCatalog["stores"] = {};
+  const menus: NormalizedCustomerCatalog["menus"] = {};
+
+  for (const [storeId, rawStore] of Object.entries(input.stores || {})) {
+    if (!rawStore || typeof rawStore !== "object") continue;
+    const approvedValue =
+      rawStore.approved ?? rawStore.is_approved ?? rawStore.approval_status ?? rawStore.status;
+    const openValue = rawStore.isOpen ?? rawStore.is_open;
+    stores[storeId] = {
+      ...rawStore,
+      storeId: String(rawStore.storeId ?? rawStore.id ?? storeId),
+      approved: catalogFlag(approvedValue),
+      suspended: catalogFlag(rawStore.suspended ?? rawStore.is_suspended),
+      ...(openValue === undefined ? {} : { isOpen: catalogFlag(openValue) }),
+    };
+  }
+
+  for (const [storeId, rawItems] of Object.entries(input.menus || {})) {
+    if (!rawItems || typeof rawItems !== "object") continue;
+    const normalizedItems: Record<string, Record<string, unknown>> = {};
+    for (const [itemId, rawItem] of Object.entries(rawItems)) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const approvalValue =
+        rawItem.adminApproved ?? rawItem.admin_approved ?? rawItem.approval_status;
+      const availableValue = rawItem.available;
+      normalizedItems[itemId] = {
+        ...rawItem,
+        itemId: String(rawItem.itemId ?? rawItem.id ?? itemId),
+        storeId: String(rawItem.storeId ?? rawItem.store_id ?? storeId),
+        available: availableValue === undefined ? false : catalogFlag(availableValue),
+        adminApproved: catalogFlag(approvalValue),
+      };
+    }
+    menus[storeId] = normalizedItems;
+  }
+
+  return { stores, menus };
+}
+
+export function countCustomerVisibleCatalog(catalog: NormalizedCustomerCatalog): {
+  stores: number;
+  products: number;
+} {
+  const visibleStores = new Set(
+    Object.entries(catalog.stores)
+      .filter(([, store]) => store.approved === true && store.suspended !== true)
+      .map(([storeId]) => storeId)
+  );
+  let products = 0;
+  for (const [storeId, items] of Object.entries(catalog.menus)) {
+    if (!visibleStores.has(storeId)) continue;
+    const store = catalog.stores[storeId];
+    if (store.isOpen === false) continue;
+    products += Object.values(items).filter(
+      (item) => item.available !== false && item.adminApproved === true
+    ).length;
+  }
+  return { stores: visibleStores.size, products };
+}
+
 export class CloudflareApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
