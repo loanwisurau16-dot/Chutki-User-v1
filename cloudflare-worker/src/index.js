@@ -698,7 +698,7 @@ export default {
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
-          const customerProfile=savedProfile;
+          const customerProfile=checkoutProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
           const deliveryFee= (plusActive || subtotal>=Number(settings.freeDeliveryAbove||299))?0:Math.round(Number(settings.deliveryCharge??25)*100);
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
@@ -755,6 +755,10 @@ export default {
           }
           const statements=[];
           const checkoutRequestId=crypto.randomUUID();
+          // Persist verified checkout contact details for the customer's next order.
+          const checkoutProfile = {...savedProfile,address,phone};
+          statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(checkoutProfile),uid,nowIso,nowIso));
+          statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer'").bind(phone,uid));
           statements.push(env.DB.prepare("INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at,cashback_paise) VALUES(?,?,?,?,?,?,?,?)").bind(checkoutRequestId,uid,idempotencyKey,mode.toLowerCase(),mode==="UPI"?utr:"",total,nowIso,cashback));
           if(mode==="WALLET") {
             const wallet=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first();
