@@ -1436,7 +1436,7 @@ export default function App() {
   // Profile Save
   const handleSaveProfile = (nameRaw: string, phoneRaw: string, addressRaw: string) => {
     const name = sanitizeInputBounded(nameRaw, 80);
-    const phone = phoneRaw.replace(/\D/g, '').slice(0, 10);
+    const phone = phoneRaw.replace(/\D/g, '').slice(-10);
     const address = sanitizeInputBounded(addressRaw, 220);
     if (name.length < 2) {
       showToast('Enter your full name!', 'danger');
@@ -1571,7 +1571,7 @@ export default function App() {
     }
 
     const address = sanitizeInputBounded(payload.address, 220);
-    const phone = payload.phone.replace(/\D/g, '').slice(0, 10);
+    const phone = payload.phone.replace(/\D/g, '').slice(-10);
     const utr = payload.utr.replace(/\D/g, '').slice(0, 12);
 
     if (address.length < 6) {
