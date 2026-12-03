@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, getPublicCatalog, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getPublicCatalog, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -572,23 +572,34 @@ export default function App() {
       try {
         const snapshot = await getCustomerBootstrap();
         if (cancelled) return;
-        let catalogStores = snapshot.stores || {};
-        let catalogMenus = snapshot.menus || {};
-        const bootstrapStoreCount = Object.keys(catalogStores).length;
-        const bootstrapProductCount = Object.values(catalogMenus).reduce((sum, items) => sum + Object.keys(items || {}).length, 0);
-        if (bootstrapStoreCount === 0 || bootstrapProductCount === 0) {
+        let catalog = normalizeCustomerCatalog({
+          stores: snapshot.stores || {},
+          menus: snapshot.menus || {},
+        });
+        let bootstrapVisibleCounts = countCustomerVisibleCatalog(catalog);
+        // If the authenticated bootstrap contains records that the home screen
+        // cannot actually display, retry the public, server-filtered catalog.
+        if (bootstrapVisibleCounts.stores === 0 || bootstrapVisibleCounts.products === 0) {
           try {
             const publicCatalog = await getPublicCatalog();
-            const publicStoreCount = Object.keys(publicCatalog.stores || {}).length;
-            const publicProductCount = Object.values(publicCatalog.menus || {}).reduce((sum, items) => sum + Object.keys(items || {}).length, 0);
-            if (publicStoreCount > bootstrapStoreCount || publicProductCount > bootstrapProductCount) {
-              catalogStores = publicCatalog.stores;
-              catalogMenus = publicCatalog.menus;
+            const normalizedPublicCatalog = normalizeCustomerCatalog({
+              stores: publicCatalog.stores || {},
+              menus: publicCatalog.menus || {},
+            });
+            const publicVisibleCounts = countCustomerVisibleCatalog(normalizedPublicCatalog);
+            if (
+              publicVisibleCounts.stores > bootstrapVisibleCounts.stores ||
+              publicVisibleCounts.products > bootstrapVisibleCounts.products
+            ) {
+              catalog = normalizedPublicCatalog;
+              bootstrapVisibleCounts = publicVisibleCounts;
             }
           } catch (catalogError) {
             console.error('[Chutki] Public catalog fallback failed:', catalogError);
           }
         }
+        const catalogStores = catalog.stores;
+        const catalogMenus = catalog.menus;
         const profile = snapshot.profile as CustomerProfile;
         setCustomerProfile(profile);
         setStores(catalogStores as Record<string, Store>);
@@ -610,10 +621,14 @@ export default function App() {
           try {
             const publicCatalog = await getPublicCatalog();
             if (cancelled) return;
-            setStores(publicCatalog.stores as Record<string, Store>);
-            setAllMenus(publicCatalog.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
-            const recoveredProducts = Object.values(publicCatalog.menus || {}).reduce((sum, items) => sum + Object.keys(items || {}).length, 0);
-            catalogRecovered = Object.keys(publicCatalog.stores || {}).length > 0 && recoveredProducts > 0;
+            const normalizedPublicCatalog = normalizeCustomerCatalog({
+              stores: publicCatalog.stores || {},
+              menus: publicCatalog.menus || {},
+            });
+            const recoveredCounts = countCustomerVisibleCatalog(normalizedPublicCatalog);
+            setStores(normalizedPublicCatalog.stores as Record<string, Store>);
+            setAllMenus(normalizedPublicCatalog.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
+            catalogRecovered = recoveredCounts.stores > 0 && recoveredCounts.products > 0;
           } catch (catalogError) {
             console.error('[Chutki] Public catalog fallback failed:', catalogError);
           }
