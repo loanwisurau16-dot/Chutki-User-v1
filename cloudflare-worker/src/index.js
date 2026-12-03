@@ -940,7 +940,20 @@ export default {
 
         return response({success:false,message:"Unsupported customer action"},400);
       } catch (error) {
-        return response({success:false,message:"Customer action failed. No success was reported."},500);
+        const diagnosticId = crypto.randomUUID();
+        console.error("customer_action_failed", {
+          diagnosticId,
+          action,
+          uid,
+          errorName: String(error?.name || "Error"),
+          errorMessage: String(error?.message || error || "Unknown error").slice(0, 700),
+          stack: String(error?.stack || "").slice(0, 1800)
+        });
+        return response({
+          success:false,
+          message:"Customer action failed. No success was reported.",
+          diagnosticId
+        },500);
       }
     }
 
