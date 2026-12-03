@@ -1160,7 +1160,7 @@ if (url.pathname === "/api/store/applications" && request.method === "POST") {
     const password = String(body.password || "");
     const latitude = Number(body.latitude);
     const longitude = Number(body.longitude);
-    if (!name || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) ||
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
         phone.length !== 10 || password.length < 10 || !address ||
         !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
         !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
