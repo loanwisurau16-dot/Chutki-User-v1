@@ -39,6 +39,7 @@ export interface MenuItem {
   available?: boolean;
   adminApproved?: boolean;
   stockCount?: number;
+  inStock?: boolean;
   ratingAvg?: number;
   ratingCount?: number;
   distanceKm?: number | null;
