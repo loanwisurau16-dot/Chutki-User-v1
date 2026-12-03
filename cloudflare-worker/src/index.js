@@ -1076,6 +1076,44 @@ if (
     }, 500);
   }
 }
+// STORE: PUBLIC PARTNER APPLICATION (account remains inactive until Admin review)
+if (url.pathname === "/api/store/applications" && request.method === "POST") {
+  try {
+    const body = await request.json();
+    const name = String(body.name || "").trim().slice(0, 150);
+    const email = String(body.email || "").trim().toLowerCase();
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 120);
+    const address = String(body.address || "").trim().slice(0, 500);
+    const upiId = String(body.upi_id || "").trim().slice(0, 120);
+    const password = String(body.password || "");
+    const latitude = Number(body.latitude);
+    const longitude = Number(body.longitude);
+    if (!name || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) ||
+        phone.length !== 10 || password.length < 10 || !address ||
+        !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Name, valid email, 10-digit phone, 10+ character password, address and valid location are required" }, 400);
+    }
+    const existingUser = await env.DB.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1").bind(email).first();
+    if (existingUser) return response({ success: false, message: "An account already exists for this email" }, 409);
+    const existingApplication = await env.DB.prepare("SELECT id FROM store_applications WHERE email = ? COLLATE NOCASE AND status = 'PENDING' LIMIT 1").bind(email).first();
+    if (existingApplication) return response({ success: false, message: "A Store application for this email is already pending" }, 409);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const hash = await hashPassword(password, salt);
+    const passwordHash = b64(salt) + ":" + b64(hash);
+    const applicationId = crypto.randomUUID();
+    await env.DB.prepare(`
+      INSERT INTO store_applications
+      (id, name, email, phone, cuisine, address, upi_id, latitude, longitude, password_hash, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+    `).bind(applicationId, name, email, phone, cuisine, address, upiId, latitude, longitude, passwordHash).run();
+    return response({ success: true, applicationId, status: "PENDING", message: "Application submitted. Admin approval is required before Store login." }, 201);
+  } catch {
+    return response({ success: false, message: "Could not submit Store application" }, 500);
+  }
+}
+
 // STORE: CREATE STORE PROFILE
 if (url.pathname === "/api/store/profile" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
@@ -1160,7 +1198,9 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
 
   try {
     const store = await env.DB.prepare(`
-      SELECT id, owner_id, name, address, latitude, longitude, status, created_at
+      SELECT id, owner_id, name, address, latitude, longitude, status, created_at,
+             phone, cuisine, upi_id, hours, image_url, location_link, admin_note,
+             approved, is_open, suspended, updated_at
       FROM stores
       WHERE owner_id = ?
       LIMIT 1
@@ -1201,36 +1241,33 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const address = String(body.address || "").trim();
     const latitude = Number(body.latitude);
     const longitude = Number(body.longitude);
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 120);
+    const upiId = String(body.upi_id || "").trim().slice(0, 120);
+    const hours = String(body.hours || "").trim().slice(0, 200);
+    const imageUrl = String(body.image_url || "").trim().slice(0, 1000);
+    const locationLink = String(body.location_link || "").trim().slice(0, 1000);
 
     if (!name || !address || name.length > 150 || address.length > 500) {
-      return response({
-        success: false,
-        message: "Valid store name and address required"
-      }, 400);
+      return response({ success: false, message: "Valid store name and address required" }, 400);
     }
-
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude) ||
-      latitude < -90 || latitude > 90 ||
-      longitude < -180 || longitude > 180
-    ) {
-      return response({
-        success: false,
-        message: "Valid latitude and longitude required"
-      }, 400);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Valid latitude and longitude required" }, 400);
+    }
+    if (phone && phone.length !== 10) {
+      return response({ success: false, message: "Store phone must contain 10 digits" }, 400);
     }
 
     const result = await env.DB.prepare(`
       UPDATE stores
-      SET name = ?, address = ?, latitude = ?, longitude = ?
+      SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
+          cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
+          updated_at = ?
       WHERE owner_id = ?
     `).bind(
-      name,
-      address,
-      latitude,
-      longitude,
-      authResult.user.id
+      name, address, latitude, longitude, phone || null, cuisine, upiId,
+      hours, imageUrl, locationLink, new Date().toISOString(), authResult.user.id
     ).run();
 
     if (result.meta.changes === 0) {
@@ -1252,6 +1289,85 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: OPEN/CLOSED STATUS
+if (url.pathname === "/api/store/open-status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const isOpen = body.is_open === true || body.is_open === 1;
+    const store = await env.DB.prepare("SELECT id, status, approved, suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) {
+      return response({ success: false, message: "Store must be approved and active before opening" }, 403);
+    }
+    await env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(isOpen ? 1 : 0, new Date().toISOString(), store.id, authResult.user.id).run();
+    return response({ success: true, is_open: isOpen });
+  } catch {
+    return response({ success: false, message: "Could not update store availability" }, 500);
+  }
+}
+
+// STORE: ORDER STATUS TRANSITIONS (accept and start preparation only)
+if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const nextStatus = String(body.status || "").trim().toLowerCase();
+    if (!orderId || !["confirmed", "preparing"].includes(nextStatus)) {
+      return response({ success: false, message: "Valid order ID and status required" }, 400);
+    }
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT id, status FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
+      (order.status === "confirmed" && nextStatus === "preparing");
+    if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?").bind(nextStatus, now, orderId, store.id, order.status).run();
+    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now).run();
+    return response({ success: true, order_id: orderId, status: nextStatus });
+  } catch {
+    return response({ success: false, message: "Could not update order status" }, 500);
+  }
+}
+
+// STORE: REJECT ORDER BEFORE PICKUP ONLY
+if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const reason = String(body.reason || "Rejected by store").trim().slice(0, 500);
+    if (!orderId) return response({ success: false, message: "Order ID required" }, 400);
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT id, status, cancellation_locked FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(order.status)) {
+      return response({ success: false, message: "Order can no longer be rejected by the store" }, 409);
+    }
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare("UPDATE orders SET status = 'cancelled', cancelled_by = 'store', cancel_reason = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ? AND cancellation_locked = 0").bind(reason, now, orderId, store.id, order.status).run();
+    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, 'cancelled', ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, reason, now).run();
+    return response({ success: true, order_id: orderId, status: "cancelled" });
+  } catch {
+    return response({ success: false, message: "Could not reject order" }, 500);
+  }
+}
+
 // STORE: PRODUCT MANAGEMENT
 const productPath = url.pathname;
 const productPrefix = "/api/store/products";
@@ -1281,7 +1397,9 @@ if (
     // GET: LIST STORE PRODUCTS
     if (productPath === productPrefix && request.method === "GET") {
       const result = await env.DB.prepare(`
-        SELECT id, name, description, price_paise, stock, image_key, active, created_at
+        SELECT id, name, description, price_paise, mrp_paise, discount_percent,
+               category, search_keywords, stock, image_key, active, available,
+               admin_approved, approval_status, rejection_reason, created_at, updated_at
         FROM products
         WHERE store_id = ? AND active = 1
         ORDER BY created_at DESC
@@ -1302,17 +1420,23 @@ if (
       const price = Number(body.price);
       const stock = Number(body.stock);
       const imageKey = String(body.image_key || "").trim();
+      const mrp = Number(body.mrp ?? price);
+      const category = String(body.category || "").trim().slice(0, 100);
+      const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
+      const discountPercent = Number(body.discount_percent || 0);
 
       if (
         !name || name.length > 150 ||
         !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
+        !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
         description.length > 2000 ||
         imageKey.length > 500
       ) {
         return response({
           success: false,
-          message: "Valid name, price and stock required"
+          message: "Valid name, price, MRP, discount and stock required"
         }, 400);
       }
 
@@ -1321,11 +1445,13 @@ if (
 
       await env.DB.prepare(`
         INSERT INTO products
-        (id, store_id, name, description, price_paise, stock, image_key, active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        (id, store_id, name, description, price_paise, mrp_paise, discount_percent,
+         category, search_keywords, stock, image_key, active, available, admin_approved, approval_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'PENDING')
       `).bind(
         id, store.id, name, description,
-        pricePaise, stock, imageKey || null
+        pricePaise, Math.round(mrp * 100), Math.round(discountPercent),
+        category, searchKeywords, stock, imageKey || null
       ).run();
 
       return response({
@@ -1353,28 +1479,36 @@ if (
       const price = Number(body.price);
       const stock = Number(body.stock);
       const imageKey = String(body.image_key || "").trim();
+      const mrp = Number(body.mrp ?? price);
+      const category = String(body.category || "").trim().slice(0, 100);
+      const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
+      const discountPercent = Number(body.discount_percent || 0);
 
       if (
         !name || name.length > 150 ||
         !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
+        !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
         description.length > 2000 ||
         imageKey.length > 500
       ) {
         return response({
           success: false,
-          message: "Valid name, price and stock required"
+          message: "Valid name, price, MRP, discount and stock required"
         }, 400);
       }
 
       const result = await env.DB.prepare(`
         UPDATE products
-        SET name = ?, description = ?, price_paise = ?,
-            stock = ?, image_key = ?
+        SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
+            discount_percent = ?, category = ?, search_keywords = ?,
+            stock = ?, image_key = ?, updated_at = ?
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
-        name, description, Math.round(price * 100),
-        stock, imageKey || null, productId, store.id
+        name, description, Math.round(price * 100), Math.round(mrp * 100),
+        Math.round(discountPercent), category, searchKeywords,
+        stock, imageKey || null, new Date().toISOString(), productId, store.id
       ).run();
 
       if (result.meta.changes === 0) {
@@ -3230,7 +3364,66 @@ if (
 
 
 
-    // ADMIN MUTATIONS: authenticated and D1-backed.
+    // ADMIN: STORE PARTNER APPLICATION REVIEW
+if (url.pathname === "/api/admin/store-applications" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+  const result = await env.DB.prepare(`
+    SELECT id, name, email, phone, cuisine, address, upi_id, latitude, longitude, status, created_at, reviewed_by, reviewed_at
+    FROM store_applications ORDER BY created_at DESC LIMIT 200
+  `).all();
+  return response({ success: true, applications: result.results || [] });
+}
+if (url.pathname === "/api/admin/store-applications/review" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const applicationId = String(body.application_id || "").trim();
+    const decision = String(body.decision || "").trim().toUpperCase();
+    if (!applicationId || !["APPROVE", "REJECT"].includes(decision)) {
+      return response({ success: false, message: "Application ID and APPROVE/REJECT decision required" }, 400);
+    }
+    const application = await env.DB.prepare("SELECT * FROM store_applications WHERE id = ? LIMIT 1").bind(applicationId).first();
+    if (!application) return response({ success: false, message: "Store application not found" }, 404);
+    if (String(application.status).toUpperCase() !== "PENDING") return response({ success: false, message: "Store application already reviewed" }, 409);
+    const now = new Date().toISOString();
+    if (decision === "REJECT") {
+      const result = await env.DB.prepare("UPDATE store_applications SET status='REJECTED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId).run();
+      if (result.meta.changes !== 1) return response({ success: false, message: "Application changed; refresh and retry" }, 409);
+      return response({ success: true, status: "REJECTED" });
+    }
+    const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1").bind(application.email).first();
+    if (existing) return response({ success: false, message: "A user account already exists for this email; resolve the duplicate before approval" }, 409);
+    const userId = crypto.randomUUID();
+    const storeId = crypto.randomUUID();
+    const update = env.DB.prepare("UPDATE store_applications SET status='APPROVED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId);
+    const createUser = env.DB.prepare(`
+      INSERT INTO users (id,email,password_hash,name,phone,role,status)
+      SELECT ?,email,password_hash,name,phone,'store','active'
+      FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
+    `).bind(userId, applicationId, authResult.user.id);
+    const createStore = env.DB.prepare(`
+      INSERT INTO stores (id,owner_id,name,address,latitude,longitude,phone,cuisine,upi_id,status,approved,is_open,suspended)
+      SELECT ?,?,name,address,latitude,longitude,phone,cuisine,upi_id,'pending',0,0,0
+      FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
+    `).bind(storeId, userId, applicationId, authResult.user.id);
+    const audit = env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "STORE_APPLICATION_APPROVED", "store_application", applicationId, JSON.stringify({ userId, storeId }), now);
+    const out = await env.DB.batch([update, createUser, createStore, audit]);
+    if (out[0]?.meta?.changes !== 1 || out[1]?.meta?.changes !== 1 || out[2]?.meta?.changes !== 1) {
+      return response({ success: false, message: "Application could not be approved atomically" }, 409);
+    }
+    return response({ success: true, status: "APPROVED", userId, storeId, storeStatus: "pending", message: "Store account created; Store profile remains pending separate Admin approval." });
+  } catch {
+    return response({ success: false, message: "Could not review Store application" }, 500);
+  }
+}
+
+// ADMIN MUTATIONS: authenticated and D1-backed.
     if (url.pathname === "/api/admin/actions" && request.method === "POST") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
