@@ -1596,7 +1596,7 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
       (id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,created_at,updated_at)
       SELECT ?,?,?, 'PENDING','', 'UPI', '', ?, ?, ?
       WHERE ? <=
-        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-(${rateExpression})/100.0))
+        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) - ROUND(MAX(0, subtotal_paise-discount_paise) * (${rateExpression})/100.0))
           FROM orders WHERE store_id=? AND LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')),0)
         - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
           WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
