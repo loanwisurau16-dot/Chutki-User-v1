@@ -1575,10 +1575,26 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
       return response({ success: false, message: "Order can no longer be rejected by the store" }, 409);
     }
     const now = new Date().toISOString();
-    const updated = await env.DB.prepare("UPDATE orders SET status = 'cancelled', cancelled_by = 'store', cancel_reason = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ? AND cancellation_locked = 0").bind(reason, now, orderId, store.id, order.status).run();
-    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
-    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, 'cancelled', ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, reason, now).run();
-    return response({ success: true, order_id: orderId, status: "cancelled" });
+    const eventId = crypto.randomUUID();
+    const results = await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='store',cancel_reason=?,updated_at=? WHERE id=? AND store_id=? AND status=? AND cancellation_locked=0")
+        .bind(reason, now, orderId, store.id, order.status),
+      env.DB.prepare(`
+        INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at)
+        SELECT ?,?,?,?,'cancelled',?,?
+        WHERE EXISTS (SELECT 1 FROM orders WHERE id=? AND store_id=? AND status='cancelled' AND cancelled_by='store' AND cancel_reason=? AND updated_at=?)
+      `).bind(eventId, orderId, authResult.user.id, order.status, reason, now, orderId, store.id, reason, now),
+      env.DB.prepare(`
+        UPDATE products
+        SET stock = stock + COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id=? AND oi.product_id=products.id),0),
+            updated_at=?
+        WHERE store_id=? AND EXISTS (SELECT 1 FROM order_events WHERE id=?)
+      `).bind(orderId, now, store.id, eventId)
+    ]);
+    if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+      return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    }
+    return response({ success: true, order_id: orderId, status: "cancelled", inventoryRestored: true });
   } catch {
     return response({ success: false, message: "Could not reject order" }, 500);
   }
