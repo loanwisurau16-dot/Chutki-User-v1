@@ -3888,8 +3888,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND batch_group_id=? AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?")
                 .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,groupId,now));
             }
-            statements.push(env.DB.prepare("UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.batch_group_id=? AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)")
-              .bind(groupId,now,eventIds[0]));
+            const changedOrderIdsSql=groupRows.map(()=>"?").join(",");
+            statements.push(env.DB.prepare("UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.product_id=products.id AND oi.order_id IN ("+changedOrderIdsSql+")),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)")
+              .bind(...groupRows.map(row=>row.id),now,eventIds[0]));
           }
           statements.push(env.DB.prepare("UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?)")
             .bind(approve?"paid":"rejected",groupId,approve?"paid":"rejected",now));
