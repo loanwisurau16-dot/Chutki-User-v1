@@ -1076,6 +1076,44 @@ if (
     }, 500);
   }
 }
+// STORE: PUBLIC PARTNER APPLICATION (account remains inactive until Admin review)
+if (url.pathname === "/api/store/applications" && request.method === "POST") {
+  try {
+    const body = await request.json();
+    const name = String(body.name || "").trim().slice(0, 150);
+    const email = String(body.email || "").trim().toLowerCase();
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 120);
+    const address = String(body.address || "").trim().slice(0, 500);
+    const upiId = String(body.upi_id || "").trim().slice(0, 120);
+    const password = String(body.password || "");
+    const latitude = Number(body.latitude);
+    const longitude = Number(body.longitude);
+    if (!name || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) ||
+        phone.length !== 10 || password.length < 10 || !address ||
+        !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Name, valid email, 10-digit phone, 10+ character password, address and valid location are required" }, 400);
+    }
+    const existingUser = await env.DB.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1").bind(email).first();
+    if (existingUser) return response({ success: false, message: "An account already exists for this email" }, 409);
+    const existingApplication = await env.DB.prepare("SELECT id FROM store_applications WHERE email = ? COLLATE NOCASE AND status = 'PENDING' LIMIT 1").bind(email).first();
+    if (existingApplication) return response({ success: false, message: "A Store application for this email is already pending" }, 409);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const hash = await hashPassword(password, salt);
+    const passwordHash = b64(salt) + ":" + b64(hash);
+    const applicationId = crypto.randomUUID();
+    await env.DB.prepare(`
+      INSERT INTO store_applications
+      (id, name, email, phone, cuisine, address, upi_id, latitude, longitude, password_hash, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+    `).bind(applicationId, name, email, phone, cuisine, address, upiId, latitude, longitude, passwordHash).run();
+    return response({ success: true, applicationId, status: "PENDING", message: "Application submitted. Admin approval is required before Store login." }, 201);
+  } catch {
+    return response({ success: false, message: "Could not submit Store application" }, 500);
+  }
+}
+
 // STORE: CREATE STORE PROFILE
 if (url.pathname === "/api/store/profile" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
@@ -3326,7 +3364,66 @@ if (
 
 
 
-    // ADMIN MUTATIONS: authenticated and D1-backed.
+    // ADMIN: STORE PARTNER APPLICATION REVIEW
+if (url.pathname === "/api/admin/store-applications" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+  const result = await env.DB.prepare(`
+    SELECT id, name, email, phone, cuisine, address, upi_id, latitude, longitude, status, created_at, reviewed_by, reviewed_at
+    FROM store_applications ORDER BY created_at DESC LIMIT 200
+  `).all();
+  return response({ success: true, applications: result.results || [] });
+}
+if (url.pathname === "/api/admin/store-applications/review" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const applicationId = String(body.application_id || "").trim();
+    const decision = String(body.decision || "").trim().toUpperCase();
+    if (!applicationId || !["APPROVE", "REJECT"].includes(decision)) {
+      return response({ success: false, message: "Application ID and APPROVE/REJECT decision required" }, 400);
+    }
+    const application = await env.DB.prepare("SELECT * FROM store_applications WHERE id = ? LIMIT 1").bind(applicationId).first();
+    if (!application) return response({ success: false, message: "Store application not found" }, 404);
+    if (String(application.status).toUpperCase() !== "PENDING") return response({ success: false, message: "Store application already reviewed" }, 409);
+    const now = new Date().toISOString();
+    if (decision === "REJECT") {
+      const result = await env.DB.prepare("UPDATE store_applications SET status='REJECTED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId).run();
+      if (result.meta.changes !== 1) return response({ success: false, message: "Application changed; refresh and retry" }, 409);
+      return response({ success: true, status: "REJECTED" });
+    }
+    const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1").bind(application.email).first();
+    if (existing) return response({ success: false, message: "A user account already exists for this email; resolve the duplicate before approval" }, 409);
+    const userId = crypto.randomUUID();
+    const storeId = crypto.randomUUID();
+    const update = env.DB.prepare("UPDATE store_applications SET status='APPROVED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId);
+    const createUser = env.DB.prepare(`
+      INSERT INTO users (id,email,password_hash,name,phone,role,status)
+      SELECT ?,email,password_hash,name,phone,'store','active'
+      FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
+    `).bind(userId, applicationId, authResult.user.id);
+    const createStore = env.DB.prepare(`
+      INSERT INTO stores (id,owner_id,name,address,latitude,longitude,phone,cuisine,upi_id,status,approved,is_open,suspended)
+      SELECT ?,?,?,address,latitude,longitude,phone,cuisine,upi_id,'pending',0,0,0
+      FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
+    `).bind(storeId, userId, application.name, application.address, application.latitude, application.longitude, application.phone, application.cuisine, application.upi_id, applicationId, authResult.user.id);
+    const audit = env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "STORE_APPLICATION_APPROVED", "store_application", applicationId, JSON.stringify({ userId, storeId }), now);
+    const out = await env.DB.batch([update, createUser, createStore, audit]);
+    if (out[0]?.meta?.changes !== 1 || out[1]?.meta?.changes !== 1 || out[2]?.meta?.changes !== 1) {
+      return response({ success: false, message: "Application could not be approved atomically" }, 409);
+    }
+    return response({ success: true, status: "APPROVED", userId, storeId, storeStatus: "pending", message: "Store account created; Store profile remains pending separate Admin approval." });
+  } catch {
+    return response({ success: false, message: "Could not review Store application" }, 500);
+  }
+}
+
+// ADMIN MUTATIONS: authenticated and D1-backed.
     if (url.pathname === "/api/admin/actions" && request.method === "POST") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
