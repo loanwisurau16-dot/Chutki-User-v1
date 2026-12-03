@@ -1729,7 +1729,7 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
 
     const body = await request.json();
     const dataUrl = String(body.data_url || "");
-    const match = dataUrl.match(/^data:image\\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
     if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP product images are supported" }, 400);
 
     const mime = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
@@ -1758,7 +1758,7 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
 
 if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
   const key = url.pathname.slice("/api/product-images/".length);
-  if (!key || key.includes("..") || !/^products\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9-]+\\.(jpg|png|webp)$/i.test(key)) {
+  if (!key || key.includes("..") || !/^products\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(jpg|png|webp)$/i.test(key)) {
     return new Response("Invalid image key", { status: 400 });
   }
   try {
