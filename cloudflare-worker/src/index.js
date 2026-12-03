@@ -1289,6 +1289,45 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: FEEDBACK TO ADMIN HELPLINE (D1 admin_documents)
+if (url.pathname === "/api/store/feedback" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const result = await env.DB.prepare("SELECT path,value_json,created_at,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 200").all();
+  const feedbacks = [];
+  for (const row of result.results || []) {
+    try {
+      const value = JSON.parse(row.value_json || "{}");
+      if (String(value.storeId) === String(store.id)) feedbacks.push({feedbackId:value.id || row.path.split("/").pop(),...value});
+    } catch {}
+  }
+  return response({success:true,feedbacks});
+}
+if (url.pathname === "/api/store/feedback" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const subject = String(body.subject || "").trim().slice(0,120);
+    const message = String(body.message || "").trim().slice(0,3000);
+    if (!subject || !message) return response({success:false,message:"Subject and message are required"},400);
+    const store = await env.DB.prepare("SELECT id,name,phone FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    const id = crypto.randomUUID(), now = new Date().toISOString(), path = "store_feedback/" + id;
+    const value = {id,storeId:store.id,role:"STORE",uid:authResult.user.id,name:store.name || authResult.user.name || "Store",phone:store.phone || authResult.user.phone || "",subject,message,status:"OPEN",adminReply:"",createdAt:now,updatedAt:now};
+    await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind(path,JSON.stringify(value),authResult.user.id,now,now).run();
+    return response({success:true,feedbackId:id,status:"OPEN"});
+  } catch {
+    return response({success:false,message:"Could not submit Store feedback"},500);
+  }
+}
+
 // STORE: EARNINGS LEDGER (computed from authoritative D1 orders and Admin commission settings)
 if (url.pathname === "/api/store/earnings" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
@@ -3762,6 +3801,18 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             await audit("CUSTOMER_FEEDBACK_RESOLVED","customer_feedback",fid,{});
             return response({success:true});
           }
+          const storePath = "store_feedback/" + fid;
+          const storeDoc = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(storePath).first();
+          if (storeDoc) {
+            const feedback = JSON.parse(storeDoc.value_json);
+            feedback.adminReply = reply;
+            feedback.status = "RESOLVED";
+            feedback.resolvedAt = Date.now();
+            feedback.resolvedBy = actor.email || actor.id;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(feedback),actor.id,now,storePath).run();
+            await audit("STORE_FEEDBACK_RESOLVED","store_feedback",fid,{});
+            return response({success:true});
+          }
           const res=await env.DB.prepare("UPDATE rider_feedback SET status='resolved',admin_reply=? WHERE id=?").bind(reply,fid).run();
           if(!res.meta.changes) return response({success:false,message:"Feedback not found"},404);
           await audit("FEEDBACK_RESOLVED","rider_feedback",fid,{});
@@ -3814,7 +3865,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
       const roleError = checkRole(authResult.user, ["admin"]);
       if (roleError) return roleError;
       try {
-        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows] = await Promise.all([
+        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
@@ -3825,7 +3876,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'wallet_request_meta/%' ORDER BY updated_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
         const walletMeta = {};
         for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
@@ -3839,12 +3891,19 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         }
         const refundRequests = [];
         for (const row of refundRows.results||[]) { try { refundRequests.push(JSON.parse(row.value_json)); } catch {} }
+        const storeFeedbacks = [];
+        for (const row of storeFeedbackRows.results||[]) {
+          try {
+            const item = JSON.parse(row.value_json);
+            storeFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:"STORE",name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
+          } catch {}
+        }
         return response({
           success:true,
           stores:stores.results||[], products:products.results||[], customers:customers.results||[],
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
           riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
-          feedbacks:[...(feedbacks.results||[]),...customerFeedbacks], refundRequests
+          feedbacks:[...(feedbacks.results||[]),...customerFeedbacks,...storeFeedbacks], refundRequests
         });
       } catch (error) {
         return response({success:false,message:"Could not load Admin dashboard data from D1"},500);
