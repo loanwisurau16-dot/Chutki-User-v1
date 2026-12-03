@@ -704,7 +704,7 @@ export default {
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           actionStage = "checkout:calculate-total";
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
-          const customerProfile=checkoutProfile;
+          const customerProfile=savedProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
           const freeDeliveryThresholdPaise=Math.round(Number(settings.freeDeliveryAbove??299)*100);
           const deliveryFee= (plusActive || subtotal>=freeDeliveryThresholdPaise)?0:Math.round(Number(settings.deliveryCharge??25)*100);
