@@ -1289,6 +1289,45 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: FEEDBACK TO ADMIN HELPLINE (D1 admin_documents)
+if (url.pathname === "/api/store/feedback" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const result = await env.DB.prepare("SELECT path,value_json,created_at,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 200").all();
+  const feedbacks = [];
+  for (const row of result.results || []) {
+    try {
+      const value = JSON.parse(row.value_json || "{}");
+      if (String(value.storeId) === String(store.id)) feedbacks.push({feedbackId:value.id || row.path.split("/").pop(),...value});
+    } catch {}
+  }
+  return response({success:true,feedbacks});
+}
+if (url.pathname === "/api/store/feedback" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const subject = String(body.subject || "").trim().slice(0,120);
+    const message = String(body.message || "").trim().slice(0,3000);
+    if (!subject || !message) return response({success:false,message:"Subject and message are required"},400);
+    const store = await env.DB.prepare("SELECT id,name,phone FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    const id = crypto.randomUUID(), now = new Date().toISOString(), path = "store_feedback/" + id;
+    const value = {id,storeId:store.id,role:"STORE",uid:authResult.user.id,name:store.name || authResult.user.name || "Store",phone:store.phone || authResult.user.phone || "",subject,message,status:"OPEN",adminReply:"",createdAt:now,updatedAt:now};
+    await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind(path,JSON.stringify(value),authResult.user.id,now,now).run();
+    return response({success:true,feedbackId:id,status:"OPEN"});
+  } catch {
+    return response({success:false,message:"Could not submit Store feedback"},500);
+  }
+}
+
 // STORE: EARNINGS LEDGER (computed from authoritative D1 orders and Admin commission settings)
 if (url.pathname === "/api/store/earnings" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
