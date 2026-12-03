@@ -3801,6 +3801,18 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             await audit("CUSTOMER_FEEDBACK_RESOLVED","customer_feedback",fid,{});
             return response({success:true});
           }
+          const storePath = "store_feedback/" + fid;
+          const storeDoc = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(storePath).first();
+          if (storeDoc) {
+            const feedback = JSON.parse(storeDoc.value_json);
+            feedback.adminReply = reply;
+            feedback.status = "RESOLVED";
+            feedback.resolvedAt = Date.now();
+            feedback.resolvedBy = actor.email || actor.id;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(feedback),actor.id,now,storePath).run();
+            await audit("STORE_FEEDBACK_RESOLVED","store_feedback",fid,{});
+            return response({success:true});
+          }
           const res=await env.DB.prepare("UPDATE rider_feedback SET status='resolved',admin_reply=? WHERE id=?").bind(reply,fid).run();
           if(!res.meta.changes) return response({success:false,message:"Feedback not found"},404);
           await audit("FEEDBACK_RESOLVED","rider_feedback",fid,{});
