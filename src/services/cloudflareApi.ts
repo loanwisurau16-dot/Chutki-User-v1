@@ -133,6 +133,9 @@ export async function customerRegister(input: {
 export const getCustomerBootstrap = () =>
   cloudflareRequest<CustomerBootstrap>("/api/customer/bootstrap");
 
+export const getPublicCatalog = () =>
+  cloudflareRequest<Pick<CustomerBootstrap, "stores" | "menus"> & { success: true }>("/api/catalog/public", { cache: "no-store" });
+
 export const updateCustomerProfile = (patch: Record<string, unknown>) =>
   cloudflareRequest<{ success: true; profile: Record<string, unknown> }>("/api/customer/profile", {
     method: "PUT",
