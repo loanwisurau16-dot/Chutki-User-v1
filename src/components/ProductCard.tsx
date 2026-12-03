@@ -1,7 +1,6 @@
 import React from 'react';
 import type { MenuItem } from '../types/bazar';
 import { formatDistanceKmLabel, getProductStockInfo } from '../utils/bazarLogic';
-import { DEFAULT_PRODUCT_IMG } from '../utils/imageUtils';
 
 interface ProductCardProps {
   item: MenuItem;
@@ -65,13 +64,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
       <div className="qc-img-wrap" onClick={() => onOpenDetail(item.storeId, item.itemId)}>
         <img
-          src={item.imageUrl || DEFAULT_PRODUCT_IMG}
+          src={item.imageUrl || undefined}
           className="qc-img"
           loading="lazy"
           onError={(e) => {
-            if (e.currentTarget.src !== DEFAULT_PRODUCT_IMG) {
-              e.currentTarget.src = DEFAULT_PRODUCT_IMG;
-            }
+            // Never substitute a shared generic image: it makes unrelated products
+            // appear to have the same photo when their own URL is missing or broken.
+            e.currentTarget.style.display = 'none';
           }}
           alt={item.name}
         />
