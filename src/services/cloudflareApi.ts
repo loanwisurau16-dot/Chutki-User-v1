@@ -32,7 +32,15 @@ export interface NormalizedCustomerCatalog {
 const catalogFlag = (value: unknown): boolean => {
   if (value === true || value === 1) return true;
   if (value === false || value === 0 || value == null) return false;
-  return ["1", "true", "yes", "approved", "active", "open"].includes(
+  return ["1", "true", "yes", "active", "open"].includes(
+    String(value).trim().toLowerCase()
+  );
+};
+
+const catalogApprovedFlag = (value: unknown): boolean => {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0 || value == null) return false;
+  return ["1", "true", "yes", "approved"].includes(
     String(value).trim().toLowerCase()
   );
 };
@@ -51,12 +59,12 @@ export function normalizeCustomerCatalog(input: {
   for (const [storeId, rawStore] of Object.entries(input.stores || {})) {
     if (!rawStore || typeof rawStore !== "object") continue;
     const approvedValue =
-      rawStore.approved ?? rawStore.is_approved ?? rawStore.approval_status ?? rawStore.status;
+      rawStore.approved ?? rawStore.is_approved ?? rawStore.approval_status;
     const openValue = rawStore.isOpen ?? rawStore.is_open;
     stores[storeId] = {
       ...rawStore,
       storeId: String(rawStore.storeId ?? rawStore.id ?? storeId),
-      approved: catalogFlag(approvedValue),
+      approved: catalogApprovedFlag(approvedValue),
       suspended: catalogFlag(rawStore.suspended ?? rawStore.is_suspended),
       ...(openValue === undefined ? {} : { isOpen: catalogFlag(openValue) }),
     };
@@ -75,7 +83,7 @@ export function normalizeCustomerCatalog(input: {
         itemId: String(rawItem.itemId ?? rawItem.id ?? itemId),
         storeId: String(rawItem.storeId ?? rawItem.store_id ?? storeId),
         available: availableValue === undefined ? false : catalogFlag(availableValue),
-        adminApproved: catalogFlag(approvalValue),
+        adminApproved: catalogApprovedFlag(approvalValue),
       };
     }
     menus[storeId] = normalizedItems;
