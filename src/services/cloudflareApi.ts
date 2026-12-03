@@ -78,12 +78,20 @@ export function normalizeCustomerCatalog(input: {
       const approvalValue =
         rawItem.adminApproved ?? rawItem.admin_approved ?? rawItem.approval_status;
       const availableValue = rawItem.available;
+      const rawStock = rawItem.stockCount ?? rawItem.stock_count ?? rawItem.stock;
+      const hasTrackedStock = rawStock !== undefined && rawStock !== null && Number.isFinite(Number(rawStock));
+      const serverStockValue = rawItem.inStock ?? rawItem.in_stock;
+      const normalizedAvailable = availableValue === undefined ? false : catalogFlag(availableValue);
+      const normalizedInStock = serverStockValue !== undefined
+        ? catalogFlag(serverStockValue)
+        : normalizedAvailable && (!hasTrackedStock || Number(rawStock) > 0);
       normalizedItems[itemId] = {
         ...rawItem,
         itemId: String(rawItem.itemId ?? rawItem.id ?? itemId),
         storeId: String(rawItem.storeId ?? rawItem.store_id ?? storeId),
-        available: availableValue === undefined ? false : catalogFlag(availableValue),
+        available: normalizedAvailable,
         adminApproved: catalogApprovedFlag(approvalValue),
+        inStock: normalizedInStock,
       };
     }
     menus[storeId] = normalizedItems;
