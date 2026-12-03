@@ -1967,12 +1967,18 @@ if (
       SELECT
         id,
         customer_id,
+        rider_id,
         status,
         subtotal_paise,
         delivery_fee_paise,
         total_paise,
         payment_status,
         payment_method,
+        customer_address,
+        customer_phone,
+        delivery_latitude,
+        delivery_longitude,
+        cancel_reason,
         created_at,
         updated_at
       FROM orders
@@ -2074,9 +2080,8 @@ if (
 
     const now = new Date().toISOString();
 
-let pickupHash = 0;
-for (const ch of orderId) pickupHash = (Math.imul(pickupHash, 31) + ch.charCodeAt(0)) | 0;
-const pickupCode = String((pickupHash === -2147483648 ? 0 : Math.abs(pickupHash)) % 9000 + 1000);
+const randomCode = crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000;
+const pickupCode = String(randomCode);
 
 const hashBuffer = await crypto.subtle.digest(
   "SHA-256",
