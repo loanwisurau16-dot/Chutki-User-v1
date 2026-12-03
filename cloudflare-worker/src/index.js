@@ -1314,16 +1314,18 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
     ]);
     const ledger = (ordersResult.results || []).map(order => {
       const delivered = String(order.status).toLowerCase() === "delivered";
-      const grossAmount = delivered ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
+      const paymentSettled = ["paid","verified","completed"].includes(String(order.payment_status || "").toLowerCase());
+      const eligible = delivered && paymentSettled;
+      const grossAmount = eligible ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
       const commissionAmount = Math.round(grossAmount * commissionPercent / 100);
       return {
         orderId: order.id, storeId: store.id, storeName: store.name,
         orderStatus: String(order.status || "").toUpperCase(),
         paymentStatus: String(order.payment_status || "").toUpperCase(),
-        ledgerStatus: delivered ? "ACTIVE" : "REVERSED",
+        ledgerStatus: eligible ? "ACTIVE" : delivered ? "PENDING_PAYMENT" : "REVERSED",
         grossAmount, commissionPercentage: commissionPercent,
         commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
-        commissionRuleSource: "GLOBAL", commissionDeducted: delivered,
+        commissionRuleSource: "GLOBAL", commissionDeducted: eligible,
         createdAt: order.created_at, updatedAt: order.updated_at
       };
     });
@@ -1382,7 +1384,7 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
       SELECT ?,?,?, 'PENDING','', 'UPI', '', ?, ?, ?
       WHERE ? <=
         COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-?/100.0))
-          FROM orders WHERE store_id=? AND LOWER(status)='delivered'),0)
+          FROM orders WHERE store_id=? AND LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')),0)
         - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
           WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
     `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,commissionPercent,store.id,store.id).run();
