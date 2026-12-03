@@ -291,11 +291,26 @@ export default {
     }
 
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return response({
-        success: true,
-        service: "Chutki API",
-        status: "online"
-      });
+      const startedAt = Date.now();
+      try {
+        const dbHealth = await env.DB.prepare("SELECT 1 AS ok").first();
+        if (Number(dbHealth?.ok) !== 1) throw new Error("D1 health query returned an unexpected result");
+        return response({
+          success: true,
+          service: "Chutki API",
+          status: "online",
+          database: "connected",
+          databaseRoundTripMs: Math.max(0, Date.now() - startedAt)
+        });
+      } catch {
+        return response({
+          success: false,
+          service: "Chutki API",
+          status: "degraded",
+          database: "disconnected",
+          message: "Database health check failed"
+        }, 503);
+      }
     }
 
     if (url.pathname === "/api/db-test" && request.method === "GET") {
