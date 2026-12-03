@@ -1289,6 +1289,74 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: LIMITED SECURITY CONTEXT (only customers/riders connected to this Store's orders)
+if (url.pathname === "/api/store/security-context" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const [customers,riders] = await Promise.all([
+    env.DB.prepare("SELECT DISTINCT u.id,u.name,u.phone,u.status FROM users u JOIN orders o ON o.customer_id=u.id WHERE o.store_id=? ORDER BY u.name LIMIT 300").bind(store.id).all(),
+    env.DB.prepare("SELECT DISTINCT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,u.status FROM users u JOIN orders o ON o.rider_id=u.id WHERE o.store_id=? AND o.rider_id IS NOT NULL ORDER BY u.name LIMIT 100").bind(store.id).all()
+  ]);
+  return response({success:true,customers:customers.results||[],riders:riders.results||[]});
+}
+if (url.pathname === "/api/store/security/report" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const customerUid = String(body.customer_id || "").trim();
+    const phone = String(body.phone || "").replace(/\\D/g,"").slice(-10);
+    const reason = String(body.reason || "").trim().slice(0,500);
+    const riskScore = Math.max(0,Math.min(100,Math.round(Number(body.risk_score)||0)));
+    if (!orderId || !reason) return response({success:false,message:"Order ID and reason are required"},400);
+    const store = await env.DB.prepare("SELECT id,name FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    const order = await env.DB.prepare("SELECT id,customer_id FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId,store.id).first();
+    if (!order) return response({success:false,message:"Order not found for this Store"},404);
+    if (customerUid && customerUid !== order.customer_id) return response({success:false,message:"Customer does not match the order"},400);
+    const id=crypto.randomUUID(),now=new Date().toISOString(),path="admin/securityLogs/storeSpam/"+id;
+    const value={id,type:"STORE_ORDER_SPAM",storeId:store.id,storeName:store.name,orderId,customerUid:order.customer_id,phone,reason,riskScore,status:"OPEN",actorId:authResult.user.id,actorRole:"STORE",createdAt:now,updatedAt:now};
+    await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind(path,JSON.stringify(value),authResult.user.id,now,now).run();
+    return response({success:true,reportId:id,status:"OPEN"});
+  } catch {
+    return response({success:false,message:"Could not submit Store security report"},500);
+  }
+}
+if (url.pathname === "/api/store/security/clear" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body=await request.json(),orderId=String(body.order_id||"").trim();
+    if(!orderId)return response({success:false,message:"Order ID required"},400);
+    const store=await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if(!store)return response({success:false,message:"Store profile not found"},404);
+    const rows=await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'admin/securityLogs/storeSpam/%' ORDER BY updated_at DESC LIMIT 500").all();
+    const now=new Date().toISOString();let changes=0;
+    for(const row of rows.results||[]){
+      try{
+        const value=JSON.parse(row.value_json||"{}");
+        if(String(value.storeId)===String(store.id)&&String(value.orderId)===orderId&&String(value.status).toUpperCase()==="OPEN"){
+          value.status="RESOLVED";value.updatedAt=now;value.resolvedBy=authResult.user.id;
+          const result=await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(value),authResult.user.id,now,row.path).run();
+          changes+=Number(result.meta.changes||0);
+        }
+      }catch{}
+    }
+    return response({success:true,cleared:changes});
+  }catch{
+    return response({success:false,message:"Could not clear Store security report"},500);
+  }
+}
+
 // STORE: FEEDBACK TO ADMIN HELPLINE (D1 admin_documents)
 if (url.pathname === "/api/store/feedback" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
