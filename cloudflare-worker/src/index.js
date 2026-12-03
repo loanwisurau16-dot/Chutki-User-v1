@@ -1480,6 +1480,23 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
+      .map(entry => ({
+        effectiveAt: Number(entry?.effectiveAt),
+        commissionPercent: Math.max(0, Math.min(100, Number(entry?.commissionPercent)))
+      }))
+      .filter(entry => Number.isFinite(entry.effectiveAt) && Number.isFinite(entry.commissionPercent))
+      .sort((a, b) => a.effectiveAt - b.effectiveAt);
+    const commissionForOrder = order => {
+      const orderTime = Date.parse(String(order.created_at || ""));
+      if (!Number.isFinite(orderTime)) return commissionPercent;
+      let rate = commissionPercent;
+      for (const entry of commissionHistory) {
+        if (entry.effectiveAt > orderTime) break;
+        rate = entry.commissionPercent;
+      }
+      return rate;
+    };
     const [ordersResult, payoutsResult] = await Promise.all([
       env.DB.prepare(`
         SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
@@ -1495,13 +1512,14 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       const paymentSettled = ["paid","verified","completed"].includes(String(order.payment_status || "").toLowerCase());
       const eligible = delivered && paymentSettled;
       const grossAmount = eligible ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
-      const commissionAmount = Math.round(grossAmount * commissionPercent / 100);
+      const orderCommissionPercent = commissionForOrder(order);
+      const commissionAmount = Math.round(grossAmount * orderCommissionPercent / 100);
       return {
         orderId: order.id, storeId: store.id, storeName: store.name,
         orderStatus: String(order.status || "").toUpperCase(),
         paymentStatus: String(order.payment_status || "").toUpperCase(),
         ledgerStatus: eligible ? "ACTIVE" : delivered ? "PENDING_PAYMENT" : "REVERSED",
-        grossAmount, commissionPercentage: commissionPercent,
+        grossAmount, commissionPercentage: orderCommissionPercent,
         commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
         commissionRuleSource: "GLOBAL", commissionDeducted: eligible,
         createdAt: order.created_at, updatedAt: order.updated_at
