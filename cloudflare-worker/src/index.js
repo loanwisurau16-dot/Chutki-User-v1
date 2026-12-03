@@ -3868,10 +3868,35 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         if (b.action === "upi-payment-review") {
           const oid=id(b.orderId),approve=b.approve===true,reason=note(b.reason)||"UPI proof rejected by Admin";
           if(!oid) return response({success:false,message:"Order ID required"},400);
-          const res=await env.DB.prepare("UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,oid).run();
-          if(!res.meta.changes) return response({success:false,message:"Order not found or no longer reviewable"},409);
-          await audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{});
-          return response({success:true});
+          const selected=await env.DB.prepare("SELECT id,batch_group_id,payment_method,payment_status,status FROM orders WHERE id=?").bind(oid).first();
+          if(!selected) return response({success:false,message:"Order not found"},404);
+          if(String(selected.payment_method||"").toUpperCase()!=="UPI" || String(selected.payment_status||"").toLowerCase()!=="pending_verification") {
+            return response({success:false,message:"Only pending UPI payments can be reviewed"},409);
+          }
+          const groupId=String(selected.batch_group_id||"");
+          const group=await env.DB.prepare("SELECT id,status FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')").bind(groupId).all();
+          const groupRows=group.results||[];
+          if(!groupRows.length) return response({success:false,message:"UPI order group is no longer reviewable"},409);
+          const eventIds=groupRows.map(()=>crypto.randomUUID());
+          const statements=[
+            env.DB.prepare("UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')")
+              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId)
+          ];
+          if(!approve) {
+            for(let i=0;i<groupRows.length;i++) {
+              const row=groupRows[i];
+              statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND batch_group_id=? AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?")
+                .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,groupId,now));
+            }
+            statements.push(env.DB.prepare("UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.batch_group_id=? AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)")
+              .bind(groupId,now,eventIds[0]));
+          }
+          statements.push(env.DB.prepare("UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?)")
+            .bind(approve?"paid":"rejected",groupId,approve?"paid":"rejected",now));
+          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve}));
+          const out=await env.DB.batch(statements);
+          if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
+          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected"});
         }
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
