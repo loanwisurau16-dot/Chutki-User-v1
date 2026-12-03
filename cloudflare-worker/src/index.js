@@ -623,7 +623,7 @@ export default {
         const allowed=["name","phone","address","lat","lng","locationLink","favorites","favoriteStores"], patch={};
         for(const key of allowed) if(Object.prototype.hasOwnProperty.call(body,key)) patch[key]=body[key];
         if(patch.name!==undefined) patch.name=String(patch.name).trim().slice(0,100);
-        if(patch.phone!==undefined) patch.phone=String(patch.phone).replace(/\\D/g,"").slice(-10);
+        if(patch.phone!==undefined) patch.phone=String(patch.phone).replace(/\D/g,"").slice(-10);
         if(patch.address!==undefined) patch.address=String(patch.address).trim().slice(0,240);
         if(patch.lat!==undefined && patch.lat!==null && !Number.isFinite(Number(patch.lat))) return response({success:false,message:"Invalid latitude"},400);
         if(patch.lng!==undefined && patch.lng!==null && !Number.isFinite(Number(patch.lng))) return response({success:false,message:"Invalid longitude"},400);
@@ -659,10 +659,16 @@ export default {
         if (action === "checkout") {
           const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
           if(!customer || customer.status!=="active") return response({success:false,message:"Customer account is restricted"},403);
-          const address=String(body.address||"").trim().slice(0,240);
-          const phone=String(body.phone||"").replace(/\\D/g,"").slice(-10);
+          const savedProfile = await getProfile();
+          // Explicit checkout fields always win. Legacy sessions can fall back to
+          // saved profile contact details only when the request omits a field.
+          const addressSource = Object.prototype.hasOwnProperty.call(body,"address") ? body.address : savedProfile.address;
+          const phoneSource = Object.prototype.hasOwnProperty.call(body,"phone") ? body.phone : (customer.phone || savedProfile.phone);
+          const address=String(addressSource||"").trim().slice(0,240);
+          const phone=String(phoneSource||"").replace(/\D/g,"").slice(-10);
           const mode=String(body.paymentMode||"").toUpperCase();
-          if(address.length<6 || !/^\\d{10}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit phone are required"},400);
+          if(address.length<6) return response({success:false,field:"address",message:"Delivery address is required. Enter house/road and locality."},400);
+          if(!/^[6-9]\d{9}$/.test(phone)) return response({success:false,field:"phone",message:"Enter a valid 10-digit Indian mobile number."},400);
           if(!["COD","UPI","WALLET"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
           if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
@@ -692,8 +698,7 @@ export default {
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
-          const profileRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
-          const customerProfile=profileRow?.value_json?JSON.parse(profileRow.value_json):{};
+          const customerProfile=savedProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
           const deliveryFee= (plusActive || subtotal>=Number(settings.freeDeliveryAbove||299))?0:Math.round(Number(settings.deliveryCharge??25)*100);
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
