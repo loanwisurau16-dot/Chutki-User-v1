@@ -3853,7 +3853,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
       const roleError = checkRole(authResult.user, ["admin"]);
       if (roleError) return roleError;
       try {
-        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows] = await Promise.all([
+        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
@@ -3864,7 +3864,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'wallet_request_meta/%' ORDER BY updated_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
         const walletMeta = {};
         for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
@@ -3878,12 +3879,19 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         }
         const refundRequests = [];
         for (const row of refundRows.results||[]) { try { refundRequests.push(JSON.parse(row.value_json)); } catch {} }
+        const storeFeedbacks = [];
+        for (const row of storeFeedbackRows.results||[]) {
+          try {
+            const item = JSON.parse(row.value_json);
+            storeFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:"STORE",name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
+          } catch {}
+        }
         return response({
           success:true,
           stores:stores.results||[], products:products.results||[], customers:customers.results||[],
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
           riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
-          feedbacks:[...(feedbacks.results||[]),...customerFeedbacks], refundRequests
+          feedbacks:[...(feedbacks.results||[]),...customerFeedbacks,...storeFeedbacks], refundRequests
         });
       } catch (error) {
         return response({success:false,message:"Could not load Admin dashboard data from D1"},500);
