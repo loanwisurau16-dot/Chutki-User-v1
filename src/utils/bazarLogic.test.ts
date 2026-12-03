@@ -614,6 +614,21 @@ test('handles Chutki Plus free delivery, rider tip, cashback, stock badges, slot
     label: '18 in stock',
   });
 
+  // Store and Customer must honor the shared D1 sellability result.
+  assert.deepEqual(getProductStockInfo({ stockCount: 18, available: true, inStock: false }), {
+    count: 0,
+    isOutOfStock: true,
+    isLowStock: false,
+    label: 'Out of Stock',
+  });
+  // A positive stock flag cannot override a zero D1 quantity.
+  assert.deepEqual(getProductStockInfo({ stockCount: 0, available: true, inStock: true }), {
+    count: 0,
+    isOutOfStock: true,
+    isLowStock: false,
+    label: 'Out of Stock',
+  });
+
   const morningSlots = getAvailableDeliverySlots(new Date('2025-05-01T09:00:00'));
   assert.equal(morningSlots[0].id, 'EXPRESS_15');
   assert.ok(morningSlots.some((s) => s.id === 'Today 11 AM - 12 PM'));
