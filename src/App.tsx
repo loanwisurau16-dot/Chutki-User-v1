@@ -619,7 +619,7 @@ export default function App() {
           }
           const message = error instanceof Error ? error.message : 'Unknown catalog loading error';
           if (catalogRecovered) {
-            showToast('Products and stores loaded. Account details are temporarily out of sync.', 'warning');
+            showToast('Products and stores loaded. Account details are temporarily out of sync.', 'info');
           } else {
             showToast(`Catalog load failed: ${message}`, 'danger');
           }
