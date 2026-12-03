@@ -1758,6 +1758,33 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
   }
 }
 
+// Backward compatibility for product image URLs saved before the D1 image route was standardized.
+// Older products already store /api/images/{imageId}; keep those URLs working without rewriting product rows.
+if (url.pathname.startsWith("/api/images/") && request.method === "GET") {
+  const legacyId = url.pathname.slice("/api/images/".length);
+  if (!/^[A-Fa-f0-9-]{36}$/.test(legacyId)) {
+    return new Response("Invalid image id", { status: 400 });
+  }
+  try {
+    const row = await env.DB.prepare(
+      "SELECT content_type, data, byte_length FROM product_images WHERE id = ? LIMIT 1"
+    ).bind(legacyId).first();
+    if (!row || !row.data) return new Response("Image not found", { status: 404 });
+    const bytes = row.data instanceof ArrayBuffer
+      ? new Uint8Array(row.data)
+      : new Uint8Array(row.data);
+    const headers = new Headers();
+    headers.set("Content-Type", row.content_type || "application/octet-stream");
+    headers.set("Content-Length", String(bytes.byteLength));
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Access-Control-Allow-Origin", "*");
+    return new Response(bytes, { status: 200, headers });
+  } catch (error) {
+    return new Response("Image delivery failed", { status: 500 });
+  }
+}
+
 if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
   const key = url.pathname.slice("/api/product-images/".length);
   const keyMatch = key.match(/^products\/([A-Za-z0-9_-]+)\/([A-Fa-f0-9-]+)\.(jpg|png|webp)$/i);
