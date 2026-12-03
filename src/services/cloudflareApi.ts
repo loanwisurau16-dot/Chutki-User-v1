@@ -125,6 +125,21 @@ export class CloudflareApiError extends Error {
 const apiBase = (): string =>
   String(import.meta.env.VITE_CLOUDFLARE_API_BASE_URL || DEFAULT_API_BASE).replace(/\/+$/, "");
 
+function normalizeCloudflareUser(value: unknown): CloudflareUser | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const id = String(raw.id || raw.uid || raw.userId || "").trim();
+  const role = String(raw.role || "").trim().toLowerCase();
+  if (!id || role !== "customer") return null;
+  return {
+    id,
+    uid: id,
+    email: String(raw.email || ""),
+    name: String(raw.name || raw.displayName || "Customer"),
+    role: "customer",
+  };
+}
+
 export const cloudflareSession = {
   getToken(): string {
     try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
@@ -132,13 +147,17 @@ export const cloudflareSession = {
   getUser(): CloudflareUser | null {
     try {
       const raw = localStorage.getItem(USER_KEY);
-      return raw ? JSON.parse(raw) as CloudflareUser : null;
+      if (!raw) return null;
+      const user = normalizeCloudflareUser(JSON.parse(raw));
+      if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+      return user;
     } catch { return null; }
   },
   set(token: string, user: CloudflareUser): void {
-    if (!token || user.role !== "customer") throw new Error("A customer JWT session is required.");
+    const normalizedUser = normalizeCloudflareUser(user);
+    if (!token || !normalizedUser) throw new Error("A customer JWT session is required.");
     localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    localStorage.setItem(USER_KEY, JSON.stringify(normalizedUser));
   },
   clear(): void {
     try {
@@ -180,17 +199,18 @@ export async function customerLogin(email: string, password: string) {
   const result = await cloudflareRequest<{
     success: true;
     token: string;
-    user: CloudflareUser;
+    user: Omit<CloudflareUser, "uid"> & { uid?: string };
     expiresIn: number;
   }>("/api/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
-  if (result.user?.role !== "customer" || !result.token) {
+  const user = normalizeCloudflareUser(result.user);
+  if (!user || !result.token) {
     throw new CloudflareApiError("Ye account Customer role ka nahi hai.", 403);
   }
-  cloudflareSession.set(result.token, result.user);
-  return result;
+  cloudflareSession.set(result.token, user);
+  return { ...result, user };
 }
 
 export async function customerRegister(input: {
