@@ -507,7 +507,7 @@ export default {
       try {
         const body = await request.json();
         const email = String(body.email || "").trim().toLowerCase();
-        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           return response({ success: false, message: "Enter a valid email address." }, 400);
         }
         const account = await env.DB.prepare(
@@ -1153,7 +1153,7 @@ if (url.pathname === "/api/store/applications" && request.method === "POST") {
     const body = await request.json();
     const name = String(body.name || "").trim().slice(0, 150);
     const email = String(body.email || "").trim().toLowerCase();
-    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
     const cuisine = String(body.cuisine || "").trim().slice(0, 120);
     const address = String(body.address || "").trim().slice(0, 500);
     const upiId = String(body.upi_id || "").trim().slice(0, 120);
