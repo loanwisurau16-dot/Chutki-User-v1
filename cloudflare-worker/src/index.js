@@ -554,6 +554,23 @@ export default {
   });
  }
 
+    // PUBLIC CATALOG: only admin-approved, active products from approved non-suspended stores.
+    // Catalog browsing is public; customer-specific profile, wallet and orders remain authenticated.
+    if (url.pathname === "/api/catalog/public" && request.method === "GET") {
+      try {
+        const [storesQ, productsQ] = await Promise.all([
+          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all()
+        ]);
+        const stores = {}, menus = {};
+        for (const s of storesQ.results || []) stores[s.id] = { storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended };
+        for (const p of productsQ.results || []) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key||"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
+        return response({success:true,stores,menus});
+      } catch (error) {
+        return response({success:false,message:"Could not load public catalog from D1"},500);
+      }
+    }
+
     // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
     if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
