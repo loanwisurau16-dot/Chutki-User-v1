@@ -1,0 +1,54 @@
+name: Worker image HTTP smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/worker-image-smoke-test.yml"
+  workflow_dispatch:
+
+jobs:
+  image-http-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Worker health endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev"
+          code="$(curl --connect-timeout 15 --max-time 30 -sS -o health.json -w '%{http_code}' "$URL/api/health")"
+          echo "health_http_status=$code"
+          cat health.json
+          test "$code" = "200"
+          grep -q '"success":true' health.json
+
+      - name: Check legacy D1 image endpoint and JPEG bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev/api/images/014d9a60-3d46-48b1-b6ab-733aa3be9977"
+          code="$(curl --connect-timeout 15 --max-time 45 -sS -D image-headers.txt -o image.bin -w '%{http_code}' "$URL")"
+          echo "image_http_status=$code"
+          cat image-headers.txt
+          test "$code" = "200"
+          grep -qi '^content-type: image/jpeg' image-headers.txt
+          test "$(wc -c < image.bin)" -gt 1000
+          magic="$(xxd -p -l 3 image.bin)"
+          echo "jpeg_magic=$magic"
+          test "$magic" = "ffd8ff"
+          sha256sum image.bin
+
+      - name: Check normalized product image route
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev/api/product-images/products/014d9a60-3d46-48b1-b6ab-733aa3be9977.jpg"
+          code="$(curl --connect-timeout 15 --max-time 45 -sS -D normalized-headers.txt -o normalized.bin -w '%{http_code}' "$URL")"
+          echo "normalized_image_http_status=$code"
+          cat normalized-headers.txt
+          test "$code" = "200"
+          grep -qi '^content-type: image/jpeg' normalized-headers.txt
+          test "$(wc -c < normalized.bin)" -gt 1000
+          magic="$(xxd -p -l 3 normalized.bin)"
+          echo "jpeg_magic=$magic"
+          test "$magic" = "ffd8ff"
