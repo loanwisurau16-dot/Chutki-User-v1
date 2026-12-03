@@ -70,7 +70,7 @@ export async function cloudflareRequest<T>(
 
   let response: Response;
   try {
-    response = await fetch(`${apiBase()}${path}`, { ...options, headers });
+    response = await fetch(`${apiBase()}${path}`, { ...options, headers, cache: path === "/api/customer/bootstrap" ? "no-store" : options.cache });
   } catch {
     throw new CloudflareApiError("Cloudflare API se connection nahi ho paya. Network check karein.", 0);
   }
