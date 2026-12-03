@@ -567,7 +567,9 @@ export default function App() {
     let cancelled = false;
     let inFlight = false;
     const syncCustomer = async () => {
-      if (inFlight || cancelled) return;
+      // Do not repeatedly download the full customer bootstrap while hidden/offline.
+      // A visibility/online event below performs the refresh as soon as the app resumes.
+      if (inFlight || cancelled || document.visibilityState !== 'visible' || !navigator.onLine) return;
       inFlight = true;
       try {
         const snapshot = await getCustomerBootstrap();
@@ -647,11 +649,19 @@ export default function App() {
         inFlight = false;
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void syncCustomer();
+    };
+    const onOnline = () => void syncCustomer();
     void syncCustomer();
     const timer = window.setInterval(() => void syncCustomer(), 15000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
       ordersHydratedRef.current = false;
     };
   }, [currentUser?.uid]);
