@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          URL="https://chutki-api.nurhussainpramanik15.workers.dev/api/product-images/products/014d9a60-3d46-48b1-b6ab-733aa3be9977.jpg"
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev/api/product-images/products/4e126513-6b40-4170-8a7f-3d3c05c81bf0/014d9a60-3d46-48b1-b6ab-733aa3be9977.jpg"
           code="$(curl --connect-timeout 15 --max-time 45 -sS -D normalized-headers.txt -o normalized.bin -w '%{http_code}' "$URL")"
           echo "normalized_image_http_status=$code"
           cat normalized-headers.txt
