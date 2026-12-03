@@ -1160,7 +1160,9 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
 
   try {
     const store = await env.DB.prepare(`
-      SELECT id, owner_id, name, address, latitude, longitude, status, created_at
+      SELECT id, owner_id, name, address, latitude, longitude, status, created_at,
+             phone, cuisine, upi_id, hours, image_url, location_link, admin_note,
+             approved, is_open, suspended, updated_at
       FROM stores
       WHERE owner_id = ?
       LIMIT 1
@@ -1201,36 +1203,33 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const address = String(body.address || "").trim();
     const latitude = Number(body.latitude);
     const longitude = Number(body.longitude);
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 120);
+    const upiId = String(body.upi_id || "").trim().slice(0, 120);
+    const hours = String(body.hours || "").trim().slice(0, 200);
+    const imageUrl = String(body.image_url || "").trim().slice(0, 1000);
+    const locationLink = String(body.location_link || "").trim().slice(0, 1000);
 
     if (!name || !address || name.length > 150 || address.length > 500) {
-      return response({
-        success: false,
-        message: "Valid store name and address required"
-      }, 400);
+      return response({ success: false, message: "Valid store name and address required" }, 400);
     }
-
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude) ||
-      latitude < -90 || latitude > 90 ||
-      longitude < -180 || longitude > 180
-    ) {
-      return response({
-        success: false,
-        message: "Valid latitude and longitude required"
-      }, 400);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Valid latitude and longitude required" }, 400);
+    }
+    if (phone && phone.length !== 10) {
+      return response({ success: false, message: "Store phone must contain 10 digits" }, 400);
     }
 
     const result = await env.DB.prepare(`
       UPDATE stores
-      SET name = ?, address = ?, latitude = ?, longitude = ?
+      SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
+          cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
+          updated_at = ?
       WHERE owner_id = ?
     `).bind(
-      name,
-      address,
-      latitude,
-      longitude,
-      authResult.user.id
+      name, address, latitude, longitude, phone || null, cuisine, upiId,
+      hours, imageUrl, locationLink, new Date().toISOString(), authResult.user.id
     ).run();
 
     if (result.meta.changes === 0) {
