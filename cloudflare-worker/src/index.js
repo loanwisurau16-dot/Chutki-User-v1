@@ -662,8 +662,8 @@ export default {
           const savedProfile = await getProfile();
           // Explicit checkout fields always win. Legacy sessions can fall back to
           // saved profile contact details only when the request omits a field.
-          const addressSource = Object.prototype.hasOwnProperty.call(body,"address") ? body.address : savedProfile.address;
-          const phoneSource = Object.prototype.hasOwnProperty.call(body,"phone") ? body.phone : (customer.phone || savedProfile.phone);
+          const addressSource = String(body.address||"").trim() ? body.address : savedProfile.address;
+          const phoneSource = String(body.phone||"").trim() ? body.phone : (customer.phone || savedProfile.phone);
           const address=String(addressSource||"").trim().slice(0,240);
           const phone=String(phoneSource||"").replace(/\D/g,"").slice(-10);
           const mode=String(body.paymentMode||"").toUpperCase();
