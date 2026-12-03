@@ -1589,6 +1589,7 @@ if (
       const category = String(body.category || "").trim().slice(0, 100);
       const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
       const discountPercent = Number(body.discount_percent || 0);
+      const available = body.available === false || body.available === 0 ? 0 : 1;
 
       if (
         !name || name.length > 150 ||
@@ -1609,12 +1610,12 @@ if (
         UPDATE products
         SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
             discount_percent = ?, category = ?, search_keywords = ?,
-            stock = ?, image_key = ?, updated_at = ?
+            stock = ?, image_key = ?, available = ?, updated_at = ?
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
         name, description, Math.round(price * 100), Math.round(mrp * 100),
         Math.round(discountPercent), category, searchKeywords,
-        stock, imageKey || null, new Date().toISOString(), productId, store.id
+        stock, imageKey || null, available, new Date().toISOString(), productId, store.id
       ).run();
 
       if (result.meta.changes === 0) {
