@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, getPublicCatalog, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -572,10 +572,27 @@ export default function App() {
       try {
         const snapshot = await getCustomerBootstrap();
         if (cancelled) return;
+        let catalogStores = snapshot.stores || {};
+        let catalogMenus = snapshot.menus || {};
+        const bootstrapStoreCount = Object.keys(catalogStores).length;
+        const bootstrapProductCount = Object.values(catalogMenus).reduce((sum, items) => sum + Object.keys(items || {}).length, 0);
+        if (bootstrapStoreCount === 0 || bootstrapProductCount === 0) {
+          try {
+            const publicCatalog = await getPublicCatalog();
+            const publicStoreCount = Object.keys(publicCatalog.stores || {}).length;
+            const publicProductCount = Object.values(publicCatalog.menus || {}).reduce((sum, items) => sum + Object.keys(items || {}).length, 0);
+            if (publicStoreCount > bootstrapStoreCount || publicProductCount > bootstrapProductCount) {
+              catalogStores = publicCatalog.stores;
+              catalogMenus = publicCatalog.menus;
+            }
+          } catch (catalogError) {
+            console.error('[Chutki] Public catalog fallback failed:', catalogError);
+          }
+        }
         const profile = snapshot.profile as CustomerProfile;
         setCustomerProfile(profile);
-        setStores(snapshot.stores as Record<string, Store>);
-        setAllMenus(snapshot.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
+        setStores(catalogStores as Record<string, Store>);
+        setAllMenus(catalogMenus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
         setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
         setWalletTransactions(snapshot.walletTransactions as unknown as Record<string, WalletTransaction>);
         setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
@@ -589,8 +606,23 @@ export default function App() {
       } catch (error) {
         if (!cancelled) {
           console.error('[Chutki] Customer bootstrap failed:', error);
+          let catalogRecovered = false;
+          try {
+            const publicCatalog = await getPublicCatalog();
+            if (cancelled) return;
+            setStores(publicCatalog.stores as Record<string, Store>);
+            setAllMenus(publicCatalog.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
+            const recoveredProducts = Object.values(publicCatalog.menus || {}).reduce((sum, items) => sum + Object.keys(items || {}).length, 0);
+            catalogRecovered = Object.keys(publicCatalog.stores || {}).length > 0 && recoveredProducts > 0;
+          } catch (catalogError) {
+            console.error('[Chutki] Public catalog fallback failed:', catalogError);
+          }
           const message = error instanceof Error ? error.message : 'Unknown catalog loading error';
-          showToast(`Catalog load failed: ${message}`, 'danger');
+          if (catalogRecovered) {
+            showToast('Products and stores loaded. Account details are temporarily out of sync.', 'warning');
+          } else {
+            showToast(`Catalog load failed: ${message}`, 'danger');
+          }
           if (error instanceof Error && /401|403|session/i.test(error.message)) {
             cloudflareSession.clear();
             setCurrentUser(null);
