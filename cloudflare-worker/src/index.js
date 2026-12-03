@@ -1573,17 +1573,34 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
+      .map(entry => ({
+        effectiveAt: Number(entry?.effectiveAt),
+        commissionPercent: Math.max(0, Math.min(100, Number(entry?.commissionPercent)))
+      }))
+      .filter(entry => Number.isFinite(entry.effectiveAt) && Number.isFinite(entry.commissionPercent))
+      .sort((a, b) => a.effectiveAt - b.effectiveAt);
+    const rateChanges = commissionHistory.slice(1).reverse();
+    const rateExpression = commissionHistory.length
+      ? `CASE ${rateChanges.map(() => "WHEN julianday(created_at) >= julianday(?) THEN ?").join(" ")} ELSE ? END`
+      : "?";
+    const rateParams = commissionHistory.length
+      ? [
+          ...rateChanges.flatMap(entry => [new Date(entry.effectiveAt).toISOString(), entry.commissionPercent]),
+          commissionHistory[0].commissionPercent
+        ]
+      : [commissionPercent];
     const id = crypto.randomUUID(), now = new Date().toISOString();
     const inserted = await env.DB.prepare(`
       INSERT INTO store_payouts
       (id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,created_at,updated_at)
       SELECT ?,?,?, 'PENDING','', 'UPI', '', ?, ?, ?
       WHERE ? <=
-        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-?/100.0))
+        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-(${rateExpression})/100.0))
           FROM orders WHERE store_id=? AND LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')),0)
         - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
           WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
-    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,commissionPercent,store.id,store.id).run();
+    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,...rateParams,store.id,store.id).run();
     if (inserted.meta.changes !== 1) return response({success:false,message:"Requested amount exceeds your available settled earnings"},409);
     return response({success:true,payoutId:id,status:"PENDING",amount_paise:amountPaise,message:"Payout request sent to Admin"});
   } catch {
