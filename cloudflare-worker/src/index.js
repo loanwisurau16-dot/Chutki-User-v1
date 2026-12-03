@@ -655,10 +655,13 @@ export default {
       const saveProfile = async (profile) => env.DB.prepare(
         "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
       ).bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now).run();
+      let actionStage = "action-dispatch";
       try {
         if (action === "checkout") {
+          actionStage = "checkout:load-customer";
           const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
           if(!customer || customer.status!=="active") return response({success:false,message:"Customer account is restricted"},403);
+          actionStage = "checkout:load-profile";
           const savedProfile = await getProfile();
           // Explicit checkout fields always win. Legacy sessions can fall back to
           // saved profile contact details only when the request omits a field.
@@ -681,6 +684,7 @@ export default {
             const key=storeId+"::"+productId;
             qtyByProduct.set(key,(qtyByProduct.get(key)||0)+qty);
           }
+          actionStage = "checkout:validate-products";
           const products=[];
           for(const [key,qty] of qtyByProduct) {
             const [storeId,productId]=key.split("::");
@@ -694,13 +698,16 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
+          actionStage = "checkout:load-settings";
           const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all();
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
+          actionStage = "checkout:calculate-total";
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
           const customerProfile=checkoutProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
-          const deliveryFee= (plusActive || subtotal>=Number(settings.freeDeliveryAbove||299))?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          const freeDeliveryThresholdPaise=Math.round(Number(settings.freeDeliveryAbove??299)*100);
+          const deliveryFee= (plusActive || subtotal>=freeDeliveryThresholdPaise)?0:Math.round(Number(settings.deliveryCharge??25)*100);
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
           const tip=Math.round(Number(body.riderTip||0)*100);
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
@@ -753,6 +760,7 @@ export default {
             const orderId=crypto.randomUUID();
             orderRows.push({id:orderId,storeId:group.storeId,items:group.items,subtotal:group.subtotal,delivery:fee,total:groupTotal,tip:groupTip,handling,couponDiscount:discount});
           }
+          actionStage = "checkout:build-order-batch";
           const statements=[];
           const checkoutRequestId=crypto.randomUUID();
           // Persist verified checkout contact details for the customer's next order.
@@ -775,8 +783,8 @@ export default {
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:nowIso}),uid,nowIso,nowIso));
           for(const [orderIndex,order] of orderRows.entries()) {
             const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
-            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,order_notes,checkout_request_id,batch_group_id) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,String(body.deliverySlot||"EXPRESS_15").slice(0,60),checkoutRequestId,groupId));
+            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
             statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
@@ -787,7 +795,9 @@ export default {
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+          actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
+          actionStage = "checkout:post-commit";
           if(cashback>0) {
             const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
             const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
@@ -941,18 +951,22 @@ export default {
         return response({success:false,message:"Unsupported customer action"},400);
       } catch (error) {
         const diagnosticId = crypto.randomUUID();
+        const errorName = String(error?.name || "Error");
+        const errorMessage = String(error?.message || error || "Unknown error").slice(0, 700);
         console.error("customer_action_failed", {
           diagnosticId,
           action,
+          stage: actionStage,
           uid,
-          errorName: String(error?.name || "Error"),
-          errorMessage: String(error?.message || error || "Unknown error").slice(0, 700),
+          errorName,
+          errorMessage,
           stack: String(error?.stack || "").slice(0, 1800)
         });
         return response({
           success:false,
-          message:"Customer action failed. No success was reported.",
-          diagnosticId
+          message:"Customer action failed at "+actionStage+". "+errorMessage,
+          diagnosticId,
+          stage: actionStage
         },500);
       }
     }
