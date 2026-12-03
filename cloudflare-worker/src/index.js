@@ -442,26 +442,29 @@ export default {
         if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
           return response({ success: false, message: "Enter a valid email address." }, 400);
         }
-        const rider = await env.DB.prepare(
-          "SELECT id, name, phone FROM users WHERE lower(email) = ? AND role = 'rider' LIMIT 1"
+        const account = await env.DB.prepare(
+          "SELECT id, name, phone, role FROM users WHERE lower(email) = ? AND role IN ('rider','store') LIMIT 1"
         ).bind(email).first();
-        if (rider) {
+        if (account?.role === "rider") {
           await env.DB.prepare(`
             INSERT INTO rider_feedback
               (id, rider_id, name, phone, subject, message, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)
           `).bind(
-            crypto.randomUUID(),
-            rider.id,
-            rider.name || "Rider",
-            rider.phone || "",
-            "Password reset request",
-            "Rider requested password reset. Verify identity before admin reset."
+            crypto.randomUUID(), account.id, account.name || "Rider", account.phone || "",
+            "Password reset request", "Rider requested password reset. Verify identity before Admin reset."
           ).run();
+        } else if (account?.role === "store") {
+          const id = crypto.randomUUID(), now = new Date().toISOString();
+          const value = { id, uid: account.id, role: "STORE", name: account.name || "Store", phone: account.phone || "",
+            subject: "Password reset request", message: "Store owner requested password reset. Verify identity before Admin reset.",
+            status: "OPEN", adminReply: "", createdAt: now, updatedAt: now };
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+            .bind("feedbacks/" + id, JSON.stringify(value), account.id, now, now).run();
         }
         return response({
           success: true,
-          message: "If a rider account exists, a password reset request has been sent to Admin support."
+          message: "If an eligible account exists, a password reset request has been sent to Admin support."
         });
       } catch (error) {
         return response({ success: false, message: "Could not submit password reset request." }, 500);
@@ -3954,7 +3957,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         for (const row of customerFeedbackRows.results||[]) {
           try {
             const item=JSON.parse(row.value_json);
-            customerFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:"CUSTOMER",name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
+            customerFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:String(item.role||"CUSTOMER").toUpperCase(),name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
           } catch {}
         }
         const refundRequests = [];
