@@ -1703,43 +1703,48 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
   }
 }
 
-// STORE: PRODUCT IMAGE UPLOAD + PUBLIC DELIVERY
-// Requires the Worker R2 binding PRODUCT_IMAGES -> an enabled product-images bucket.
+// STORE: PRODUCT IMAGE UPLOAD + PUBLIC DELIVERY (D1-only; no R2 binding required)
 if (url.pathname === "/api/store/images" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
   const roleError = checkRole(authResult.user, ["store"]);
   if (roleError) return roleError;
-  if (!env.PRODUCT_IMAGES) {
-    return response({ success: false, code: "IMAGE_STORAGE_NOT_CONFIGURED", message: "Product image storage is not enabled yet. Contact Admin." }, 503);
-  }
   try {
     const store = await env.DB.prepare(
       "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' AND approved = 1 AND suspended = 0 LIMIT 1"
     ).bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Approved active Store not found" }, 403);
 
+    // Create the image table lazily so deployment needs no destructive migration.
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS product_images (
+        image_key TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL,
+        uploaded_by TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        image_data BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `).run();
+
     const body = await request.json();
     const dataUrl = String(body.data_url || "");
-    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    const match = dataUrl.match(/^data:image\\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
     if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP product images are supported" }, 400);
 
     const mime = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
     const encoded = match[2];
-    if (encoded.length > 1400000) return response({ success: false, message: "Product image must be 1 MB or smaller" }, 413);
+    // D1-only storage: keep each image comfortably below the per-row limit.
+    if (encoded.length > 700000) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
     const binary = atob(encoded);
-    if (!binary.length || binary.length > 1048576) return response({ success: false, message: "Product image must be 1 MB or smaller" }, 413);
+    if (!binary.length || binary.length > 524288) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
     const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
     const extension = mime === "jpeg" ? "jpg" : mime;
-    const key = "products/" + store.id + "/" + crypto.randomUUID() + "." + extension;
+    const key = "products/" + String(store.id) + "/" + crypto.randomUUID() + "." + extension;
 
-    await env.PRODUCT_IMAGES.put(key, bytes, {
-      httpMetadata: {
-        contentType: "image/" + mime,
-        cacheControl: "public, max-age=31536000, immutable"
-      },
-      customMetadata: { storeId: store.id, uploadedBy: authResult.user.id }
-    });
+    await env.DB.prepare(
+      "INSERT INTO product_images (image_key, store_id, uploaded_by, content_type, image_data, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind(key, String(store.id), String(authResult.user.id), "image/" + mime, bytes, Date.now()).run();
 
     return response({
       success: true,
@@ -1752,22 +1757,36 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
 }
 
 if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
-  if (!env.PRODUCT_IMAGES) return new Response("Image storage unavailable", { status: 503 });
   const key = url.pathname.slice("/api/product-images/".length);
-  if (!key || key.includes("..") || !/^products\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(jpg|png|webp)$/i.test(key)) {
+  if (!key || key.includes("..") || !/^products\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9-]+\\.(jpg|png|webp)$/i.test(key)) {
     return new Response("Invalid image key", { status: 400 });
   }
   try {
-    const object = await env.PRODUCT_IMAGES.get(key);
-    if (!object) return new Response("Image not found", { status: 404 });
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS product_images (
+        image_key TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL,
+        uploaded_by TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        image_data BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `).run();
+    const row = await env.DB.prepare(
+      "SELECT content_type, image_data FROM product_images WHERE image_key = ? LIMIT 1"
+    ).bind(key).first();
+    if (!row || !row.image_data) return new Response("Image not found", { status: 404 });
+    const bytes = row.image_data instanceof ArrayBuffer
+      ? new Uint8Array(row.image_data)
+      : new Uint8Array(row.image_data);
     const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set("Content-Type", object.httpMetadata?.contentType || "application/octet-stream");
-    headers.set("Cache-Control", object.httpMetadata?.cacheControl || "public, max-age=86400");
+    headers.set("Content-Type", row.content_type || "application/octet-stream");
+    headers.set("Content-Length", String(bytes.byteLength));
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Access-Control-Allow-Origin", "*");
-    return new Response(object.body, { headers });
-  } catch {
+    return new Response(bytes, { status: 200, headers });
+  } catch (error) {
     return new Response("Image delivery failed", { status: 500 });
   }
 }
