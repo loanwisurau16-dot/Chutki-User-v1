@@ -171,7 +171,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   useEffect(() => {
     if (isOpen && initialPhone && !phone) {
-      setPhone(initialPhone);
+      setPhone(normalizeCheckoutPhone(initialPhone));
     }
   }, [isOpen, initialPhone, phone]);
 
