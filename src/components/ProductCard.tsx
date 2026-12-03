@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { MenuItem } from '../types/bazar';
 import { formatDistanceKmLabel, getProductStockInfo } from '../utils/bazarLogic';
 
@@ -25,6 +25,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onOpenDetail,
   onUpdateCart,
 }) => {
+  // Keep image failure tied to the exact URL. A failed old URL must not hide a
+  // newly supplied URL after catalog/bootstrap data refreshes.
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
+  const imageUrl = String(item.imageUrl || '').trim();
+  const imageFailed = !imageUrl || failedImageUrl === imageUrl;
+
   const mrp = Number(item.mrp || 0);
   const price = Number(item.price || 0);
   const discPct =
@@ -63,17 +69,37 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </button>
 
       <div className="qc-img-wrap" onClick={() => onOpenDetail(item.storeId, item.itemId)}>
-        <img
-          src={item.imageUrl || undefined}
-          className="qc-img"
-          loading="lazy"
-          onError={(e) => {
-            // Never substitute a shared generic image: it makes unrelated products
-            // appear to have the same photo when their own URL is missing or broken.
-            e.currentTarget.style.display = 'none';
-          }}
-          alt={item.name}
-        />
+        {imageFailed ? (
+          <div
+            className="qc-img-fallback"
+            role="img"
+            aria-label={`Image unavailable for ${item.name}`}
+            data-testid={`product-image-fallback-${item.itemId}`}
+            style={{
+              width: '100%',
+              height: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#94a3b8',
+              background: '#f8fafc',
+              borderRadius: 8,
+              fontSize: '1.8rem',
+            }}
+          >
+            🛍️
+          </div>
+        ) : (
+          <img
+            src={imageUrl}
+            className="qc-img"
+            loading="lazy"
+            onLoad={() => setFailedImageUrl(null)}
+            onError={() => setFailedImageUrl(imageUrl)}
+            alt={item.name}
+            data-testid={`product-image-${item.itemId}`}
+          />
+        )}
       </div>
 
       <div
