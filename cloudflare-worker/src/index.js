@@ -491,6 +491,7 @@ export default {
           expiresIn: 7200,
           user: {
             id: user.id,
+            uid: user.id,
             name: user.name,
             email: user.email,
             role: user.role
