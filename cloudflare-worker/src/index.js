@@ -1703,6 +1703,75 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
   }
 }
 
+// STORE: PRODUCT IMAGE UPLOAD + PUBLIC DELIVERY
+// Requires the Worker R2 binding PRODUCT_IMAGES -> an enabled product-images bucket.
+if (url.pathname === "/api/store/images" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  if (!env.PRODUCT_IMAGES) {
+    return response({ success: false, code: "IMAGE_STORAGE_NOT_CONFIGURED", message: "Product image storage is not enabled yet. Contact Admin." }, 503);
+  }
+  try {
+    const store = await env.DB.prepare(
+      "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' AND approved = 1 AND suspended = 0 LIMIT 1"
+    ).bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Approved active Store not found" }, 403);
+
+    const body = await request.json();
+    const dataUrl = String(body.data_url || "");
+    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP product images are supported" }, 400);
+
+    const mime = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
+    const encoded = match[2];
+    if (encoded.length > 1400000) return response({ success: false, message: "Product image must be 1 MB or smaller" }, 413);
+    const binary = atob(encoded);
+    if (!binary.length || binary.length > 1048576) return response({ success: false, message: "Product image must be 1 MB or smaller" }, 413);
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const extension = mime === "jpeg" ? "jpg" : mime;
+    const key = "products/" + store.id + "/" + crypto.randomUUID() + "." + extension;
+
+    await env.PRODUCT_IMAGES.put(key, bytes, {
+      httpMetadata: {
+        contentType: "image/" + mime,
+        cacheControl: "public, max-age=31536000, immutable"
+      },
+      customMetadata: { storeId: store.id, uploadedBy: authResult.user.id }
+    });
+
+    return response({
+      success: true,
+      image_key: key,
+      image_url: new URL("/api/product-images/" + key, url.origin).toString()
+    }, 201);
+  } catch (error) {
+    return response({ success: false, message: "Product image upload failed" }, 500);
+  }
+}
+
+if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
+  if (!env.PRODUCT_IMAGES) return new Response("Image storage unavailable", { status: 503 });
+  const key = url.pathname.slice("/api/product-images/".length);
+  if (!key || key.includes("..") || !/^products\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(jpg|png|webp)$/i.test(key)) {
+    return new Response("Invalid image key", { status: 400 });
+  }
+  try {
+    const object = await env.PRODUCT_IMAGES.get(key);
+    if (!object) return new Response("Image not found", { status: 404 });
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    headers.set("Content-Type", object.httpMetadata?.contentType || "application/octet-stream");
+    headers.set("Cache-Control", object.httpMetadata?.cacheControl || "public, max-age=86400");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Access-Control-Allow-Origin", "*");
+    return new Response(object.body, { headers });
+  } catch {
+    return new Response("Image delivery failed", { status: 500 });
+  }
+}
+
 // STORE: PRODUCT MANAGEMENT
 const productPath = url.pathname;
 const productPrefix = "/api/store/products";
