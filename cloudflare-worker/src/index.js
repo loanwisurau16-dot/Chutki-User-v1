@@ -1360,7 +1360,9 @@ if (
     // GET: LIST STORE PRODUCTS
     if (productPath === productPrefix && request.method === "GET") {
       const result = await env.DB.prepare(`
-        SELECT id, name, description, price_paise, stock, image_key, active, created_at
+        SELECT id, name, description, price_paise, mrp_paise, discount_percent,
+               category, search_keywords, stock, image_key, active, available,
+               admin_approved, approval_status, rejection_reason, created_at, updated_at
         FROM products
         WHERE store_id = ? AND active = 1
         ORDER BY created_at DESC
@@ -1381,17 +1383,23 @@ if (
       const price = Number(body.price);
       const stock = Number(body.stock);
       const imageKey = String(body.image_key || "").trim();
+      const mrp = Number(body.mrp ?? price);
+      const category = String(body.category || "").trim().slice(0, 100);
+      const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
+      const discountPercent = Number(body.discount_percent || 0);
 
       if (
         !name || name.length > 150 ||
         !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
+        !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
         description.length > 2000 ||
         imageKey.length > 500
       ) {
         return response({
           success: false,
-          message: "Valid name, price and stock required"
+          message: "Valid name, price, MRP, discount and stock required"
         }, 400);
       }
 
@@ -1400,11 +1408,13 @@ if (
 
       await env.DB.prepare(`
         INSERT INTO products
-        (id, store_id, name, description, price_paise, stock, image_key, active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        (id, store_id, name, description, price_paise, mrp_paise, discount_percent,
+         category, search_keywords, stock, image_key, active, available, admin_approved, approval_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'PENDING')
       `).bind(
         id, store.id, name, description,
-        pricePaise, stock, imageKey || null
+        pricePaise, Math.round(mrp * 100), Math.round(discountPercent),
+        category, searchKeywords, stock, imageKey || null
       ).run();
 
       return response({
@@ -1432,28 +1442,36 @@ if (
       const price = Number(body.price);
       const stock = Number(body.stock);
       const imageKey = String(body.image_key || "").trim();
+      const mrp = Number(body.mrp ?? price);
+      const category = String(body.category || "").trim().slice(0, 100);
+      const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
+      const discountPercent = Number(body.discount_percent || 0);
 
       if (
         !name || name.length > 150 ||
         !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
+        !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
         description.length > 2000 ||
         imageKey.length > 500
       ) {
         return response({
           success: false,
-          message: "Valid name, price and stock required"
+          message: "Valid name, price, MRP, discount and stock required"
         }, 400);
       }
 
       const result = await env.DB.prepare(`
         UPDATE products
-        SET name = ?, description = ?, price_paise = ?,
-            stock = ?, image_key = ?
+        SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
+            discount_percent = ?, category = ?, search_keywords = ?,
+            stock = ?, image_key = ?, updated_at = ?
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
-        name, description, Math.round(price * 100),
-        stock, imageKey || null, productId, store.id
+        name, description, Math.round(price * 100), Math.round(mrp * 100),
+        Math.round(discountPercent), category, searchKeywords,
+        stock, imageKey || null, new Date().toISOString(), productId, store.id
       ).run();
 
       if (result.meta.changes === 0) {
