@@ -221,6 +221,74 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
+    // Public, read-only rider configuration used before authentication.
+    // Only explicitly approved public keys are exposed; never return arbitrary app_settings rows.
+    if (url.pathname === "/api/public-settings" && request.method === "GET") {
+      try {
+        const publicKeys = [
+          "rider_earning_minimum_paise",
+          "rider_earning_extra_per_km_paise",
+          "rider_earning_included_km",
+          "riderBaseFee",
+          "riderPerKmRate",
+          "riderBaseDistanceKm",
+          "distanceEarningsEnabled",
+          "upiId",
+          "deliveryCharge",
+          "perKmRate",
+          "kmRate",
+          "riderDistanceBasePay",
+          "riderMinTripEarning",
+          "distanceRoadMultiplier",
+          "maxRiderCashLimit",
+          "riderAcceptTimeoutSec",
+          "minRiderPayout",
+          "maxRiderPayout",
+          "minRiderCodDeposit",
+          "maxRiderCodDeposit",
+          "allowRiderPassTrip",
+          "allowRiderSos",
+          "riderAnnouncement",
+          "supportPhone",
+          "supportWhatsapp",
+          "supportHours",
+          "agreementVersion",
+          "agreementTitle",
+          "agreementContent",
+          "riderAgreement",
+          "privacyPolicyTitle",
+          "privacyPolicyContent",
+          "privacyPolicy",
+          "agreementUrl",
+          "privacyPolicyUrl",
+          "agreementUpdatedAt",
+          "requireAgreementAcceptance",
+          "dailyTripTarget",
+          "dailyBonusAmount",
+          "requireDeliveryPhoto",
+          "maintenanceMode",
+          "maintenanceMessage",
+          "legalDocuments"
+        ];
+        const placeholders = publicKeys.map(() => "?").join(",");
+        const rows = await env.DB.prepare(
+          `SELECT key, value FROM app_settings WHERE key IN (${placeholders})`
+        ).bind(...publicKeys).all();
+        const settings = {};
+        for (const row of rows.results || []) {
+          try { settings[row.key] = JSON.parse(row.value); }
+          catch { settings[row.key] = Number.isFinite(Number(row.value)) && String(row.value).trim() !== "" ? Number(row.value) : row.value; }
+        }
+        settings.riderBaseFee = Number(settings.rider_earning_minimum_paise || 2000) / 100;
+        settings.riderPerKmRate = Number(settings.rider_earning_extra_per_km_paise || 600) / 100;
+        settings.riderBaseDistanceKm = Number(settings.rider_earning_included_km || 2);
+        settings.distanceEarningsEnabled = true;
+        return response({ success: true, settings, agreement: settings.legalDocuments || {} });
+      } catch (error) {
+        return response({ success: false, message: "Could not fetch public settings" }, 500);
+      }
+    }
+
     if (url.pathname === "/api/health" && request.method === "GET") {
       return response({
         success: true,
