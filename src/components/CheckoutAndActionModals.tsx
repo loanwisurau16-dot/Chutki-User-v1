@@ -120,7 +120,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     availablePayModes[0] || 'COD';
 
   const [address, setAddress] = useState(initialAddress);
-  const [phone, setPhone] = useState(initialPhone);
+  const normalizeCheckoutPhone = (value: string): string => String(value || '').replace(/\D/g, '').slice(-10);
+  const [phone, setPhone] = useState(() => normalizeCheckoutPhone(initialPhone));
   const [couponInput, setCouponInput] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState(0);
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
@@ -143,7 +144,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       setAddress(initialAddress);
-      setPhone(initialPhone);
+      setPhone(normalizeCheckoutPhone(initialPhone));
       setAppliedDiscount(0);
       setAppliedCouponCode('');
       setCouponInput('');
@@ -795,7 +796,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             style={{ padding: '0.6rem' }}
             maxLength={10}
             value={phone}
-            onChange={(e) => setPhone(e.target.value)}
+            onChange={(e) => setPhone(normalizeCheckoutPhone(e.target.value))}
             required
           />
         </div>
