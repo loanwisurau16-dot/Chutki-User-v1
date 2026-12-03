@@ -561,11 +561,11 @@ export default {
       try {
         const [storesQ, productsQ] = await Promise.all([
           env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
-          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all()
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved,CASE WHEN p.available=1 AND p.stock>0 THEN 1 ELSE 0 END AS in_stock FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all()
         ]);
         const stores = {}, menus = {};
         for (const s of storesQ.results || []) stores[s.id] = { storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended };
-        for (const p of productsQ.results || []) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
+        for (const p of productsQ.results || []) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved,inStock:!!p.in_stock}; }
         return response({success:true,stores,menus});
       } catch (error) {
         return response({success:false,message:"Could not load public catalog from D1"},500);
@@ -586,7 +586,7 @@ export default {
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
           env.DB.prepare("SELECT id,type,amount_paise,note,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
           env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
-          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved,CASE WHEN p.available=1 AND p.stock>0 THEN 1 ELSE 0 END AS in_stock FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
           env.DB.prepare("SELECT id,store_id,rider_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,created_at,updated_at,delivery_latitude,delivery_longitude,transaction_id,payment_reference,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
           env.DB.prepare("SELECT oi.order_id,oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.customer_id=? ORDER BY o.created_at DESC LIMIT 2000").bind(uid).all(),
           env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all(),
@@ -600,7 +600,7 @@ export default {
         for (const m of orderMetaQ.results||[]) { try { orderMeta[m.path.split("/").pop()]=JSON.parse(m.value_json); } catch {} }
         const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {};
         for (const s of storesQ.results||[]) stores[s.id]={storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended};
-        for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
+        for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved,inStock:!!p.in_stock}; }
         for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
         for (const o of ordersQ.results||[]) { const meta=orderMeta[o.id]||{}; orders[o.id]={orderId:o.id,batchGroupId:meta.batchGroupId||o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,deliverySlot:o.order_notes||"EXPRESS_15",subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,address:meta.address||profile.address||"",phone:meta.phone||user.phone||"",locationLink:meta.locationLink||"",deliveryOtp:meta.deliveryOtp||"",riderTip:Number(meta.riderTipPaise||0)/100,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""}; }
         for (const t of txs.results||[]) walletTransactions[t.id]={type:t.type,amount:Number(t.amount_paise)/100,note:t.note||"",createdAt:Date.parse(t.created_at)||Date.now()};
@@ -1908,7 +1908,8 @@ if (
       const result = await env.DB.prepare(`
         SELECT id, name, description, price_paise, mrp_paise, discount_percent,
                category, search_keywords, stock, image_key, active, available,
-               admin_approved, approval_status, rejection_reason, created_at, updated_at
+               admin_approved, approval_status, rejection_reason, created_at, updated_at,
+               CASE WHEN available=1 AND stock>0 THEN 1 ELSE 0 END AS in_stock
         FROM products
         WHERE store_id = ? AND active = 1
         ORDER BY created_at DESC
@@ -1992,7 +1993,10 @@ if (
       const category = String(body.category || "").trim().slice(0, 100);
       const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
       const discountPercent = Number(body.discount_percent || 0);
-      const available = body.available === false || body.available === 0 ? 0 : 1;
+      const hasAvailability = Object.prototype.hasOwnProperty.call(body, "available") && body.available !== null;
+      // Stock-only edits must not silently re-enable a product that the store paused.
+      const available = !hasAvailability ? null :
+        (body.available === false || body.available === 0 || String(body.available).toLowerCase() === "false" ? 0 : 1);
 
       if (
         !name || name.length > 150 ||
@@ -2013,7 +2017,7 @@ if (
         UPDATE products
         SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
             discount_percent = ?, category = ?, search_keywords = ?,
-            stock = ?, image_key = ?, available = ?, updated_at = ?
+            stock = ?, image_key = ?, available = COALESCE(?, available), updated_at = ?
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
         name, description, Math.round(price * 100), Math.round(mrp * 100),
