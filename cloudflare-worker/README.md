@@ -2,23 +2,20 @@
 
 This is a version-controlled development copy of the current production `chutki-api` Worker source. It is not deployed automatically. Keep the shared D1 binding pointed at `chutki-production` only after explicit deployment approval and compatibility review.
 
-## Product image storage
+## Product image storage (D1-only; no R2)
 
 The Store Android app uploads gallery selections to `POST /api/store/images`.
-The shared Worker now implements that authenticated route and serves product images
-from `GET /api/product-images/{key}`.
+The shared Worker stores each compressed image as a BLOB in the same D1 database
+used by the catalog, then serves it from `GET /api/product-images/{key}`.
 
-Before deploying this Worker change, enable R2 in the Cloudflare account and create
-a bucket (suggested name: `chutki-product-images`). Add an R2 binding to the existing
-`chutki-api` Worker with the exact binding name `PRODUCT_IMAGES` and point it to
-that bucket. Keep the bucket private; the Worker serves catalog images through the
-public read-only image route. Do not store image binaries/base64 in D1.
+No R2 bucket or R2 Worker binding is required. The Worker lazily creates the
+`product_images` table with `CREATE TABLE IF NOT EXISTS`; this does not modify
+existing product/order records. Uploads require an authenticated, active and
+approved Store account and accept JPEG, PNG, or WebP up to 512 KB after compression.
+The Android Store app currently resizes gallery images to 450 px and JPEG quality
+82, which is intended to keep uploads small.
 
-The upload route accepts JPEG, PNG, or WebP images up to 1 MB, validates an active
-approved Store account, writes a store-scoped object key, and returns an HTTPS image
-URL. The existing Store product save path persists that URL in `products.image_key`;
-Customer bootstrap projects it as each product's `imageUrl`.
-
-Until R2 is enabled and the `PRODUCT_IMAGES` binding is configured, the upload
-route intentionally returns `503 IMAGE_STORAGE_NOT_CONFIGURED`. The Worker source
-change is not deployed automatically by GitHub.
+The upload route returns a stable HTTPS image URL. The existing Store product save
+path persists that URL in `products.image_key`; Customer bootstrap projects it as
+each product's `imageUrl`. D1 storage is convenient for this low-volume fallback,
+but is less suitable than object storage for a large product-photo catalogue.
