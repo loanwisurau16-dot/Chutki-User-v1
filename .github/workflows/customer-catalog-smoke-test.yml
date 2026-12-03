@@ -1,0 +1,57 @@
+name: Customer Catalog Smoke Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/customer-catalog-smoke-test.yml"
+
+jobs:
+  catalog-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployed Worker health
+        run: |
+          curl --fail --silent --show-error \
+            "https://chutki-api.nurhussainpramanik15.workers.dev/api/health" \
+            -o /tmp/health.json
+          node -e "const x=require('/tmp/health.json'); if(x.success!==true) process.exit(1); console.log('Worker health: PASS')"
+
+      - name: Check public catalog against Customer UI visibility rules
+        run: |
+          curl --fail --silent --show-error \
+            "https://chutki-api.nurhussainpramanik15.workers.dev/api/catalog/public" \
+            -o /tmp/catalog.json
+          node <<'NODE'
+          const fs = require('fs');
+          const payload = JSON.parse(fs.readFileSync('/tmp/catalog.json', 'utf8'));
+          if (payload.success !== true) throw new Error('Catalog API success flag is not true');
+          const stores = payload.stores && typeof payload.stores === 'object' ? payload.stores : {};
+          const menus = payload.menus && typeof payload.menus === 'object' ? payload.menus : {};
+          const storeRows = Object.entries(stores);
+          const productRows = Object.entries(menus).flatMap(([storeId, items]) =>
+            Object.entries(items || {}).map(([itemId, item]) => ({ storeId, itemId, item }))
+          );
+          const visibleStores = storeRows.filter(([, store]) =>
+            store && store.approved === true && store.suspended !== true
+          );
+          const visibleProducts = productRows.filter(({storeId, item}) => {
+            const store = stores[storeId];
+            return store && store.approved === true && store.suspended !== true &&
+              store.isOpen !== false && item && item.available !== false &&
+              item.adminApproved === true;
+          });
+          console.log(JSON.stringify({
+            apiSuccess: payload.success,
+            storesReturned: storeRows.length,
+            productsReturned: productRows.length,
+            visibleStoresByCustomerUi: visibleStores.length,
+            visibleProductsByCustomerUi: visibleProducts.length,
+            stores: storeRows.map(([id,s]) => ({id,name:s.name,approved:s.approved,isOpen:s.isOpen,suspended:s.suspended})),
+            products: productRows.map(({storeId,itemId,item}) => ({storeId,itemId,name:item.name,available:item.available,adminApproved:item.adminApproved}))
+          }, null, 2));
+          if (visibleStores.length === 0) throw new Error('No stores pass Customer UI visibility rules');
+          if (visibleProducts.length === 0) throw new Error('No products pass Customer UI visibility rules');
+          console.log('Customer catalog visibility: PASS');
+          NODE
