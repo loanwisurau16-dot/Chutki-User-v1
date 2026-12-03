@@ -1718,12 +1718,13 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
     // Create the image table lazily so deployment needs no destructive migration.
     await env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS product_images (
-        image_key TEXT PRIMARY KEY,
+        id TEXT PRIMARY KEY,
         store_id TEXT NOT NULL,
-        uploaded_by TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
         content_type TEXT NOT NULL,
-        image_data BLOB NOT NULL,
-        created_at INTEGER NOT NULL
+        data BLOB NOT NULL,
+        byte_length INTEGER NOT NULL,
+        created_at TEXT NOT NULL
       )
     `).run();
 
@@ -1740,11 +1741,12 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
     if (!binary.length || binary.length > 524288) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
     const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
     const extension = mime === "jpeg" ? "jpg" : mime;
-    const key = "products/" + String(store.id) + "/" + crypto.randomUUID() + "." + extension;
+    const imageId = crypto.randomUUID();
+    const key = "products/" + String(store.id) + "/" + imageId + "." + extension;
 
     await env.DB.prepare(
-      "INSERT INTO product_images (image_key, store_id, uploaded_by, content_type, image_data, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ).bind(key, String(store.id), String(authResult.user.id), "image/" + mime, bytes, Date.now()).run();
+      "INSERT INTO product_images (id, store_id, owner_id, content_type, data, byte_length, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(imageId, String(store.id), String(authResult.user.id), "image/" + mime, bytes, bytes.byteLength, new Date().toISOString()).run();
 
     return response({
       success: true,
@@ -1758,27 +1760,29 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
 
 if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
   const key = url.pathname.slice("/api/product-images/".length);
-  if (!key || key.includes("..") || !/^products\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(jpg|png|webp)$/i.test(key)) {
+  const keyMatch = key.match(/^products\/([A-Za-z0-9_-]+)\/([A-Fa-f0-9-]+)\.(jpg|png|webp)$/i);
+  if (!keyMatch || key.includes("..")) {
     return new Response("Invalid image key", { status: 400 });
   }
   try {
     await env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS product_images (
-        image_key TEXT PRIMARY KEY,
+        id TEXT PRIMARY KEY,
         store_id TEXT NOT NULL,
-        uploaded_by TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
         content_type TEXT NOT NULL,
-        image_data BLOB NOT NULL,
-        created_at INTEGER NOT NULL
+        data BLOB NOT NULL,
+        byte_length INTEGER NOT NULL,
+        created_at TEXT NOT NULL
       )
     `).run();
     const row = await env.DB.prepare(
-      "SELECT content_type, image_data FROM product_images WHERE image_key = ? LIMIT 1"
-    ).bind(key).first();
-    if (!row || !row.image_data) return new Response("Image not found", { status: 404 });
-    const bytes = row.image_data instanceof ArrayBuffer
-      ? new Uint8Array(row.image_data)
-      : new Uint8Array(row.image_data);
+      "SELECT content_type, data, byte_length FROM product_images WHERE id = ? AND store_id = ? LIMIT 1"
+    ).bind(keyMatch[2], keyMatch[1]).first();
+    if (!row || !row.data) return new Response("Image not found", { status: 404 });
+    const bytes = row.data instanceof ArrayBuffer
+      ? new Uint8Array(row.data)
+      : new Uint8Array(row.data);
     const headers = new Headers();
     headers.set("Content-Type", row.content_type || "application/octet-stream");
     headers.set("Content-Length", String(bytes.byteLength));
