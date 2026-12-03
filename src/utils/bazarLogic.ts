@@ -646,9 +646,9 @@ export interface ProductStockInfo {
 }
 
 export function getProductStockInfo(
-  item?: Pick<MenuItem, 'stockCount' | 'available'> | null
+  item?: Pick<MenuItem, 'stockCount' | 'available' | 'inStock'> | null
 ): ProductStockInfo {
-  if (!item || item.available === false) {
+  if (!item || item.available === false || item.inStock === false) {
     return {
       count: 0,
       isOutOfStock: true,
