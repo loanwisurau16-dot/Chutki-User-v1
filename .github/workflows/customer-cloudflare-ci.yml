@@ -144,6 +144,13 @@ jobs:
           assert.ok(inventoryRoute.includes("store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1"), 'Inventory-only updates must use a single store-scoped D1 write');
           assert.ok(!inventoryRoute.includes('description='), 'Inventory updates must not rewrite product descriptions');
           console.log('Store inventory-only D1 update and ownership guard: PASS');
+          const utrValidator = source.split('\\n').find(line => line.includes('Valid 12-digit UTR is required')) || '';
+          assert.ok(utrValidator.includes(String.raw`/^\\d{12}$/`), 'UPI UTR validator must use the digit character class');
+          assert.ok(!utrValidator.includes(String.raw`/^\\\\d{12}$/`), 'UPI UTR validator must not match a literal backslash');
+          const pickupValidator = source.split('\\n').find(line => line.includes('test(pickupCode)') && line.includes('/^')) || '';
+          assert.ok(pickupValidator.includes(String.raw`/^\\d{4}$/`), 'Rider pickup validator must accept 4 numeric digits');
+          assert.ok(!pickupValidator.includes(String.raw`/^\\\\d{4}$/`), 'Rider pickup validator must not match a literal backslash');
+          console.log('UPI UTR and Rider pickup numeric validators: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
