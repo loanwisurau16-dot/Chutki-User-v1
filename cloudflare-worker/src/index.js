@@ -4027,8 +4027,12 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
                   - COALESCE((SELECT SUM(a.amount_paise) FROM rider_payout_allocations a WHERE a.earning_id=de.id),0)
                   - COALESCE((SELECT SUM(p.amount_paise) FROM rider_payout_allocation_parts p WHERE p.earning_id=de.id),0)))
                 FROM delivery_earnings de
-                WHERE de.rider_id=? AND de.status='pending'),0) AS available_payout_paise
-          `).bind(uid,uid,uid,uid,uid,uid,uid).first()
+                WHERE de.rider_id=? AND de.status='pending'),0) AS available_payout_paise,
+              (SELECT COUNT(*) FROM orders o
+                WHERE o.rider_id=? AND LOWER(o.status)='delivered'
+                  AND NOT EXISTS (SELECT 1 FROM delivery_earnings de WHERE de.order_id=o.id)
+              ) AS unreconciled_delivered_orders
+          `).bind(uid,uid,uid,uid,uid,uid,uid,uid).first()
         ]);
         if(!profile) return response({success:false,message:"Rider profile not found"},404);
         const settings={};
@@ -4060,7 +4064,8 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           totalEarnedPaise:Number(financialRow?.total_earned_paise||0),
           paidPayoutPaise:Number(financialRow?.paid_payout_paise||0),
           pendingPayoutPaise:Number(financialRow?.pending_payout_paise||0),
-          availablePayoutPaise:Number(financialRow?.available_payout_paise||0)
+          availablePayoutPaise:Number(financialRow?.available_payout_paise||0),
+          unreconciledDeliveredOrders:Number(financialRow?.unreconciled_delivered_orders||0)
         };
         return response({success:true,rider:{uid:profile.id,name:profile.name,email:profile.email,phone:profile.phone||"",upiId:profile.upi_id||"",vehicle:profile.vehicle_type||profile.vehicle_number||"",approved:Number(profile.approved)===1,online:Number(profile.online)===1,accuracy:profile.gps_accuracy,lastSeen:Date.parse(profile.last_seen||"")||0,shiftStartedAt:Number(profile.shift_started_at||0),suspended:Number(profile.suspended)===1,adminNote:profile.admin_note||"",ratingAvg:Number(profile.rating_avg||5),ratingCount:Number(profile.rating_count||0),lat:profile.current_latitude,lng:profile.current_longitude,kyc:{licenseNumber:kycRow?.license_number||"",vehicleRegNumber:kycRow?.vehicle_reg_number||"",idLast4:kycRow?.id_last4||"",emergencyContactName:kycRow?.emergency_contact_name||"",emergencyContactPhone:kycRow?.emergency_contact_phone||"",kycStatus:String(kycRow?.status||profile.kyc_status||"NOT_SUBMITTED").toUpperCase(),kycNote:kycRow?.admin_note||"",idDocumentPhoto:kycRow?.id_document_photo||"",selfiePhoto:kycRow?.selfie_photo||"",submittedAt:Date.parse(kycRow?.submitted_at||"")||0},agreementAccepted:!!agreementRow,privacyPolicyAccepted:!!agreementRow,agreementAcceptedVersion:agreementRow?.agreement_version||"",agreementAcceptedHash:agreementRow?.agreement_hash||"",agreementAcceptedAt:Date.parse(agreementRow?.accepted_at||"")||0},stores,adminSettings:settings,settings,orders,ratings,feedbacks:(feedbackRows.results||[]).map(f=>({id:f.id,uid:uid,role:"RIDER",name:f.name||profile.name,phone:f.phone||profile.phone||"",subject:f.subject||"",message:f.message,status:f.status,adminReply:f.admin_reply||"",createdAt:Date.parse(f.created_at||"")||0})),emergencies,settlements,payouts,financialSummary});
       } catch(error) { return response({success:false,message:"Could not sync rider data"},500); }
