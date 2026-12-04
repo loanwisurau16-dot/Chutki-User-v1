@@ -2674,7 +2674,7 @@ if (
         now
       ),
       env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(
-        "pickup_code_attempts/" + String(order.rider_id || "") + "/" + orderId
+        "pickup_code_attempts/" + orderId
       )
     ];
 
@@ -2728,7 +2728,7 @@ if (
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
     const nowMs = Date.now();
-    const attemptPath = "pickup_code_attempts/" + authResult.user.id + "/" + orderId;
+    const attemptPath = "pickup_code_attempts/" + orderId;
     const attemptRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
     let attemptState = {};
     try { attemptState = attemptRow?.value_json ? JSON.parse(attemptRow.value_json) : {}; } catch {}
@@ -3516,7 +3516,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     ];
     if (isPickupIssue) {
       statements.push(env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(
-        "pickup_code_attempts/" + String(existing.rider_id || "") + "/" + orderId
+        "pickup_code_attempts/" + orderId
       ));
     }
 
@@ -4034,7 +4034,7 @@ if (riderPickupMatch && request.method === "POST") {
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
     const nowMs = Date.now();
-    const attemptPath = "pickup_code_attempts/" + authResult.user.id + "/" + orderId;
+    const attemptPath = "pickup_code_attempts/" + orderId;
     const attemptRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
     let attemptState = {};
     try { attemptState = attemptRow?.value_json ? JSON.parse(attemptRow.value_json) : {}; } catch {}
