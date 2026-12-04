@@ -248,6 +248,12 @@ export async function customerRegister(input: {
   return result;
 }
 
+export const requestCustomerPasswordReset = (email: string) =>
+  cloudflareRequest<{ success: true; message: string }>("/api/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+
 export const getCustomerBootstrap = () =>
   cloudflareRequest<CustomerBootstrap>("/api/customer/bootstrap");
 
