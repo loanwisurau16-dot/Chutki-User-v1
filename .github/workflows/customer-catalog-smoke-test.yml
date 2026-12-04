@@ -1,4 +1,5 @@
 name: Customer Catalog Smoke Test
+# Post-deploy catalog check after Worker v126 finance-summary rollout.
 
 on:
   workflow_dispatch:
