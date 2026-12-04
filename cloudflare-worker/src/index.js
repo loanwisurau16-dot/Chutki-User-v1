@@ -1030,12 +1030,73 @@ export default {
         }
 
         if (action === "cancel_order") {
-          const orderId=String(body.orderId||""), reason=String(body.reason||"Ordered by mistake").slice(0,120);
-          const changed=await env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='CUSTOMER',cancel_reason=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=? AND lower(status) IN ('placed','accepted') AND cancellation_locked=0")
-            .bind(reason,orderId,uid).run();
-          if(Number(changed.meta?.changes||0)!==1) return response({success:false,message:"Order can no longer be cancelled"},409);
-          await env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'cancelled',?)").bind(id,orderId,uid,reason).run();
-          return response({success:true});
+          const orderId = String(body.orderId || "").trim();
+          const reason = String(body.reason || "Ordered by mistake").slice(0, 120);
+          if (!orderId || orderId.length > 128) {
+            return response({ success: false, message: "Valid order ID is required" }, 400);
+          }
+
+          const order = await env.DB.prepare(
+            "SELECT id, store_id, status, cancellation_locked FROM orders WHERE id = ? AND customer_id = ? LIMIT 1"
+          ).bind(orderId, uid).first();
+          if (!order || Number(order.cancellation_locked) === 1 ||
+              !["placed", "accepted"].includes(String(order.status || "").toLowerCase())) {
+            return response({ success: false, message: "Order can no longer be cancelled" }, 409);
+          }
+
+          const now = new Date().toISOString();
+          const eventId = crypto.randomUUID();
+          // Cancellation, audit event and inventory release are one D1 transaction.
+          // The changes() guard prevents a concurrent retry from restoring stock twice.
+          const results = await env.DB.batch([
+            env.DB.prepare(`
+              UPDATE orders
+              SET status = 'cancelled', cancelled_by = 'CUSTOMER',
+                  cancel_reason = ?, updated_at = ?
+              WHERE id = ? AND customer_id = ? AND status = ? AND cancellation_locked = 0
+            `).bind(reason, now, orderId, uid, order.status),
+            env.DB.prepare(`
+              INSERT INTO order_events (
+                id, order_id, actor_id, old_status, new_status, note, created_at
+              )
+              SELECT ?, id, ?, ?, 'cancelled', ?, ?
+              FROM orders
+              WHERE id = ? AND customer_id = ? AND status = 'cancelled'
+                AND cancelled_by = 'CUSTOMER' AND cancel_reason = ?
+                AND updated_at = ? AND changes() = 1
+            `).bind(eventId, uid, order.status, reason, now, orderId, uid, reason, now),
+            env.DB.prepare(`
+              UPDATE products
+              SET stock = stock + COALESCE((
+                SELECT SUM(oi.quantity)
+                FROM order_items oi
+                WHERE oi.order_id = ? AND oi.product_id = products.id
+              ), 0), updated_at = ?
+              WHERE store_id = ?
+                AND id IN (SELECT product_id FROM order_items WHERE order_id = ?)
+                AND EXISTS (SELECT 1 FROM order_events WHERE id = ?)
+            `).bind(orderId, now, order.store_id, orderId, eventId),
+            // If any order item no longer resolves to a product in its Store,
+            // force rollback rather than silently cancelling without full restock.
+            env.DB.prepare(`
+              INSERT INTO payments (id, order_id, gateway, amount_paise)
+              SELECT 'CUSTOMER_CANCEL_STOCK_GUARD', NULL, NULL, NULL
+              WHERE EXISTS (SELECT 1 FROM order_events WHERE id = ?)
+                AND (
+                  (SELECT COUNT(DISTINCT p.id)
+                   FROM products p
+                   JOIN order_items oi ON oi.product_id = p.id
+                   WHERE oi.order_id = ? AND p.store_id = ?) !=
+                  (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id = ?)
+                )
+            `).bind(eventId, orderId, order.store_id, orderId)
+          ]);
+
+          if (Number(results[0]?.meta?.changes || 0) !== 1 ||
+              Number(results[1]?.meta?.changes || 0) !== 1) {
+            return response({ success: false, message: "Order can no longer be cancelled" }, 409);
+          }
+          return response({ success: true, inventoryRestored: true });
         }
 
         if (action === "tip_order") {
