@@ -83,6 +83,23 @@ jobs:
             'lockedUntil'
           ]) assert.ok(completion.includes(token), `Missing delivery PIN safeguard: ${token}`);
           assert.ok(source.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Rider completion alias must forward delivery PIN');
+          const pickupStart = source.indexOf('url.pathname === "/api/rider/verify-pickup"');
+          const pickupEnd = source.indexOf('// LEGACY RIDER: SINGLE-ORDER DELIVERY COMPLETION.', pickupStart);
+          assert.ok(pickupStart >= 0 && pickupEnd > pickupStart, 'Missing Rider pickup route');
+          const pickup = source.slice(pickupStart, pickupEnd);
+          assert.ok(pickup.includes('const attemptPath = "pickup_code_attempts/" + orderId;'), 'Pickup lockout must be keyed by order, not Rider');
+          const legacyStart = source.indexOf('const riderPickupMatch = url.pathname.match');
+          const legacyEnd = source.indexOf('// ADMIN: STORE PARTNER APPLICATION REVIEW', legacyStart);
+          const legacyPickup = source.slice(legacyStart, legacyEnd);
+          assert.ok(legacyPickup.includes('const attemptPath = "pickup_code_attempts/" + orderId;'), 'Legacy pickup lockout must be per-order');
+          const storeStart = source.indexOf('url.pathname === "/api/store/orders/ready-for-pickup"');
+          const storeEnd = source.indexOf('// RIDER: VERIFY STORE-ISSUED RANDOM PICKUP CODE.', storeStart);
+          const storeReady = source.slice(storeStart, storeEnd);
+          assert.ok(storeReady.includes('"pickup_code_attempts/" + orderId'), 'Store reissue must clear per-order pickup lockout');
+          const adminStart = source.indexOf('url.pathname === "/api/admin/orders/status"');
+          const adminEnd = source.indexOf('// ADMIN: LIST ORDERS (read-only)', adminStart);
+          const admin = source.slice(adminStart, adminEnd);
+          assert.ok(admin.includes('"pickup_code_attempts/" + orderId'), 'Admin reissue must clear per-order pickup lockout');
           const singleStart = source.indexOf('url.pathname === "/api/rider/complete-delivery"');
           const singleEnd = source.indexOf('// RIDER: UPDATE BASIC PROFILE DETAILS', singleStart);
           assert.ok(singleStart >= 0 && singleEnd > singleStart, 'Legacy single-order delivery route missing');
