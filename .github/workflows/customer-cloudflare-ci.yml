@@ -78,6 +78,8 @@ jobs:
             'DELIVERY_GUARD',
             'delivery_otp_hash=NULL',
             'delivery_pin_attempts/',
+            'o.batch_group_id||id',
+            'order.batch_group_id || orderId',
             'DELIVERY_PIN_LOCKED',
             'lockedUntil'
           ]) assert.ok(completion.includes(token), `Missing delivery PIN safeguard: ${token}`);
