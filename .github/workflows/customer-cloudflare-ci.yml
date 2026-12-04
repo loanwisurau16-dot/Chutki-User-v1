@@ -78,10 +78,16 @@ jobs:
             'DELIVERY_GUARD',
             'delivery_otp_hash=NULL',
             'delivery_pin_attempts/',
+            'o.batch_group_id||id',
             'DELIVERY_PIN_LOCKED',
             'lockedUntil'
           ]) assert.ok(completion.includes(token), `Missing delivery PIN safeguard: ${token}`);
           assert.ok(source.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Rider completion alias must forward delivery PIN');
+          const singleStart = source.indexOf('url.pathname === "/api/rider/complete-delivery"');
+          const singleEnd = source.indexOf('// RIDER: UPDATE BASIC PROFILE DETAILS', singleStart);
+          assert.ok(singleStart >= 0 && singleEnd > singleStart, 'Legacy single-order delivery route missing');
+          const single = source.slice(singleStart, singleEnd);
+          assert.ok(single.includes('order.batch_group_id || orderId'), 'Legacy route must share checkout-group lockout');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE

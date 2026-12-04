@@ -2819,14 +2819,14 @@ if (
     if (!orderId) return response({ success: false, message: "Order ID is required" }, 400);
     if (!/^\d{4}$/.test(deliveryPin)) return response({ success: false, message: "Customer 4-digit delivery PIN is required" }, 400);
     const order = await env.DB.prepare(
-      "SELECT o.id,o.rider_id,o.status,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?"
+      "SELECT o.id,o.rider_id,o.status,o.batch_group_id,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?"
     ).bind(orderId).first();
     if (!order || order.rider_id !== authResult.user.id) return response({ success: false, message: "Order is not assigned to this rider" }, 403);
     if (!["picked_up", "out_for_delivery"].includes(String(order.status || "").toLowerCase())) return response({ success: false, message: "Order must be picked up before completion" }, 409);
     const expiresAt = Date.parse(order.delivery_otp_expires_at || "");
     const nowMs = Date.now();
     if (!order.delivery_otp_hash || !Number.isFinite(expiresAt) || nowMs > expiresAt) return response({ success: false, code: "DELIVERY_PIN_EXPIRED", message: "Customer delivery PIN is unavailable or expired. Contact Admin." }, 409);
-    const attemptPath = "delivery_pin_attempts/" + authResult.user.id + "/" + orderId;
+    const attemptPath = "delivery_pin_attempts/" + authResult.user.id + "/" + (order.batch_group_id || orderId);
     const attemptRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
     let attemptState = {};
     try { attemptState = attemptRow?.value_json ? JSON.parse(attemptRow.value_json) : {}; } catch {}
@@ -3915,13 +3915,13 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const prepared=[];
       // Validate every order before changing any order, preventing partial multi-store trip completion.
       for(const id of ids){
-        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
+        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.batch_group_id,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
         if(!["picked_up","out_for_delivery"].includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Order must be picked up before completion"},409);
         if(!o.delivery_otp_hash)return response({success:false,message:"Delivery PIN is unavailable for this order. Contact Admin."},409);
         const expiresAt=Date.parse(o.delivery_otp_expires_at||"");
         if(!Number.isFinite(expiresAt)||nowMs>expiresAt)return response({success:false,code:"DELIVERY_PIN_EXPIRED",message:"Customer delivery PIN has expired. Contact Admin."},409);
-        const attemptPath="delivery_pin_attempts/"+a.user.id+"/"+id;
+        const attemptPath="delivery_pin_attempts/"+a.user.id+"/"+(o.batch_group_id||id);
         const attemptRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
         let attemptState={};
         try{attemptState=attemptRow?.value_json?JSON.parse(attemptRow.value_json):{};}catch{}
