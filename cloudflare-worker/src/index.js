@@ -2824,10 +2824,32 @@ if (
     if (!order || order.rider_id !== authResult.user.id) return response({ success: false, message: "Order is not assigned to this rider" }, 403);
     if (!["picked_up", "out_for_delivery"].includes(String(order.status || "").toLowerCase())) return response({ success: false, message: "Order must be picked up before completion" }, 409);
     const expiresAt = Date.parse(order.delivery_otp_expires_at || "");
-    if (!order.delivery_otp_hash || !Number.isFinite(expiresAt) || Date.now() > expiresAt) return response({ success: false, code: "DELIVERY_PIN_EXPIRED", message: "Customer delivery PIN is unavailable or expired. Contact Admin." }, 409);
+    const nowMs = Date.now();
+    if (!order.delivery_otp_hash || !Number.isFinite(expiresAt) || nowMs > expiresAt) return response({ success: false, code: "DELIVERY_PIN_EXPIRED", message: "Customer delivery PIN is unavailable or expired. Contact Admin." }, 409);
+    const attemptPath = "delivery_pin_attempts/" + authResult.user.id + "/" + orderId;
+    const attemptRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
+    let attemptState = {};
+    try { attemptState = attemptRow?.value_json ? JSON.parse(attemptRow.value_json) : {}; } catch {}
+    if (Number(attemptState.lockedUntil || 0) > nowMs) return response({ success: false, code: "DELIVERY_PIN_LOCKED", message: "Delivery PIN temporarily locked after repeated wrong attempts. Try again in 5 minutes." }, 429);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(deliveryPin));
     const hash = Array.from(new Uint8Array(digest)).map(v => v.toString(16).padStart(2, "0")).join("");
-    if (hash !== String(order.delivery_otp_hash).toLowerCase()) return response({ success: false, code: "DELIVERY_PIN_INVALID", message: "Incorrect Customer delivery PIN" }, 403);
+    if (hash !== String(order.delivery_otp_hash).toLowerCase()) {
+      await env.DB.prepare(`INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(path) DO UPDATE SET
+          value_json=CASE
+            WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.lockedUntil') AS INTEGER),0)>? THEN admin_documents.value_json
+            WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.lockedUntil') AS INTEGER),0)>0 THEN '{"failures":1,"lockedUntil":0}'
+            WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)>=4 THEN json_object('failures',5,'lockedUntil',?)
+            ELSE json_object('failures',COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)+1,'lockedUntil',0)
+          END,
+          updated_by=excluded.updated_by,updated_at=excluded.updated_at
+      `).bind(attemptPath,JSON.stringify({failures:1,lockedUntil:0}),authResult.user.id,new Date(nowMs).toISOString(),new Date(nowMs).toISOString(),nowMs,nowMs+300000).run();
+      const updatedAttempt = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
+      let updatedState = {};
+      try { updatedState = updatedAttempt?.value_json ? JSON.parse(updatedAttempt.value_json) : {}; } catch {}
+      if (Number(updatedState.lockedUntil || 0) > nowMs) return response({ success: false, code: "DELIVERY_PIN_LOCKED", message: "5 wrong PIN attempts. Delivery PIN locked for 5 minutes." }, 429);
+      return response({ success: false, code: "DELIVERY_PIN_INVALID", message: "Incorrect Customer delivery PIN" }, 403);
+    }
     if (order.delivery_latitude == null || order.delivery_longitude == null || order.store_lat == null || order.store_lng == null) return response({ success: false, message: "Order delivery coordinates are missing; Admin must correct the order" }, 409);
     const config = await getRiderEarningConfig(env);
     const rad = value => value * Math.PI / 180;
@@ -2844,7 +2866,8 @@ if (
         env.DB.prepare("UPDATE orders SET status='delivered',updated_at=?,distance_km=?,rider_earning_paise=?,delivery_otp_hash=NULL WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery') AND delivery_otp_hash=? AND delivery_otp_expires_at>?").bind(now, km, earning, orderId, authResult.user.id, order.delivery_otp_hash, now),
         env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'DELIVERY_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
         env.DB.prepare("INSERT INTO delivery_earnings(id,rider_id,order_id,amount_paise,status,created_at) VALUES(?,?,?,?,'pending',?)").bind(crypto.randomUUID(), authResult.user.id, orderId, earning, now),
-        env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, "delivered", "Customer delivery PIN verified by Rider", now)
+        env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, "delivered", "Customer delivery PIN verified by Rider", now),
+        env.DB.prepare("UPDATE admin_documents SET value_json='{\"failures\":0,\"lockedUntil\":0}',updated_by=?,updated_at=? WHERE path=?").bind(authResult.user.id, now, attemptPath)
       ]);
     } catch (error) {
       return response({ success: false, message: "Delivery could not be completed; order state was not changed. Refresh and retry." }, 409);
@@ -3898,13 +3921,34 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         if(!o.delivery_otp_hash)return response({success:false,message:"Delivery PIN is unavailable for this order. Contact Admin."},409);
         const expiresAt=Date.parse(o.delivery_otp_expires_at||"");
         if(!Number.isFinite(expiresAt)||nowMs>expiresAt)return response({success:false,code:"DELIVERY_PIN_EXPIRED",message:"Customer delivery PIN has expired. Contact Admin."},409);
-        if(pinHash!==String(o.delivery_otp_hash).toLowerCase())return response({success:false,code:"DELIVERY_PIN_INVALID",message:"Incorrect Customer delivery PIN"},403);
+        const attemptPath="delivery_pin_attempts/"+a.user.id+"/"+id;
+        const attemptRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
+        let attemptState={};
+        try{attemptState=attemptRow?.value_json?JSON.parse(attemptRow.value_json):{};}catch{}
+        if(Number(attemptState.lockedUntil||0)>nowMs)return response({success:false,code:"DELIVERY_PIN_LOCKED",message:"Delivery PIN temporarily locked after repeated wrong attempts. Try again in 5 minutes."},429);
+        if(pinHash!==String(o.delivery_otp_hash).toLowerCase()){
+          await env.DB.prepare(`INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)
+            ON CONFLICT(path) DO UPDATE SET
+              value_json=CASE
+                WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.lockedUntil') AS INTEGER),0)>? THEN admin_documents.value_json
+                WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.lockedUntil') AS INTEGER),0)>0 THEN '{"failures":1,"lockedUntil":0}'
+                WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)>=4 THEN json_object('failures',5,'lockedUntil',?)
+                ELSE json_object('failures',COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)+1,'lockedUntil',0)
+              END,
+              updated_by=excluded.updated_by,updated_at=excluded.updated_at
+          `).bind(attemptPath,JSON.stringify({failures:1,lockedUntil:0}),a.user.id,now,now,nowMs,nowMs+300000).run();
+          const updatedAttempt=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
+          let updatedState={};
+          try{updatedState=updatedAttempt?.value_json?JSON.parse(updatedAttempt.value_json):{};}catch{}
+          if(Number(updatedState.lockedUntil||0)>nowMs)return response({success:false,code:"DELIVERY_PIN_LOCKED",message:"5 wrong PIN attempts. Delivery PIN locked for 5 minutes."},429);
+          return response({success:false,code:"DELIVERY_PIN_INVALID",message:"Incorrect Customer delivery PIN"},403);
+        }
         if(o.delivery_latitude==null||o.delivery_longitude==null||o.store_lat==null||o.store_lng==null)return response({success:false,message:"Order delivery coordinates are missing; Admin must correct the order"},409);
         const rawKm=distance(Number(o.store_lat),Number(o.store_lng),Number(o.delivery_latitude),Number(o.delivery_longitude));
         const km=rawKm*earningConfig.distanceRoadMultiplier;
         const extraKm=earningConfig.distanceEarningsEnabled?Math.ceil(Math.max(0,km-earningConfig.includedKm)):0;
         const earning=earningConfig.minimumPaise+extraKm*earningConfig.extraPerKmPaise;
-        prepared.push({id,status:o.status,km,earning,otpHash:o.delivery_otp_hash});
+        prepared.push({id,status:o.status,km,earning,otpHash:o.delivery_otp_hash,attemptPath});
       }
       // D1 batch is atomic. A NOT NULL guard aborts the entire batch if any conditional order update loses a race.
       const statements=[];
@@ -3913,6 +3957,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'DELIVERY_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"));
         statements.push(env.DB.prepare("INSERT INTO delivery_earnings (id,rider_id,order_id,amount_paise,status,created_at) VALUES (?,?,?,?,'pending',?)").bind(crypto.randomUUID(),a.user.id,order.id,order.earning,now));
         statements.push(env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,a.user.id,order.status,"delivered","Customer delivery PIN verified by Rider",now));
+        statements.push(env.DB.prepare("UPDATE admin_documents SET value_json='{\"failures\":0,\"lockedUntil\":0}',updated_by=?,updated_at=? WHERE path=?").bind(a.user.id,now,order.attemptPath));
       }
       try{
         await env.DB.batch(statements);
