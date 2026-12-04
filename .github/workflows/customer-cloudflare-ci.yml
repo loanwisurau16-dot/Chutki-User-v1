@@ -216,6 +216,26 @@ jobs:
           assert.ok(withdrawal.includes('batch[0]?.meta?.changes') && withdrawal.includes('batch[1]?.meta?.changes') && withdrawal.includes('batch[2]?.meta?.changes'), 'Withdrawal success must depend on wallet debit, transaction and request all succeeding');
           assert.ok(withdrawal.indexOf('batch[2]?.meta?.changes') < withdrawal.indexOf('return response({success:true,requestId})'), 'Withdrawal must not report success before request insert is verified');
           console.log('Customer withdrawal batch-result verification: PASS');
+          const riderSyncStart = source.indexOf('if (url.pathname === "/api/rider/sync" && request.method === "GET")');
+          const riderSyncEnd = source.indexOf('// RIDER KYC:', riderSyncStart);
+          assert.ok(riderSyncStart >= 0 && riderSyncEnd > riderSyncStart, 'Rider sync route is missing');
+          const riderSync = source.slice(riderSyncStart, riderSyncEnd);
+          for (const token of [
+            'const [profile, orderRows',
+            'financialRow',
+            'AS cod_collected_paise',
+            'AS cod_deposited_paise',
+            'AS cod_pending_paise',
+            'AS total_earned_paise',
+            'AS paid_payout_paise',
+            'AS pending_payout_paise',
+            'AS available_payout_paise',
+            'rider_payout_allocation_parts',
+            'financialSummary',
+            'availablePayoutPaise'
+          ]) assert.ok(riderSync.includes(token), 'Rider lifetime financial summary missing '+token);
+          assert.ok(riderSync.includes('LIMIT 100'), 'Recent Rider history should remain bounded separately from lifetime summary');
+          console.log('Rider all-time COD, earnings and payout aggregates: PASS');
           const utrSanitizer = workerLines.find(line => line.includes('const utr=String(body.utr') && !line.includes('toUpperCase')) || '';
           assert.ok(utrSanitizer.includes('replace(/' + slash + 's/g'), 'Checkout UTR whitespace must be stripped');
           const phoneSanitizers = workerLines.filter(line => line.includes('const phone = String(body.phone') && line.includes('.slice(-10)'));
