@@ -95,6 +95,30 @@ const CART_STORAGE_KEY = 'gb_ultra_cart';
 const USED_UTRS_STORAGE_KEY = 'gb_used_utrs';
 const TIMELINE_TS_STORAGE_KEY = 'gb_order_timeline_ts_v1';
 const CHECKOUT_ATTEMPT_STORAGE_KEY = 'gb_checkout_attempt_v1';
+const TIP_REQUEST_STORAGE_PREFIX = 'gb_tip_request_v1:';
+
+function getTipRequestStorageKey(orderId: string, amount: number, payVia: 'WALLET' | 'DOORSTEP'): string {
+  return `${TIP_REQUEST_STORAGE_PREFIX}${encodeURIComponent(orderId)}:${amount}:${payVia}`;
+}
+
+function createTipIdempotencyKey(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+function getOrCreateTipIdempotencyKey(storageKey: string): string {
+  const saved = localStorage.getItem(storageKey);
+  if (saved && /^[A-Za-z0-9_-]{16,80}$/.test(saved)) return saved;
+  const key = createTipIdempotencyKey();
+  localStorage.setItem(storageKey, key);
+  return key;
+}
+
+function clearTipIdempotencyKey(storageKey: string): void {
+  localStorage.removeItem(storageKey);
+}
 
 function loadSavedTimelineTimestamps(): Record<string, Record<string, number>> {
   try {
@@ -1954,9 +1978,19 @@ export default function App() {
       }
     }
 
+    const tipStorageKey = getTipRequestStorageKey(primaryOrder.orderId, cleanTip, payVia);
+    let idempotencyKey: string;
+    try {
+      idempotencyKey = getOrCreateTipIdempotencyKey(tipStorageKey);
+    } catch {
+      showToast('Secure retry protection is unavailable. Please enable app storage and retry.', 'danger');
+      return;
+    }
+
     setIsSubmittingAction(true);
     try {
-      await customerAction('tip_order', { orderId: primaryOrder.orderId, amount: cleanTip, payVia });
+      await customerAction('tip_order', { orderId: primaryOrder.orderId, amount: cleanTip, payVia, idempotencyKey });
+      clearTipIdempotencyKey(tipStorageKey);
       setTipRiderGroupKey(null);
       triggerHaptic('success');
       showToast(`❤️ ₹${cleanTip} tip added for your delivery partner!`, 'success');
