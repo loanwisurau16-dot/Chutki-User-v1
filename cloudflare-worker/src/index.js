@@ -2714,7 +2714,7 @@ if (
     const body = await request.json().catch(() => ({}));
     const orderId = String(body.order_id || "").trim();
     const pickupCode = String(body.pickup_code || body.pickupCode || "").trim();
-    if (!orderId || !/^\\d{4}$/.test(pickupCode)) {
+    if (!orderId || !/^\d{4}$/.test(pickupCode)) {
       return response({ success: false, message: "Valid order ID and 4-digit Store pickup code required" }, 400);
     }
 
