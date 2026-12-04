@@ -38,3 +38,11 @@ jobs:
           grep -q "COD_DEPOSIT_LIMIT" cloudflare-worker/src/index.js
           grep -q "PHYSICAL_CASH_HANDOVER" cloudflare-worker/src/index.js
           grep -q "rider_payout_allocations a WHERE a.earning_id=de.id" cloudflare-worker/src/index.js
+      - name: Verify Rider payout and COD server guards
+        run: |
+          grep -q "CREATE UNIQUE INDEX IF NOT EXISTS idx_rider_cod_settlements_reference_unique" cloudflare-worker/migrations/0005_rider_cod_settlement_reference_unique.sql
+          grep -q "body.riderUpiId" cloudflare-worker/src/index.js
+          grep -q "PAYOUT_LIMIT" cloudflare-worker/src/index.js
+          grep -q "COD_DEPOSIT_LIMIT" cloudflare-worker/src/index.js
+          grep -q "PHYSICAL_CASH_HANDOVER" cloudflare-worker/src/index.js
+          grep -q "rider_payout_allocations a WHERE a.earning_id=de.id" cloudflare-worker/src/index.js
