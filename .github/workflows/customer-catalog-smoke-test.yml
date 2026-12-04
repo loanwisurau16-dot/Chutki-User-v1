@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "cloudflare-backend/src/**"
       - ".github/workflows/customer-catalog-smoke-test.yml"
 
 jobs:
