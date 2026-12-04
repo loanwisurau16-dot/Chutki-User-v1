@@ -819,7 +819,7 @@ export default {
           if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
             couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
           }
-          const utr=String(body.utr||"").replace(/\\s/g,"");
+          const utr=String(body.utr||"").replace(/\s/g,"");
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
           const idempotencyKey=String(body.idempotencyKey||"").trim();
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
@@ -1560,7 +1560,7 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const address = String(body.address || "").trim();
     const latitude = Number(body.latitude);
     const longitude = Number(body.longitude);
-    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
     const cuisine = String(body.cuisine || "").trim().slice(0, 120);
     const upiId = String(body.upi_id || "").trim().slice(0, 120);
     const hours = String(body.hours || "").trim().slice(0, 200);
@@ -1631,7 +1631,7 @@ if (url.pathname === "/api/store/security/report" && request.method === "POST") 
     const body = await request.json();
     const orderId = String(body.order_id || "").trim();
     const customerUid = String(body.customer_id || "").trim();
-    const phone = String(body.phone || "").replace(/\\D/g,"").slice(-10);
+    const phone = String(body.phone || "").replace(/\D/g,"").slice(-10);
     const reason = String(body.reason || "").trim().slice(0,500);
     const riskScore = Math.max(0,Math.min(100,Math.round(Number(body.risk_score)||0)));
     if (!orderId || !reason) return response({success:false,message:"Order ID and reason are required"},400);
