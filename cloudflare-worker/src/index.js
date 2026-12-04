@@ -841,7 +841,7 @@ export default {
           if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
           if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
           if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
-          if(mode==="UPI"&&!/^\\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
+          if(mode==="UPI"&&!/^\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
           if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
@@ -4075,7 +4075,7 @@ if (riderPickupMatch && request.method === "POST") {
     const orderId = decodeURIComponent(riderPickupMatch[1]);
     const body = await request.json().catch(() => ({}));
     const pickupCode = String(body.pickup_code || body.pickupCode || "").trim();
-    if (!/^\\d{4}$/.test(pickupCode)) {
+    if (!/^\d{4}$/.test(pickupCode)) {
       return response({ success: false, message: "4-digit Store pickup code required" }, 400);
     }
     const order = await env.DB.prepare(
