@@ -4366,15 +4366,64 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const kind=String(b.kind||"").toLowerCase(),pid=id(b.payoutId),status=String(b.status||"").toUpperCase(),mode=String(b.mode||"UPI").toUpperCase();
           if(!pid||!["rider","store"].includes(kind)||!["PAID","REJECTED","PENDING"].includes(status)||!["UPI","CASH","BANK"].includes(mode)) return response({success:false,message:"Invalid payout update"},400);
           const paymentNote=note(b.adminNote)||(status==="PAID"?"Paid via "+mode:"");
-          const sql=kind==="rider"
-            ? "UPDATE rider_payout_requests SET status=?,payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,paid_at=CASE WHEN ?='PAID' THEN ? ELSE paid_at END,updated_at=? WHERE id=?"
-            : "UPDATE store_payouts SET status=?,payment_reference=?,payment_mode=CASE WHEN ?='PAID' THEN ? ELSE payment_mode END,admin_note=?,paid_at=CASE WHEN ?='PAID' THEN ? ELSE paid_at END,updated_at=? WHERE id=?";
-          const statement=kind==="rider"
-            ? env.DB.prepare(sql).bind(status.toLowerCase(),note(b.reference),paymentNote,actor.id,now,status,now,now,pid)
-            : env.DB.prepare(sql).bind(status,note(b.reference),status,mode,paymentNote,status,now,now,pid);
-          const res=await statement.run();
-          if(!res.meta.changes) return response({success:false,message:"Payout not found"},404);
-          await audit("PAYOUT_"+status,kind+"_payout",pid,{reference:note(b.reference),mode});
+          if(kind==="rider") {
+            const payout=await env.DB.prepare("SELECT id,status,amount_paise FROM rider_payout_requests WHERE id=? LIMIT 1").bind(pid).first();
+            if(!payout)return response({success:false,message:"Rider payout not found"},404);
+            const currentStatus=String(payout.status||"").toLowerCase();
+            if(currentStatus==="paid"||currentStatus==="rejected")return response({success:false,message:"A paid or rejected payout cannot be changed"},409);
+            if(status==="PAID") {
+              if(!["pending","approved"].includes(currentStatus))return response({success:false,message:"Only pending or approved payouts can be paid"},409);
+              const allocationRows=await env.DB.prepare(`
+                SELECT earning_id,SUM(amount_paise) AS amount_paise FROM (
+                  SELECT earning_id,amount_paise FROM rider_payout_allocations WHERE payout_request_id=?
+                  UNION ALL
+                  SELECT earning_id,amount_paise FROM rider_payout_allocation_parts WHERE payout_request_id=?
+                ) GROUP BY earning_id
+              `).bind(pid,pid).all();
+              const allocatedTotal=(allocationRows.results||[]).reduce((sum,row)=>sum+Number(row.amount_paise||0),0);
+              if(!allocationRows.results?.length||allocatedTotal!==Number(payout.amount_paise))return response({success:false,message:"Payout allocations do not match the requested amount"},409);
+              const statements=[
+                env.DB.prepare("UPDATE rider_payout_requests SET status='paid',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,paid_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(note(b.reference),paymentNote,actor.id,now,now,now,pid),
+                env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(pid)
+              ];
+              for(const row of allocationRows.results) statements.push(env.DB.prepare(`
+                UPDATE delivery_earnings SET status='paid'
+                WHERE id=? AND status='pending' AND amount_paise <= (
+                  SELECT COALESCE(SUM(paid_parts.amount_paise),0) FROM (
+                    SELECT a.amount_paise FROM rider_payout_allocations a
+                    JOIN rider_payout_requests r ON r.id=a.payout_request_id
+                    WHERE a.earning_id=? AND r.status='paid'
+                    UNION ALL
+                    SELECT a.amount_paise FROM rider_payout_allocation_parts a
+                    JOIN rider_payout_requests r ON r.id=a.payout_request_id
+                    WHERE a.earning_id=? AND r.status='paid'
+                  ) paid_parts
+                )
+              `).bind(row.earning_id,row.earning_id,row.earning_id));
+              statements.push(audit("PAYOUT_PAID","rider_payout",pid,{reference:note(b.reference),mode,amount_paise:allocatedTotal}));
+              await env.DB.batch(statements);
+              return response({success:true});
+            }
+            if(status==="REJECTED") {
+              if(!["pending","approved"].includes(currentStatus))return response({success:false,message:"Only pending or approved payouts can be rejected"},409);
+              await env.DB.batch([
+                env.DB.prepare("UPDATE rider_payout_requests SET status='rejected',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(note(b.reference),paymentNote,actor.id,now,now,pid),
+                env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(pid),
+                env.DB.prepare("DELETE FROM rider_payout_allocations WHERE payout_request_id=?").bind(pid),
+                env.DB.prepare("DELETE FROM rider_payout_allocation_parts WHERE payout_request_id=?").bind(pid),
+                audit("PAYOUT_REJECTED","rider_payout",pid,{reference:note(b.reference)})
+              ]);
+              return response({success:true});
+            }
+            const updated=await env.DB.prepare("UPDATE rider_payout_requests SET status='pending',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(note(b.reference),paymentNote,actor.id,now,now,pid).run();
+            if(!updated.meta.changes)return response({success:false,message:"Payout not found or already reviewed"},409);
+            await audit("PAYOUT_PENDING","rider_payout",pid,{reference:note(b.reference)});
+            return response({success:true});
+          }
+          const sql="UPDATE store_payouts SET status=?,payment_reference=?,payment_mode=CASE WHEN ?='PAID' THEN ? ELSE payment_mode END,admin_note=?,paid_at=CASE WHEN ?='PAID' THEN ? ELSE paid_at END,updated_at=? WHERE id=?";
+          const result=await env.DB.prepare(sql).bind(status,note(b.reference),status,mode,paymentNote,status,now,now,pid).run();
+          if(!result.meta.changes)return response({success:false,message:"Store payout not found"},404);
+          await audit("PAYOUT_"+status,"store_payout",pid,{reference:note(b.reference),mode});
           return response({success:true});
         }
         if (b.action === "cod-settlement-record") {
