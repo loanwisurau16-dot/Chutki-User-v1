@@ -35,6 +35,8 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Install native Google Auth plugin for Capacitor Customer build
+        run: npm install @codetrix-studio/capacitor-google-auth@^3.3.6 --legacy-peer-deps
       - name: TypeScript check
         run: npm run lint
 
