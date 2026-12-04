@@ -92,3 +92,27 @@ jobs:
             }
             console.log("Rider sync endpoint requires a valid JWT session.");
           '
+
+      - name: Verify Rider payout and COD routes require authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          for route in /api/rider/payouts /api/rider/cod-settlements; do
+            status="$(curl --silent --show-error --max-time 20 \
+              --output rider-auth-response.json \
+              --write-out "%{http_code}" \
+              "${API_BASE_URL}${route}")"
+            if [[ "$status" != "401" ]]; then
+              echo "Expected unauthenticated ${route} to return 401, got ${status}"
+              cat rider-auth-response.json
+              exit 1
+            fi
+            node -e '
+              const result = require("./rider-auth-response.json");
+              if (result.success !== false || result.message !== "Unauthorized") {
+                console.error("Unexpected Rider authentication response:", result);
+                process.exit(1);
+              }
+            '
+          done
+          echo "Rider payout and COD settlement routes require a valid JWT."
