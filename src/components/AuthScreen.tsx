@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { customerLogin, customerRegister, type CloudflareUser } from '../services/cloudflareApi';
+import { customerLogin, customerRegister, requestCustomerPasswordReset, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -152,7 +152,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     setIsSubmitting(true);
     try {
-      throw new Error('Cloudflare customer password-reset email is not configured yet. Please contact Chutki support to reset your password.');
+      await requestCustomerPasswordReset(email);
+      triggerHaptic('success');
+      showToast(
+        'If an eligible account exists, a password reset request has been submitted to Chutki support. Admin will verify the account.',
+        'info'
+      );
     } catch (err) {
       triggerHaptic('error');
       setAuthError(mapAuthErrorSafe(err, 'login'));
