@@ -221,6 +221,7 @@ export default {
         body.order_ids = body.orderIds || [];
       } else if (incoming.pathname === "/api/orders/complete") {
         body.order_ids = body.orderIds || [];
+        body.delivery_pin = body.deliveryPin || body.delivery_pin || "";
         body.delivery_proof_photo = body.deliveryProofPhoto || "";
         body.delivered_at = body.deliveredAt || Date.now();
         body.order_earnings = body.orderEarnings || {};
@@ -2800,134 +2801,57 @@ if (
   }
 }
 
-// RIDER: MARK ORDER DELIVERED
+// LEGACY RIDER: SINGLE-ORDER DELIVERY COMPLETION. Customer OTP is mandatory here too.
 if (
   url.pathname === "/api/rider/complete-delivery" &&
   request.method === "POST"
 ) {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
-
   const roleError = checkRole(authResult.user, ["rider"]);
   if (roleError) return roleError;
   const accessError = await checkRiderOperationalAccess(authResult.user, env);
   if (accessError) return accessError;
-
   try {
-    const body = await request.json();
-    const orderId = String(body.order_id || "").trim();
-
-    if (!orderId) {
-      return response({
-        success: false,
-        message: "Order ID is required"
-      }, 400);
-    }
-const deliveryInfo = await env.DB.prepare(`
-  SELECT o.delivery_latitude, o.delivery_longitude,
-         s.latitude AS store_latitude,
-         s.longitude AS store_longitude
-  FROM orders o
-  JOIN stores s ON s.id = o.store_id
-  WHERE o.id = ? AND o.rider_id = ?
-    AND o.status = 'picked_up'
-  LIMIT 1
-`).bind(orderId, authResult.user.id).first();
-
-if (!deliveryInfo) {
-  return response({
-    success: false,
-    message: "Order location not found"
-  }, 404);
-}
-
-const earningConfig = await getRiderEarningConfig(env);
-
-const toRad = value => value * Math.PI / 180;
-const dLat = toRad(
-  deliveryInfo.delivery_latitude - deliveryInfo.store_latitude
-);
-const dLon = toRad(
-  deliveryInfo.delivery_longitude - deliveryInfo.store_longitude
-);
-
-const a =
-  Math.sin(dLat / 2) ** 2 +
-  Math.cos(toRad(deliveryInfo.store_latitude)) *
-  Math.cos(toRad(deliveryInfo.delivery_latitude)) *
-  Math.sin(dLon / 2) ** 2;
-
-const distanceKm = 6371 * 2 *
-  Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-const chargedDistanceKm = distanceKm * earningConfig.distanceRoadMultiplier;
-const extraKm = earningConfig.distanceEarningsEnabled
-  ? Math.ceil(Math.max(0, chargedDistanceKm - earningConfig.includedKm))
-  : 0;
-const riderEarningPaise = earningConfig.minimumPaise + extraKm * earningConfig.extraPerKmPaise;
-
+    const body = await request.json().catch(() => ({}));
+    const orderId = String(body.order_id || body.orderId || "").trim();
+    const deliveryPin = String(body.delivery_pin || body.deliveryPin || "").trim();
+    if (!orderId) return response({ success: false, message: "Order ID is required" }, 400);
+    if (!/^\d{4}$/.test(deliveryPin)) return response({ success: false, message: "Customer 4-digit delivery PIN is required" }, 400);
+    const order = await env.DB.prepare(
+      "SELECT o.id,o.rider_id,o.status,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?"
+    ).bind(orderId).first();
+    if (!order || order.rider_id !== authResult.user.id) return response({ success: false, message: "Order is not assigned to this rider" }, 403);
+    if (!["picked_up", "out_for_delivery"].includes(String(order.status || "").toLowerCase())) return response({ success: false, message: "Order must be picked up before completion" }, 409);
+    const expiresAt = Date.parse(order.delivery_otp_expires_at || "");
+    if (!order.delivery_otp_hash || !Number.isFinite(expiresAt) || Date.now() > expiresAt) return response({ success: false, code: "DELIVERY_PIN_EXPIRED", message: "Customer delivery PIN is unavailable or expired. Contact Admin." }, 409);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(deliveryPin));
+    const hash = Array.from(new Uint8Array(digest)).map(v => v.toString(16).padStart(2, "0")).join("");
+    if (hash !== String(order.delivery_otp_hash).toLowerCase()) return response({ success: false, code: "DELIVERY_PIN_INVALID", message: "Incorrect Customer delivery PIN" }, 403);
+    if (order.delivery_latitude == null || order.delivery_longitude == null || order.store_lat == null || order.store_lng == null) return response({ success: false, message: "Order delivery coordinates are missing; Admin must correct the order" }, 409);
+    const config = await getRiderEarningConfig(env);
+    const rad = value => value * Math.PI / 180;
+    const dLat = rad(Number(order.delivery_latitude) - Number(order.store_lat));
+    const dLon = rad(Number(order.delivery_longitude) - Number(order.store_lng));
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(Number(order.store_lat))) * Math.cos(rad(Number(order.delivery_latitude))) * Math.sin(dLon / 2) ** 2;
+    const rawKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    const km = rawKm * config.distanceRoadMultiplier;
+    const extraKm = config.distanceEarningsEnabled ? Math.ceil(Math.max(0, km - config.includedKm)) : 0;
+    const earning = config.minimumPaise + extraKm * config.extraPerKmPaise;
     const now = new Date().toISOString();
-
-    const update = await env.DB.prepare(`
-      UPDATE orders
-      SET status = 'delivered',
-          updated_at = ?,
-          distance_km = ?,
-          rider_earning_paise = ?
-      WHERE id = ?
-        AND rider_id = ?
-        AND status = 'picked_up'
-    `).bind(
-      now,
-      chargedDistanceKm,
-      riderEarningPaise,
-      orderId,
-      authResult.user.id
-    ).run();
-
-    if (update.meta.changes !== 1) {
-      return response({
-        success: false,
-        message: "Order not assigned to you or not picked up"
-      }, 409);
+    try {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE orders SET status='delivered',updated_at=?,distance_km=?,rider_earning_paise=?,delivery_otp_hash=NULL WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery') AND delivery_otp_hash=? AND delivery_otp_expires_at>?").bind(now, km, earning, orderId, authResult.user.id, order.delivery_otp_hash, now),
+        env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'DELIVERY_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
+        env.DB.prepare("INSERT INTO delivery_earnings(id,rider_id,order_id,amount_paise,status,created_at) VALUES(?,?,?,?,'pending',?)").bind(crypto.randomUUID(), authResult.user.id, orderId, earning, now),
+        env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, "delivered", "Customer delivery PIN verified by Rider", now)
+      ]);
+    } catch (error) {
+      return response({ success: false, message: "Delivery could not be completed; order state was not changed. Refresh and retry." }, 409);
     }
-await env.DB.prepare(`
-  INSERT INTO delivery_earnings
-  (id, rider_id, order_id, amount_paise, status, created_at)
-  VALUES (?, ?, ?, ?, 'pending', ?)
-`).bind(
-  crypto.randomUUID(),
-  authResult.user.id,
-  orderId,
-  riderEarningPaise,
-  now
-).run();
-    await env.DB.prepare(`
-      INSERT INTO order_events
-      (id, order_id, actor_id, old_status, new_status, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      crypto.randomUUID(),
-      orderId,
-      authResult.user.id,
-      "picked_up",
-      "delivered",
-      "Rider marked order delivered",
-      now
-    ).run();
-
-    return response({
-      success: true,
-      message: "Order delivered successfully",
-      order_id: orderId,
-      status: "delivered"
-    });
-
+    return response({ success: true, order_id: orderId, status: "delivered", earningPaise: earning });
   } catch (error) {
-    return response({
-      success: false,
-      message: "Could not complete delivery"
-    }, 500);
+    return response({ success: false, message: "Could not complete delivery" }, 500);
   }
 }
 // RIDER: UPDATE BASIC PROFILE DETAILS (Cloudflare D1)
@@ -3944,34 +3868,58 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     }
 
 
-    // RIDER: COMPLETE MULTIPLE ASSIGNED DELIVERIES. Earnings are calculated server-side.
+    // RIDER: COMPLETE MULTIPLE ASSIGNED DELIVERIES. Customer delivery OTP is verified server-side.
     if(url.pathname==="/api/rider/complete-orders" && request.method==="POST"){
       const a=await getAuthUser(request,env); if(a.error)return a.error;
       const role=checkRole(a.user,["rider"]); if(role)return role;
       const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
-      const b=await request.json().catch(()=>({})),ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
+      const b=await request.json().catch(()=>({}));
+      const ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String).filter(x=>x.length>0&&x.length<100))].slice(0,20):[];
+      const deliveryPin=String(b.delivery_pin||b.deliveryPin||"").trim();
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
+      if(!/^\d{4}$/.test(deliveryPin))return response({success:false,message:"Customer 4-digit delivery PIN is required"},400);
       const earningConfig=await getRiderEarningConfig(env);
-      const rad=v=>v*Math.PI/180, distance=(la1,lo1,la2,lo2)=>{const d1=rad(la2-la1),d2=rad(lo2-lo1),h=Math.sin(d1/2)**2+Math.cos(rad(la1))*Math.cos(rad(la2))*Math.sin(d2/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
-      const now=new Date(Number(b.delivered_at)||Date.now()).toISOString(),proof=String(b.delivery_proof_photo||"").slice(0,1000000),completed=[];
+      const rad=v=>v*Math.PI/180;
+      const distance=(la1,lo1,la2,lo2)=>{
+        const d1=rad(la2-la1),d2=rad(lo2-lo1);
+        const h=Math.sin(d1/2)**2+Math.cos(rad(la1))*Math.cos(rad(la2))*Math.sin(d2/2)**2;
+        return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));
+      };
+      const now=new Date().toISOString(), nowMs=Date.now();
+      const proof=String(b.delivery_proof_photo||"").slice(0,1000000);
+      const pinDigest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryPin));
+      const pinHash=Array.from(new Uint8Array(pinDigest)).map(v=>v.toString(16).padStart(2,"0")).join("");
+      const prepared=[];
+      // Validate every order before changing any order, preventing partial multi-store trip completion.
       for(const id of ids){
-        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.delivery_latitude,o.delivery_longitude,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
+        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
-        if(!["picked_up","out_for_delivery"].includes(o.status))return response({success:false,message:"Order must be picked up before completion"},409);
+        if(!["picked_up","out_for_delivery"].includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Order must be picked up before completion"},409);
+        if(!o.delivery_otp_hash)return response({success:false,message:"Delivery PIN is unavailable for this order. Contact Admin."},409);
+        const expiresAt=Date.parse(o.delivery_otp_expires_at||"");
+        if(!Number.isFinite(expiresAt)||nowMs>expiresAt)return response({success:false,code:"DELIVERY_PIN_EXPIRED",message:"Customer delivery PIN has expired. Contact Admin."},409);
+        if(pinHash!==String(o.delivery_otp_hash).toLowerCase())return response({success:false,code:"DELIVERY_PIN_INVALID",message:"Incorrect Customer delivery PIN"},403);
         if(o.delivery_latitude==null||o.delivery_longitude==null||o.store_lat==null||o.store_lng==null)return response({success:false,message:"Order delivery coordinates are missing; Admin must correct the order"},409);
         const rawKm=distance(Number(o.store_lat),Number(o.store_lng),Number(o.delivery_latitude),Number(o.delivery_longitude));
         const km=rawKm*earningConfig.distanceRoadMultiplier;
         const extraKm=earningConfig.distanceEarningsEnabled?Math.ceil(Math.max(0,km-earningConfig.includedKm)):0;
         const earning=earningConfig.minimumPaise+extraKm*earningConfig.extraPerKmPaise;
-        const upd=await env.DB.prepare("UPDATE orders SET status='delivered',updated_at=?,delivery_proof_photo=?,distance_km=?,rider_earning_paise=? WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery')").bind(now,proof||null,km,earning,id,a.user.id).run();
-        if(upd.meta.changes!==1)return response({success:false,message:"Order status changed during completion; refresh and retry"},409);
-        await env.DB.batch([
-          env.DB.prepare("INSERT INTO delivery_earnings (id,rider_id,order_id,amount_paise,status,created_at) VALUES (?,?,?,?,'pending',?)").bind(crypto.randomUUID(),a.user.id,id,earning,now),
-          env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,o.status,"delivered","Rider marked delivery complete",now)
-        ]);
-        completed.push({orderId:id,earningPaise:earning,distanceKm:Number(km.toFixed(2))});
+        prepared.push({id,status:o.status,km,earning,otpHash:o.delivery_otp_hash});
       }
-      return response({success:true,completed,deliveredAt:now});
+      // D1 batch is atomic. A NOT NULL guard aborts the entire batch if any conditional order update loses a race.
+      const statements=[];
+      for(const order of prepared){
+        statements.push(env.DB.prepare("UPDATE orders SET status='delivered',updated_at=?,delivery_proof_photo=?,distance_km=?,rider_earning_paise=?,delivery_otp_hash=NULL WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery') AND delivery_otp_hash=? AND delivery_otp_expires_at>?").bind(now,proof||null,order.km,order.earning,order.id,a.user.id,order.otpHash,now));
+        statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'DELIVERY_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"));
+        statements.push(env.DB.prepare("INSERT INTO delivery_earnings (id,rider_id,order_id,amount_paise,status,created_at) VALUES (?,?,?,?,'pending',?)").bind(crypto.randomUUID(),a.user.id,order.id,order.earning,now));
+        statements.push(env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,a.user.id,order.status,"delivered","Customer delivery PIN verified by Rider",now));
+      }
+      try{
+        await env.DB.batch(statements);
+      }catch(error){
+        return response({success:false,message:"Delivery could not be completed; order state was not changed. Refresh and retry."},409);
+      }
+      return response({success:true,completed:prepared.map(o=>({orderId:o.id,earningPaise:o.earning,distanceKm:Number(o.km.toFixed(2))})),deliveredAt:now});
     }
     // RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.
     const orderLocMatch=url.pathname.match(/^\/api\/orders\/([^/]+)\/location$/);

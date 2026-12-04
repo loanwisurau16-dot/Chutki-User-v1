@@ -64,5 +64,21 @@ jobs:
           for (const token of required) {
             assert.ok(source.includes(token), `Missing Worker safeguard: ${token}`);
           }
+          const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
+          const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
+          assert.ok(completionStart >= 0 && completionEnd > completionStart, 'Missing Rider multi-order completion route');
+          const completion = source.slice(completionStart, completionEnd);
+          for (const token of [
+            'delivery_pin',
+            'crypto.subtle.digest("SHA-256"',
+            'pinHash!==String(o.delivery_otp_hash)',
+            'delivery_otp_expires_at',
+            'nowMs>expiresAt',
+            'env.DB.batch(statements)',
+            'DELIVERY_GUARD',
+            'delivery_otp_hash=NULL'
+          ]) assert.ok(completion.includes(token), `Missing delivery PIN safeguard: ${token}`);
+          assert.ok(source.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Rider completion alias must forward delivery PIN');
+          console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
