@@ -4696,8 +4696,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if (refund && order.customer_id && Number(order.total_paise)>0) {
             const amount=Number(order.total_paise);
             stmts.push(env.DB.prepare(
-              "INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE changes()=1"
-            ).bind(crypto.randomUUID(),order.customer_id,"CREDIT",amount,"Refund for cancelled order "+oid,"ORDER_REFUND",oid,actor.id,now));
+              "INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)"
+            ).bind(crypto.randomUUID(),order.customer_id,"CREDIT",amount,"Refund for cancelled order "+oid,"ORDER_REFUND",oid,actor.id,now,eventId));
             stmts.push(env.DB.prepare(
               "INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at"
             ).bind(order.customer_id,amount,now));
