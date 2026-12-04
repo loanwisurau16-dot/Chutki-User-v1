@@ -153,6 +153,12 @@ jobs:
           assert.ok(pickupValidator.includes('/^' + slash + 'd{4}$/'), 'Rider pickup validator must accept 4 numeric digits');
           assert.ok(!pickupValidator.includes('/^' + slash + slash + 'd{4}$/'), 'Rider pickup validator must not match a literal backslash');
           console.log('UPI UTR and Rider pickup numeric validators: PASS');
+          const utrSanitizer = workerLines.find(line => line.includes('const utr=String(body.utr') && !line.includes('toUpperCase')) || '';
+          assert.ok(utrSanitizer.includes('replace(/' + slash + 's/g'), 'Checkout UTR whitespace must be stripped');
+          const phoneSanitizers = workerLines.filter(line => line.includes('const phone = String(body.phone') && line.includes('.slice(-10)'));
+          assert.equal(phoneSanitizers.length, 4, 'Expected all customer/store/admin phone sanitizer variants');
+          assert.ok(phoneSanitizers.every(line => line.includes('replace(/' + slash + 'D/g') || line.includes('replace(/[^0-9+]/')), 'Phone sanitizers must normalize digit input');
+          console.log('UTR whitespace and phone digit sanitizers: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
