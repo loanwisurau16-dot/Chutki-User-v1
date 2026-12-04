@@ -45,16 +45,33 @@ jobs:
             console.log("Worker health and D1 connectivity verified.");
           '
 
-      - name: Verify Google sign-in rejects malformed ID tokens
+      - name: Verify Google sign-in rejects forged ID tokens
         shell: bash
         run: |
           set -euo pipefail
+          token="$(node <<'NODE'
+          const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+          const now = Math.floor(Date.now() / 1000);
+          const header = b64({alg:'RS256',typ:'JWT',kid:'chutki-smoke-invalid-key'});
+          const claims = b64({
+            sub:'chutki-smoke-probe',
+            email:'chutki-smoke-probe@gmail.com',
+            email_verified:true,
+            iss:'accounts.google.com',
+            aud:'396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com',
+            iat:now,
+            exp:now+300
+          });
+          const signature = Buffer.alloc(64,0).toString('base64url');
+          process.stdout.write(header+'.'+claims+'.'+signature);
+          NODE
+          )"
           status="$(curl --silent --show-error --max-time 20 \
             --output google-auth-response.json \
             --write-out "%{http_code}" \
             --request POST \
             --header "Content-Type: application/json" \
-            --data '{"role":"customer","idToken":"malformed.id.token"}' \
+            --data "$(node -e 'process.stdout.write(JSON.stringify({role:"customer",idToken:process.argv[1]}))' "$token")" \
             "$API_BASE_URL/api/auth/google")"
           if [[ "$status" != "401" ]]; then
             echo "Expected invalid Google ID token to return 401, got $status"
@@ -67,7 +84,7 @@ jobs:
               console.error("Unexpected Google token rejection response:", result);
               process.exit(1);
             }
-            console.log("Invalid Google ID token is rejected without creating an account.");
+            console.log("Forged Google ID token is rejected without creating an account.");
           '
 
       - name: Verify Customer password reset support endpoint
