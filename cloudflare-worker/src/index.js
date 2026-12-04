@@ -29,8 +29,13 @@ async function hashPassword(password, salt) {
 }
 
 
-async function sha256TokenHash(value) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+async function sha256TokenHash(secret, value) {
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]
+  );
+  const digest = await crypto.subtle.sign("HMAC", key, encoder.encode(value));
   return b64(new Uint8Array(digest));
 }
 function constantTimeTextEqual(a, b) {
@@ -150,7 +155,7 @@ async function issueCustomerAuthCode(env, account, purpose) {
   if (recent) return { sent: false, limited: true };
 
   const code = randomSixDigitCode(), tokenId = crypto.randomUUID();
-  const tokenHash = await sha256TokenHash(account.id + ":" + purpose + ":" + code);
+  const tokenHash = await sha256TokenHash(env.JWT_SECRET, account.id + ":" + purpose + ":" + code);
   const expiresAt = new Date(nowMs + 10 * 60 * 1000).toISOString();
   await env.DB.prepare(
     "INSERT INTO customer_auth_tokens(id,user_id,purpose,token_hash,expires_at,created_at,attempts) VALUES(?,?,?,?,?,?,0)"
@@ -184,7 +189,7 @@ async function verifyCustomerAuthCode(env, userId, purpose, code) {
       .bind(now, row.id).run();
     return null;
   }
-  const expected = await sha256TokenHash(userId + ":" + purpose + ":" + code);
+  const expected = await sha256TokenHash(env.JWT_SECRET, userId + ":" + purpose + ":" + code);
   if (!constantTimeTextEqual(expected, row.token_hash)) {
     await env.DB.prepare(
       "UPDATE customer_auth_tokens SET attempts=attempts+1, used_at=CASE WHEN attempts+1>=5 THEN ? ELSE used_at END WHERE id=? AND used_at IS NULL"
@@ -192,6 +197,80 @@ async function verifyCustomerAuthCode(env, userId, purpose, code) {
     return null;
   }
   return row;
+}
+
+
+async function applyVerifiedCustomerReferral(env, userId, customerName) {
+  try {
+    const profilePath = "customer/" + userId + "/profile";
+    const profileRow = await env.DB.prepare(
+      "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
+    ).bind(profilePath).first();
+    const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+    const referralCode = String(profile.referredBy || "").trim().toUpperCase();
+    if (!referralCode) return false;
+
+    const allowRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowReferrals'").first();
+    let allow = true;
+    try { if (allowRow) allow = JSON.parse(allowRow.value) !== false; } catch {}
+    if (!allow) return false;
+
+    const referrer = await env.DB.prepare(
+      "SELECT path,value_json FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1"
+    ).bind(referralCode).first();
+    if (!referrer?.path) return false;
+    const referrerId = String(referrer.path).split("/")[1];
+    if (!referrerId || referrerId === userId) return false;
+
+    const loadBonus = async (key) => {
+      const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(key).first();
+      try { return Math.max(0, Math.round(Number(JSON.parse(row?.value || "25")) * 100)); }
+      catch { return 2500; }
+    };
+    const [referrerBonus, refereeBonus] = await Promise.all([
+      loadBonus("referrerBonus"), loadBonus("refereeBonus")
+    ]);
+    if (referrerBonus <= 0 && refereeBonus <= 0) return false;
+
+    const now = new Date().toISOString();
+    const rewardId = crypto.randomUUID();
+    const rewardPath = "referral_rewards/" + userId;
+    const rewardValue = JSON.stringify({
+      id: rewardId, referrerId, refereeId: userId,
+      referrerBonusPaise: referrerBonus, refereeBonusPaise: refereeBonus,
+      createdAt: now, creditedAfterEmailVerification: true
+    });
+    const batch = [
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
+      ).bind(rewardPath, rewardValue, userId, now, now),
+      env.DB.prepare(
+        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(refereeBonus, now, userId, rewardPath, rewardId),
+      env.DB.prepare(
+        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(referrerBonus, now, referrerId, rewardPath, rewardId),
+      env.DB.prepare(
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,? WHERE EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(crypto.randomUUID(), userId, refereeBonus, referrerId, userId, now, rewardPath, rewardId),
+      env.DB.prepare(
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,'REFERRAL',?,?,? WHERE EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(crypto.randomUUID(), referrerId, referrerBonus, "Referral bonus for " + String(customerName || "Customer"), userId, userId, now, rewardPath, rewardId),
+      env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(refereeBonus / 100, now, profilePath, rewardPath, rewardId),
+      env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(referrerBonus / 100, now, referrer.path, rewardPath, rewardId),
+      env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',false),updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
+      ).bind(now, profilePath, rewardPath, rewardId)
+    ];
+    const results = await env.DB.batch(batch);
+    return Number(results?.[0]?.meta?.changes || 0) === 1;
+  } catch {
+    return false;
+  }
 }
 
 async function makeToken(user, secret) {
@@ -736,20 +815,14 @@ export default {
         const profile = {name,email,phone:phone||"",address,lat,lng,
           locationLink:String(body.locationLink||"").slice(0,500),
           referralCode:myReferralCode,referredBy,
-          walletBalance:refereeBonus/100,blocked:false,createdAt:Date.now()};
+          walletBalance:0,referralPending:Boolean(referrerId),blocked:false,createdAt:Date.now()};
         const registrationBatch=[
           env.DB.prepare(`INSERT INTO users
             (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude,email_verified_at,email_verification_required)
             VALUES(?,?,?,?,?,'customer','active',?,?,NULL,1)`).bind(id,email,storedHash,name,phone||null,lat,lng),
-          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,refereeBonus,now),
+          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,0,now),
           env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
         ];
-        if(refereeBonus>0) registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,?)").bind(crypto.randomUUID(),id,refereeBonus,referrerId,id,now));
-        if(referrerId && referrerBonus>0) {
-          registrationBatch.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(referrerBonus,now,referrerId));
-          registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,?,'REFERRAL',?,?,?)").bind(crypto.randomUUID(),referrerId,referrerBonus,"Referral bonus for "+name,id,id,now));
-          registrationBatch.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("referral_rewards/"+id,JSON.stringify({referrerId,refereeId:id,referrerBonusPaise:referrerBonus,refereeBonusPaise:refereeBonus,createdAt:now}),id,now,now));
-        }
         await env.DB.batch(registrationBatch);
         let verificationEmailSent = false;
         try {
@@ -905,6 +978,7 @@ export default {
         const verifiedUser = await env.DB.prepare(
           "SELECT id,email,name,role,status,token_version FROM users WHERE id=? LIMIT 1"
         ).bind(account.id).first();
+        await applyVerifiedCustomerReferral(env, account.id, verifiedUser.name);
         const token = await makeToken(verifiedUser, env.JWT_SECRET);
         return response({
           success:true,token,expiresIn:7200,
