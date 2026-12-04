@@ -105,6 +105,13 @@ jobs:
           assert.ok(singleStart >= 0 && singleEnd > singleStart, 'Legacy single-order delivery route missing');
           const single = source.slice(singleStart, singleEnd);
           assert.ok(single.includes('order.batch_group_id || orderId'), 'Legacy route must share checkout-group lockout');
+          const adminOrdersStart = source.indexOf('if (url.pathname === "/api/admin/orders" && request.method === "GET")');
+          const adminStoresStart = source.indexOf('// ADMIN: LIST STORES (read-only)', adminOrdersStart);
+          const adminOrders = source.slice(adminOrdersStart, adminStoresStart);
+          assert.ok(adminOrdersStart >= 0 && adminStoresStart > adminOrdersStart, 'Admin order-list route is missing');
+          assert.ok(adminOrders.includes('o.customer_address'), 'Admin order API must return the persisted delivery address');
+          assert.ok(adminOrders.includes('o.discount_paise'), 'Admin order API must return the authoritative discount amount');
+          console.log('Admin order address and discount contract: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
