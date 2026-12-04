@@ -4588,6 +4588,65 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         "INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)"
       ).bind(crypto.randomUUID(),actor.id,actor.email||"",action,targetType,targetId,JSON.stringify(details));
       try {
+        if (b.action === "rider-earnings-reconcile") {
+          const orderId=id(b.orderId), amountPaise=Number(b.amountPaise), reason=note(b.reason);
+          if(!orderId || !Number.isSafeInteger(amountPaise) || amountPaise<=0 || amountPaise>100000000 || reason.length<8) {
+            return response({success:false,message:"Order, positive verified earning amount, and an audit reason (at least 8 characters) are required"},400);
+          }
+          const candidate=await env.DB.prepare(`
+            SELECT o.id,o.rider_id,o.rider_earning_paise
+            FROM orders o
+            WHERE o.id=? AND LOWER(o.status)='delivered'
+              AND o.rider_id IS NOT NULL AND o.rider_id<>''
+              AND NOT EXISTS(SELECT 1 FROM delivery_earnings de WHERE de.order_id=o.id)
+              AND EXISTS(
+                SELECT 1 FROM order_events oe
+                JOIN users actor ON actor.id=oe.actor_id
+                WHERE oe.order_id=o.id AND LOWER(actor.role)='rider'
+                  AND LOWER(oe.old_status)='picked_up' AND LOWER(oe.new_status)='delivered'
+              )
+          `).bind(orderId).first();
+          if(!candidate) return response({success:false,message:"Delivered order is not eligible for Rider earnings reconciliation; verify status, Rider completion event and existing ledger first"},409);
+          const savedEarning=Number(candidate.rider_earning_paise||0);
+          if(savedEarning>0 && savedEarning!==amountPaise) {
+            return response({success:false,message:"Entered amount does not match the earning amount already saved on the order"},409);
+          }
+          const earningId=crypto.randomUUID();
+          const auditNote="Admin reconciled missing Rider earnings ledger; amount_paise="+amountPaise+"; reason="+reason;
+          const statements=[
+            env.DB.prepare(`
+              INSERT INTO delivery_earnings(id,rider_id,order_id,amount_paise,status,created_at)
+              SELECT ?,o.rider_id,o.id,?,'pending',?
+              FROM orders o
+              WHERE o.id=? AND LOWER(o.status)='delivered'
+                AND o.rider_id IS NOT NULL AND o.rider_id<>''
+                AND (o.rider_earning_paise IS NULL OR o.rider_earning_paise=0 OR o.rider_earning_paise=?)
+                AND NOT EXISTS(SELECT 1 FROM delivery_earnings de WHERE de.order_id=o.id)
+                AND EXISTS(
+                  SELECT 1 FROM order_events oe
+                  JOIN users actor ON actor.id=oe.actor_id
+                  WHERE oe.order_id=o.id AND LOWER(actor.role)='rider'
+                    AND LOWER(oe.old_status)='picked_up' AND LOWER(oe.new_status)='delivered'
+                )
+            `).bind(earningId,amountPaise,now,orderId,amountPaise),
+            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'RIDER_EARNING_RECONCILE_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
+            env.DB.prepare("UPDATE orders SET rider_earning_paise=?,updated_at=? WHERE id=? AND LOWER(status)='delivered' AND EXISTS(SELECT 1 FROM delivery_earnings WHERE id=? AND order_id=?)").bind(amountPaise,now,orderId,earningId,orderId),
+            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'RIDER_EARNING_RECONCILE_UPDATE_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
+            env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,'delivered','delivered',?,?)").bind(crypto.randomUUID(),orderId,actor.id,auditNote,now),
+            audit("RIDER_EARNINGS_RECONCILED","order",orderId,{riderId:candidate.rider_id,earningId,amount_paise:amountPaise,reason})
+          ];
+          let result;
+          try { result=await env.DB.batch(statements); }
+          catch(error) {
+            const message=String(error?.message||error);
+            if(message.includes("UNIQUE constraint failed")) return response({success:false,message:"A Rider earnings ledger entry already exists for this order"},409);
+            return response({success:false,message:"Earnings reconciliation failed atomically; no ledger credit was applied"},409);
+          }
+          if(result[0]?.meta?.changes!==1 || result[2]?.meta?.changes!==1) {
+            return response({success:false,message:"Order changed during reconciliation; refresh and try again"},409);
+          }
+          return response({success:true,orderId,earningId,amountPaise,status:"pending"});
+        }
         if (b.action === "wallet-request-review") {
           const rid=id(b.requestId),approve=b.approve===true,operationId=crypto.randomUUID();
           const r=await env.DB.prepare("SELECT id,customer_id,type,amount_paise,status,utr FROM wallet_requests WHERE id=?").bind(rid).first();
@@ -4998,7 +5057,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
       const roleError = checkRole(authResult.user, ["admin"]);
       if (roleError) return roleError;
       try {
-        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows] = await Promise.all([
+        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows, unreconciledRiderEarnings] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
@@ -5010,7 +5069,35 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'wallet_request_meta/%' ORDER BY updated_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare(`
+            SELECT o.id,o.rider_id,u.name AS rider_name,u.phone AS rider_phone,
+              o.created_at,o.updated_at,o.total_paise,o.payment_method,o.payment_status,
+              o.rider_earning_paise,o.distance_km,
+              CASE WHEN o.delivery_latitude IS NOT NULL AND o.delivery_longitude IS NOT NULL
+                AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 1 ELSE 0 END AS has_delivery_coordinates,
+              COALESCE((
+                SELECT oe.note FROM order_events oe
+                JOIN users actor ON actor.id=oe.actor_id
+                WHERE oe.order_id=o.id AND LOWER(actor.role)='rider'
+                  AND LOWER(oe.old_status)='picked_up' AND LOWER(oe.new_status)='delivered'
+                ORDER BY oe.created_at DESC LIMIT 1
+              ),'') AS rider_delivery_event_note,
+              CASE WHEN EXISTS(
+                SELECT 1 FROM order_events oe
+                JOIN users actor ON actor.id=oe.actor_id
+                WHERE oe.order_id=o.id AND LOWER(actor.role)='rider'
+                  AND LOWER(oe.old_status)='picked_up' AND LOWER(oe.new_status)='delivered'
+              ) THEN 1 ELSE 0 END AS has_rider_delivery_event
+            FROM orders o
+            LEFT JOIN users u ON u.id=o.rider_id
+            LEFT JOIN stores s ON s.id=o.store_id
+            WHERE LOWER(o.status)='delivered'
+              AND o.rider_id IS NOT NULL AND o.rider_id<>''
+              AND NOT EXISTS(SELECT 1 FROM delivery_earnings de WHERE de.order_id=o.id)
+            ORDER BY o.updated_at DESC,o.id DESC
+            LIMIT 100
+          `).all()
         ]);
         const walletMeta = {};
         for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
@@ -5036,6 +5123,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           stores:stores.results||[], products:products.results||[], customers:customers.results||[],
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
           riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
+          unreconciledRiderEarnings:unreconciledRiderEarnings.results||[],
           feedbacks:[...(feedbacks.results||[]),...customerFeedbacks,...storeFeedbacks], refundRequests
         });
       } catch (error) {
