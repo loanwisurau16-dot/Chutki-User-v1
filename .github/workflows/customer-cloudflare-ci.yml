@@ -145,7 +145,7 @@ jobs:
           assert.ok(inventoryStart >= 0 && inventoryEnd > inventoryStart, 'Store inventory-only endpoint is missing');
           assert.ok(inventoryRoute.includes('SET stock=?'), 'Stock-only update must write only the stock column');
           assert.ok(inventoryRoute.includes('SET available=?'), 'Listing toggle must write only the availability column');
-          assert.ok(inventoryRoute.includes("store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1"), 'Inventory-only updates must use a single store-scoped D1 write');
+          assert.ok(inventoryRoute.includes("store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' AND approved=1 AND suspended=0 LIMIT 1) AND active=1"), 'Inventory-only updates must use a single approved store-scoped D1 write');
           assert.ok(!inventoryRoute.includes('description='), 'Inventory updates must not rewrite product descriptions');
           console.log('Store inventory-only D1 update and ownership guard: PASS');
           const productRouteStart = source.indexOf('const productPath = url.pathname;');
