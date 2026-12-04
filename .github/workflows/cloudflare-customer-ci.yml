@@ -40,3 +40,76 @@ jobs:
           grep -q "WHERE ? <= MAX(0" cloudflare-worker/src/index.js
           grep -q "COD_BALANCE_CHANGED" cloudflare-worker/src/index.js
           grep -q "rider_payout_allocations a WHERE a.earning_id=de.id" cloudflare-worker/src/index.js
+      - name: Test atomic COD settlement reservation and UTR uniqueness
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          import uuid
+
+          db = sqlite3.connect(":memory:")
+          db.executescript("""
+            CREATE TABLE orders(
+              id TEXT PRIMARY KEY,
+              rider_id TEXT NOT NULL,
+              status TEXT NOT NULL,
+              total_paise INTEGER NOT NULL,
+              payment_method TEXT
+            );
+            CREATE TABLE rider_cod_settlements(
+              id TEXT PRIMARY KEY,
+              rider_id TEXT NOT NULL,
+              amount_paise INTEGER NOT NULL,
+              payment_reference TEXT,
+              rider_note TEXT,
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX idx_rider_cod_settlements_reference_unique
+              ON rider_cod_settlements(payment_reference)
+              WHERE payment_reference IS NOT NULL AND payment_reference <> '';
+            INSERT INTO orders VALUES('o1','rider-1','delivered',10000,'COD');
+          """)
+
+          insert_sql = """
+            INSERT INTO rider_cod_settlements
+              (id,rider_id,amount_paise,payment_reference,rider_note,status,created_at,updated_at)
+            SELECT ?,?,?,?,?, 'pending',?,?
+            WHERE ? <= MAX(0,
+              COALESCE((SELECT SUM(total_paise) FROM orders
+                WHERE rider_id=? AND LOWER(status)='delivered'
+                  AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0)
+              - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
+              - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                WHERE rider_id=? AND LOWER(status)='pending'),0)
+            )
+          """
+
+          def submit(amount, reference):
+            return db.execute(insert_sql, (
+              str(uuid.uuid4()), 'rider-1', amount, reference, 'UPI_TRANSFER',
+              '2026-12-04T12:00:00Z', '2026-12-04T12:00:00Z',
+              amount, 'rider-1', 'rider-1', 'rider-1'
+            )).rowcount
+
+          assert submit(7000, '123456789012') == 1
+          db.commit()
+          # A second request with a different UTR cannot reserve the same balance.
+          assert submit(7000, '123456789013') == 0
+          pending = db.execute(
+            "SELECT COALESCE(SUM(amount_paise),0) FROM rider_cod_settlements WHERE rider_id=? AND status='pending'",
+            ('rider-1',)
+          ).fetchone()[0]
+          assert pending == 7000 and pending <= 10000
+          db.commit()
+          # Even a different request ID cannot reuse a previously submitted UTR.
+          try:
+            submit(1000, '123456789012')
+          except sqlite3.IntegrityError as error:
+            assert 'UNIQUE constraint failed' in str(error)
+          else:
+            raise AssertionError('Duplicate UTR was accepted')
+          print('Atomic COD balance reservation and duplicate UTR guard: PASS')
+          PY
