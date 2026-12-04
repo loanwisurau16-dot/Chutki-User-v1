@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { customerLogin, customerRegister, requestCustomerPasswordReset, type CloudflareUser } from '../services/cloudflareApi';
+import React, { useEffect, useState } from 'react';\nimport { registerPlugin } from '@capacitor/core';
+import { customerGoogleLogin, customerLogin, customerRegister, requestCustomerPasswordReset, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -14,6 +14,17 @@ import { PWAInstallButton } from './PWAControls';
 
 const GOOGLE_WEB_CLIENT_ID =
   '396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com';
+
+interface GoogleAuthPlugin {
+  initialize(options: { serverClientId: string; scopes: string[]; forceCodeForRefreshToken?: boolean }): Promise<void>;
+  signIn(): Promise<{
+    authentication?: { idToken?: string | null };
+    idToken?: string | null;
+  }>;
+}
+
+const GoogleAuth = registerPlugin<GoogleAuthPlugin>('GoogleAuth');
+let googleAuthInitialized = false;
 
 const AUTH_GUARD_KEY = 'gb_auth_guard';
 
@@ -249,7 +260,37 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
-    setAuthError('Google sign-in is temporarily unavailable during Cloudflare account migration. Please use email and password.');
+    if (isSubmitting) return;
+    setAuthError('');
+    setIsSubmitting(true);
+    try {
+      const capacitor = (window as unknown as {
+        Capacitor?: { isNativePlatform?: () => boolean };
+      }).Capacitor;
+      if (!capacitor?.isNativePlatform?.()) {
+        throw new Error('Google sign-in is currently enabled in the Android app. Use email/password on the web.');
+      }
+      if (!googleAuthInitialized) {
+        await GoogleAuth.initialize({
+          serverClientId: GOOGLE_WEB_CLIENT_ID,
+          scopes: ['profile', 'email'],
+          forceCodeForRefreshToken: false,
+        });
+        googleAuthInitialized = true;
+      }
+      const googleResult = await GoogleAuth.signIn();
+      const idToken = String(googleResult.authentication?.idToken || googleResult.idToken || '').trim();
+      if (!idToken) throw new Error('Google did not return a verified ID token. Check the Android OAuth client and SHA-1 setup.');
+      const result = await customerGoogleLogin(idToken);
+      onAuthSuccess(result.user);
+      triggerHaptic('success');
+      showToast('Signed in with Google!', 'success');
+    } catch (err) {
+      triggerHaptic('error');
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const pwdStrength = evaluatePasswordStrength(signupPassword);
@@ -559,7 +600,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           id="btn-google-signin"
           data-testid="google-signin-btn"
           className="auth-google-btn"
-          disabled={true}
+          disabled={isSubmitting}
           onClick={() => void handleGoogleSignIn()}
         >
           <svg
