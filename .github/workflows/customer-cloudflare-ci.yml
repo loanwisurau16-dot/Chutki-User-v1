@@ -135,6 +135,10 @@ jobs:
           assert.ok(productCardSource.includes('productDescription.length <= 240'), 'Customer cards must hide legacy oversized descriptions');
           assert.ok(productCardSource.includes("displayDescription || 'Fresh Stock'"), 'Customer cards must use safe fallback text for hidden descriptions');
           console.log('Legacy oversized product description fallback: PASS');
+          const serviceWorker = fs.readFileSync('src/sw.ts', 'utf8');
+          assert.ok(serviceWorker.includes("!url.pathname.startsWith('/api/product-images/')"), 'D1 product images must bypass stale service-worker cache');
+          assert.ok(serviceWorker.includes("!url.pathname.startsWith('/api/images/')"), 'Dynamic API images must bypass stale service-worker cache');
+          console.log('Dynamic product image cache bypass: PASS');
           const inventoryStart = source.indexOf('productPath === productPrefix + "/inventory"');
           const inventoryEnd = source.indexOf('// POST: ADD PRODUCT', inventoryStart);
           const inventoryRoute = source.slice(inventoryStart, inventoryEnd);
