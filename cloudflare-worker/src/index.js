@@ -4010,7 +4010,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
 
     // LEGACY RIDER PICKUP ROUTE: same Store-issued random hash as the current endpoint.
 // Never derive a pickup credential from the order ID.
-const riderPickupMatch = url.pathname.match(/^\\/api\\/orders\\/([^/]+)\\/pickup-verify\\$/);
+const riderPickupMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
 if (riderPickupMatch && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
