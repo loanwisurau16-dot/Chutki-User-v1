@@ -125,6 +125,17 @@ jobs:
           assert.ok(productGuardStart >= 0 && productGuardEnd > productGuardStart, 'Store product routes are missing');
           assert.equal((productGuard.match(/description\.length > 240/g) || []).length, 2, 'Store product create/update must cap descriptions at 240 characters');
           assert.equal((productGuard.match(/calculatedDiscountPercent/g) || []).length, 4, 'Store product create/update must derive discounts from MRP and selling price');
+          const customerCancelStart = source.indexOf('if (action === "cancel_order")');
+          const customerCancelEnd = source.indexOf('if (action === "tip_order")', customerCancelStart);
+          assert.ok(customerCancelStart >= 0 && customerCancelEnd > customerCancelStart, 'Customer order cancellation route is missing');
+          const customerCancel = source.slice(customerCancelStart, customerCancelEnd);
+          assert.ok(customerCancel.includes('env.DB.batch(['), 'Customer cancellation and inventory restoration must be atomic');
+          assert.ok(customerCancel.includes("SET stock = stock + COALESCE("), 'Customer cancellation must restore reserved product stock');
+          assert.ok(customerCancel.includes('INSERT INTO order_events'), 'Customer cancellation must write an order event');
+          assert.ok(customerCancel.includes('changes() = 1'), 'Customer cancellation retry must not restore stock twice');
+          assert.ok(customerCancel.includes('CUSTOMER_CANCEL_STOCK_GUARD'), 'Missing fail-closed guard for incomplete product stock restoration');
+          assert.ok(customerCancel.includes('results[0]?.meta?.changes') && customerCancel.includes('results[1]?.meta?.changes'), 'Customer cancellation must verify order and event writes');
+          console.log('Customer cancellation + exactly-once inventory restoration: PASS');
           const productCss = fs.readFileSync('src/index.css', 'utf8');
           const unitStart = productCss.indexOf('.qc-unit {');
           const unitEnd = productCss.indexOf('}', unitStart);
