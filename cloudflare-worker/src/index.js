@@ -1003,7 +1003,9 @@ export default {
             env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,?,'WITHDRAWAL',?,?,? WHERE changes()=1").bind(id,uid,amount,"Withdrawal request to "+upi,requestId,uid,now),
             env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,admin_note,created_at,updated_at) SELECT ?,?,'WITHDRAWAL',?,'','PENDING',?,?,? WHERE EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?)").bind(requestId,uid,amount,"UPI: "+upi,now,now,id)
           ]);
-          if(Number(batch[0]?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          if(Number(batch[0]?.meta?.changes||0)!==1 || Number(batch[1]?.meta?.changes||0)!==1 || Number(batch[2]?.meta?.changes||0)!==1) {
+            return response({success:false,message:"Insufficient wallet balance or withdrawal request could not be created. No money was deducted."},409);
+          }
           return response({success:true,requestId});
         }
 
