@@ -148,6 +148,21 @@ jobs:
           assert.ok(inventoryRoute.includes("store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1"), 'Inventory-only updates must use a single store-scoped D1 write');
           assert.ok(!inventoryRoute.includes('description='), 'Inventory updates must not rewrite product descriptions');
           console.log('Store inventory-only D1 update and ownership guard: PASS');
+          const productRouteStart = source.indexOf('const productPath = url.pathname;');
+          const productRouteEnd = source.indexOf('// CUSTOMER: CREATE ORDER', productRouteStart);
+          const productRouteSource = source.slice(productRouteStart, productRouteEnd);
+          assert.ok(productRouteSource.includes("status = 'active' AND approved = 1 AND suspended = 0"), 'Store product reads and edits must require active approved non-suspended store');
+          for (const [routeName, message] of [
+            ['/api/store/orders/status', 'Store order transitions must require approved active non-suspended store'],
+            ['/api/store/orders/reject', 'Store order rejection must require approved active non-suspended store'],
+            ['/api/store/orders/ready-for-pickup', 'Pickup-code issuance must require approved active non-suspended store'],
+          ]) {
+            const routeIndex = source.indexOf(routeName);
+            assert.ok(routeIndex >= 0, 'Missing route '+routeName);
+            const routeText = source.slice(routeIndex, routeIndex + 2600);
+            assert.ok(routeText.includes('status !== "active"') && routeText.includes('approved) !== 1') && routeText.includes('suspended) === 1'), message);
+          }
+          console.log('Store approval/suspension server guards: PASS');
           const workerLines = source.split(String.fromCharCode(10));
           const slash = String.fromCharCode(92);
           const utrValidator = workerLines.find(line => line.includes('Valid 12-digit UTR is required')) || '';
