@@ -119,12 +119,12 @@ jobs:
           assert.ok(adminOrders.includes('o.customer_address'), 'Admin order API must return the persisted delivery address');
           assert.ok(adminOrders.includes('o.discount_paise'), 'Admin order API must return the authoritative discount amount');
           console.log('Admin order address and discount contract: PASS');
-          const catalogStart = source.indexOf('const productPrefix = "/api/store/products";');
-          const catalogEnd = source.indexOf('// CUSTOMER: CREATE ORDER', catalogStart);
-          const catalog = source.slice(catalogStart, catalogEnd);
-          assert.ok(catalogStart >= 0 && catalogEnd > catalogStart, 'Store product routes are missing');
-          assert.equal((catalog.match(/description\.length > 240/g) || []).length, 2, 'Store product create/update must cap descriptions at 240 characters');
-          assert.equal((catalog.match(/calculatedDiscountPercent/g) || []).length, 4, 'Store product create/update must derive discounts from MRP and selling price');
+          const productGuardStart = source.indexOf('const productPrefix = "/api/store/products";');
+          const productGuardEnd = source.indexOf('// CUSTOMER: CREATE ORDER', productGuardStart);
+          const productGuard = source.slice(productGuardStart, productGuardEnd);
+          assert.ok(productGuardStart >= 0 && productGuardEnd > productGuardStart, 'Store product routes are missing');
+          assert.equal((productGuard.match(/description\.length > 240/g) || []).length, 2, 'Store product create/update must cap descriptions at 240 characters');
+          assert.equal((productGuard.match(/calculatedDiscountPercent/g) || []).length, 4, 'Store product create/update must derive discounts from MRP and selling price');
           const productCss = fs.readFileSync('src/index.css', 'utf8');
           const unitStart = productCss.indexOf('.qc-unit {');
           const unitEnd = productCss.indexOf('}', unitStart);
