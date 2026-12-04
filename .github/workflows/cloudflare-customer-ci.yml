@@ -28,4 +28,4 @@ jobs:
       - name: Verify Rider lifetime finance indexes
         run: |
           grep -q "CREATE INDEX IF NOT EXISTS idx_delivery_earnings_rider_status_amount" cloudflare-worker/migrations/0004_rider_financial_summary_indexes.sql
-          grep -q "CREATE INDEX IF NOT EXISTS idx_rider_payout_allocations_earning" cloudflare-worker/migrations/0004_rider_financial_summary_indexes.sql
+          grep -q "DROP INDEX IF EXISTS idx_rider_payout_allocations_earning" cloudflare-worker/migrations/0005_drop_redundant_rider_payout_index.sql
