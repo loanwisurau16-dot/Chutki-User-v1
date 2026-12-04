@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';\nimport { registerPlugin } from '@capacitor/core';
+import React, { useEffect, useState } from 'react';
+import { registerPlugin } from '@capacitor/core';
 import { customerGoogleLogin, customerLogin, customerRegister, requestCustomerPasswordReset, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
