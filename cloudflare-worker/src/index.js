@@ -2843,7 +2843,7 @@ if (
             ELSE json_object('failures',COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)+1,'lockedUntil',0)
           END,
           updated_by=excluded.updated_by,updated_at=excluded.updated_at
-      `).bind(attemptPath,JSON.stringify({failures:1,lockedUntil:0}),authResult.user.id,now,now,nowMs,nowMs+300000).run();
+      `).bind(attemptPath,JSON.stringify({failures:1,lockedUntil:0}),authResult.user.id,new Date(nowMs).toISOString(),new Date(nowMs).toISOString(),nowMs,nowMs+300000).run();
       const updatedAttempt = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
       let updatedState = {};
       try { updatedState = updatedAttempt?.value_json ? JSON.parse(updatedAttempt.value_json) : {}; } catch {}
