@@ -1,0 +1,68 @@
+name: Customer App and Shared Worker CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "cloudflare-worker/src/**"
+      - "package.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/customer-cloudflare-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "cloudflare-worker/src/**"
+      - "package.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/customer-cloudflare-ci.yml"
+
+jobs:
+  customer-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Customer web build
+        run: npm run build
+
+      - name: Cloudflare Worker syntax check
+        run: node --check cloudflare-worker/src/index.js
+
+      - name: Verify critical D1 safeguards remain in Worker source
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const source = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          const required = [
+            '/api/auth/login',
+            '/api/customer/bootstrap',
+            '/api/customer/action',
+            'const priceRupees=Number(publicSettings.plusPlanPrice ?? 99)',
+            'const minDeposit=Math.round(Number(publicSettings.minCustomerDeposit',
+            'const minWithdraw=Math.round(Number(publicSettings.minCustomerWithdraw',
+            'const idempotencyPath="customer/"+uid+"/tip_requests/"+idempotencyKey',
+            'A valid tip request key is required',
+            'if(Number(batch[0]?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409)'
+          ];
+          for (const token of required) {
+            assert.ok(source.includes(token), `Missing Worker safeguard: ${token}`);
+          }
+          console.log(`Worker safeguards: PASS (${required.length} checks)`);
+          NODE
