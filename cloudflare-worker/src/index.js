@@ -2085,35 +2085,6 @@ if (
   if (roleError) return roleError;
 
   try {
-    const store = await env.DB.prepare(
-      "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' LIMIT 1"
-    ).bind(authResult.user.id).first();
-
-    if (!store) {
-      return response({
-        success: false,
-        message: "Active store not found"
-      }, 404);
-    }
-
-    // GET: LIST STORE PRODUCTS
-    if (productPath === productPrefix && request.method === "GET") {
-      const result = await env.DB.prepare(`
-        SELECT id, name, description, price_paise, mrp_paise, discount_percent,
-               category, search_keywords, stock, image_key, active, available,
-               admin_approved, approval_status, rejection_reason, created_at, updated_at,
-               CASE WHEN available=1 AND stock>0 THEN 1 ELSE 0 END AS in_stock
-        FROM products
-        WHERE store_id = ? AND active = 1
-        ORDER BY created_at DESC
-      `).bind(store.id).all();
-
-      return response({
-        success: true,
-        products: result.results
-      });
-    }
-
     // INVENTORY-ONLY UPDATE: authenticated, single D1 write; never round-trip product description or price.
     if (productPath === productPrefix + "/inventory" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
@@ -2142,6 +2113,35 @@ if (
         return response({success:false,message:"Product not found in this store"},404);
       }
       return response({success:true,productId,stock:hasStock?stock:undefined,available:hasAvailability?body.available:undefined});
+    }
+
+    const store = await env.DB.prepare(
+      "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' LIMIT 1"
+    ).bind(authResult.user.id).first();
+
+    if (!store) {
+      return response({
+        success: false,
+        message: "Active store not found"
+      }, 404);
+    }
+
+    // GET: LIST STORE PRODUCTS
+    if (productPath === productPrefix && request.method === "GET") {
+      const result = await env.DB.prepare(`
+        SELECT id, name, description, price_paise, mrp_paise, discount_percent,
+               category, search_keywords, stock, image_key, active, available,
+               admin_approved, approval_status, rejection_reason, created_at, updated_at,
+               CASE WHEN available=1 AND stock>0 THEN 1 ELSE 0 END AS in_stock
+        FROM products
+        WHERE store_id = ? AND active = 1
+        ORDER BY created_at DESC
+      `).bind(store.id).all();
+
+      return response({
+        success: true,
+        products: result.results
+      });
     }
 
     // POST: ADD PRODUCT
