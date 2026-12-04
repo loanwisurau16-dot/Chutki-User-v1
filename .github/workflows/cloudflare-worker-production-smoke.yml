@@ -1,5 +1,5 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy validation recheck: Rider finance summary + unreconciled ledger count, Worker v126.
+# Post-deploy validation: Worker health, D1 connectivity, and protected Admin/Rider routes.
 
 on:
   push:
