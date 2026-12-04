@@ -898,7 +898,8 @@ export default {
             "UPDATE users SET email_verified_at=?,email_verification_required=0 WHERE id=? AND role='customer' AND status='active' AND EXISTS (SELECT 1 FROM customer_auth_tokens WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at=?)"
           ).bind(now, account.id, authCode.id, account.id, authCode.token_hash, now)
         ]);
-        if (Number(results?.[1]?.meta?.changes || 0) !== 1) {
+        if (Number(results?.[0]?.meta?.changes || 0) !== 1 ||
+            Number(results?.[1]?.meta?.changes || 0) !== 1) {
           return response({success:false,message:"The verification code is invalid or expired."},400);
         }
         const verifiedUser = await env.DB.prepare(
@@ -942,7 +943,8 @@ export default {
             "UPDATE users SET password_hash=?,token_version=COALESCE(token_version,0)+1 WHERE id=? AND role='customer' AND EXISTS (SELECT 1 FROM customer_auth_tokens WHERE id=? AND user_id=? AND purpose='RESET_PASSWORD' AND token_hash=? AND used_at=?)"
           ).bind(passwordHash, account.id, authCode.id, account.id, authCode.token_hash, now)
         ]);
-        if (Number(results?.[1]?.meta?.changes || 0) !== 1) {
+        if (Number(results?.[0]?.meta?.changes || 0) !== 1 ||
+            Number(results?.[1]?.meta?.changes || 0) !== 1) {
           return response({success:false,message:"The reset code is invalid or expired."},400);
         }
         return response({success:true,message:"Password reset successfully. Sign in with your new password."});
@@ -1050,7 +1052,7 @@ export default {
       }
     }
 
-    // CUSTOMER PASSWORD RESET EMAIL OTP; preserve offline Admin verification for Rider and Store.
+    // RIDER PASSWORD RESET REQUEST: Customer OTP reset; preserve Admin verification for Rider and Store.
     if (url.pathname === "/api/auth/forgot-password" && request.method === "POST") {
       try {
         const body = await request.json();
