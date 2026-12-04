@@ -30,6 +30,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const imageUrl = String(item.imageUrl || '').trim();
   const imageFailed = !imageUrl || failedImageUrl === imageUrl;
+  // Hide legacy oversized/free-text descriptions. Store saves are capped at 240 chars.
+  const productDescription = String(item.description || '').trim();
+  const displayDescription = productDescription.length <= 240 ? productDescription : '';
 
   const mrp = Number(item.mrp || 0);
   const price = Number(item.price || 0);
@@ -128,7 +131,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           )}
         </div>
         <div className="qc-name">{item.name}</div>
-        <div className="qc-unit">{item.description || 'Fresh Stock'}</div>
+        <div className="qc-unit">{displayDescription || 'Fresh Stock'}</div>
       </div>
 
       <div className="qc-footer">
