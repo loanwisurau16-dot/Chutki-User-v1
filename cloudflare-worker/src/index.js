@@ -2611,122 +2611,92 @@ if (
 ) {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
-
   const roleError = checkRole(authResult.user, ["store"]);
   if (roleError) return roleError;
 
   try {
-    const body = await request.json();
-    const orderId = String(body.order_id || "").trim();
+    const body = await request.json().catch(() => ({}));
+    const orderId = String(body.order_id || body.orderId || "").trim();
+    if (!orderId) return response({ success: false, message: "Order ID is required" }, 400);
 
-    if (!orderId) {
+    const store = await env.DB.prepare(
+      "SELECT id FROM stores WHERE owner_id = ? LIMIT 1"
+    ).bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+
+    const order = await env.DB.prepare(
+      "SELECT id,rider_id,status,pickup_verified_at,cancellation_locked FROM orders WHERE id=? AND store_id=? LIMIT 1"
+    ).bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+
+    const currentStatus = String(order.status || "").toLowerCase();
+    const isInitialIssue = ["confirmed", "preparing"].includes(currentStatus);
+    const isReissue = currentStatus === "ready_for_pickup" &&
+      order.pickup_verified_at == null &&
+      Number(order.cancellation_locked || 0) === 0;
+    if (!isInitialIssue && !isReissue) {
       return response({
         success: false,
-        message: "Order ID is required"
-      }, 400);
-    }
-
-    const store = await env.DB.prepare(`
-      SELECT id
-      FROM stores
-      WHERE owner_id = ?
-      LIMIT 1
-    `).bind(authResult.user.id).first();
-
-    if (!store) {
-      return response({
-        success: false,
-        message: "Store profile not found"
-      }, 404);
-    }
-
-    const order = await env.DB.prepare(`
-      SELECT id, status
-      FROM orders
-      WHERE id = ? AND store_id = ?
-      LIMIT 1
-    `).bind(orderId, store.id).first();
-
-    if (!order) {
-      return response({
-        success: false,
-        message: "Order not found"
-      }, 404);
-    }
-
-    if (!["confirmed", "preparing"].includes(order.status)) {
-      return response({
-        success: false,
-        message: "Order must be confirmed or preparing before marking ready",
-        current_status: order.status
+        message: "Only confirmed/preparing orders can be marked ready, and a pickup code can only be reissued before Rider pickup verification",
+        current_status: currentStatus
       }, 409);
     }
 
     const now = new Date().toISOString();
+    const pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
+    const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
+    const pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
+      .map(value => value.toString(16).padStart(2, "0")).join("");
 
-const randomCode = crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000;
-const pickupCode = String(randomCode);
+    // Update the one-time hash and audit event together. A retry after a lost response
+    // issues a fresh code and invalidates the previous one; no plaintext code is stored.
+    const statements = [
+      env.DB.prepare(`
+        UPDATE orders
+        SET status='ready_for_pickup',
+            pickup_code_hash=?,
+            pickup_verified_at=NULL,
+            cancellation_locked=0,
+            updated_at=?
+        WHERE id=? AND store_id=? AND status=?
+          AND (
+            status IN ('confirmed','preparing')
+            OR (status='ready_for_pickup' AND pickup_verified_at IS NULL AND cancellation_locked=0)
+          )
+      `).bind(pickupCodeHash, now, orderId, store.id, currentStatus),
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'PICKUP_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
+      env.DB.prepare(`
+        INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at)
+        VALUES(?,?,?,?,?,?,?)
+      `).bind(
+        crypto.randomUUID(), orderId, authResult.user.id, currentStatus, "ready_for_pickup",
+        isReissue ? "Store reissued random pickup code; previous code invalidated" : "Store marked order ready for pickup",
+        now
+      ),
+      env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(
+        "pickup_code_attempts/" + String(order.rider_id || "") + "/" + orderId
+      )
+    ];
 
-const hashBuffer = await crypto.subtle.digest(
-  "SHA-256",
-  new TextEncoder().encode(pickupCode)
-);
-
-const pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
-  .map(b => b.toString(16).padStart(2, "0"))
-  .join("");
-
-const update = await env.DB.prepare(`
-  UPDATE orders
-  SET status = 'ready_for_pickup',
-      pickup_code_hash = ?,
-      updated_at = ?
-  WHERE id = ?
-    AND store_id = ?
-    AND status = ?
-`).bind(
-  pickupCodeHash,
-  now,
-  orderId,
-  store.id,
-  order.status
-).run();
-    if (update.meta.changes !== 1) {
-      return response({
-        success: false,
-        message: "Order status changed. Refresh and try again."
-      }, 409);
+    try {
+      await env.DB.batch(statements);
+    } catch (error) {
+      return response({ success: false, message: "Order changed during pickup-code issue. Refresh and retry." }, 409);
     }
-
-    await env.DB.prepare(`
-      INSERT INTO order_events
-      (id, order_id, actor_id, old_status, new_status, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      crypto.randomUUID(),
-      orderId,
-      authResult.user.id,
-      order.status,
-      "ready_for_pickup",
-      "Store marked order ready for pickup",
-      now
-    ).run();
 
     return response({
       success: true,
-      message: "Order marked Ready for Pickup",
+      message: isReissue ? "New pickup code issued. Previous code is now invalid." : "Order marked Ready for Pickup",
       order_id: orderId,
       status: "ready_for_pickup",
-      pickup_code: pickupCode
+      pickup_code: pickupCode,
+      reissued: isReissue
     });
-
   } catch (error) {
-    return response({
-      success: false,
-      message: "Could not update order status"
-    }, 500);
+    return response({ success: false, message: "Could not issue Store pickup code" }, 500);
   }
 }
+
 // RIDER: VERIFY STORE-ISSUED RANDOM PICKUP CODE.
 // Only the SHA-256 hash is stored. Successful verification permanently locks rider cancellation.
 if (
@@ -2741,15 +2711,15 @@ if (
   if (accessError) return accessError;
 
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => ({}));
     const orderId = String(body.order_id || "").trim();
     const pickupCode = String(body.pickup_code || body.pickupCode || "").trim();
-    if (!orderId || !/^\d{4}$/.test(pickupCode)) {
+    if (!orderId || !/^\\d{4}$/.test(pickupCode)) {
       return response({ success: false, message: "Valid order ID and 4-digit Store pickup code required" }, 400);
     }
 
     const order = await env.DB.prepare(
-      "SELECT id, store_id, rider_id, status, pickup_code_hash FROM orders WHERE id = ? AND rider_id = ? LIMIT 1"
+      "SELECT id,store_id,rider_id,status,pickup_code_hash FROM orders WHERE id=? AND rider_id=? LIMIT 1"
     ).bind(orderId, authResult.user.id).first();
     if (!order) return response({ success: false, message: "Order is not assigned to your rider account" }, 403);
     if (order.status !== "ready_for_pickup") {
@@ -2757,37 +2727,70 @@ if (
     }
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
+    const nowMs = Date.now();
+    const attemptPath = "pickup_code_attempts/" + authResult.user.id + "/" + orderId;
+    const attemptRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
+    let attemptState = {};
+    try { attemptState = attemptRow?.value_json ? JSON.parse(attemptRow.value_json) : {}; } catch {}
+    if (Number(attemptState.lockedUntil || 0) > nowMs) {
+      return response({ success: false, code: "PICKUP_CODE_LOCKED", message: "Pickup code locked for 5 minutes after repeated incorrect attempts. Ask Store to reissue the code if needed." }, 429);
+    }
+
     const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
     const submittedHash = Array.from(new Uint8Array(hashBuffer))
-      .map(b => b.toString(16).padStart(2, "0")).join("");
+      .map(value => value.toString(16).padStart(2, "0")).join("");
     if (submittedHash !== order.pickup_code_hash) {
-      return response({ success: false, message: "Incorrect Store pickup code" }, 403);
+      await env.DB.prepare(`
+        INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(path) DO UPDATE SET
+          value_json=CASE
+            WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.lockedUntil') AS INTEGER),0)>? THEN admin_documents.value_json
+            WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.lockedUntil') AS INTEGER),0)>0 THEN '{"failures":1,"lockedUntil":0}'
+            WHEN COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)>=4 THEN json_object('failures',5,'lockedUntil',?)
+            ELSE json_object('failures',COALESCE(CAST(json_extract(admin_documents.value_json,'$.failures') AS INTEGER),0)+1,'lockedUntil',0)
+          END,
+          updated_by=excluded.updated_by,updated_at=excluded.updated_at
+      `).bind(
+        attemptPath, JSON.stringify({ failures: 1, lockedUntil: 0 }), authResult.user.id,
+        new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), nowMs, nowMs + 300000
+      ).run();
+      const updatedAttempt = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(attemptPath).first();
+      let updatedState = {};
+      try { updatedState = updatedAttempt?.value_json ? JSON.parse(updatedAttempt.value_json) : {}; } catch {}
+      if (Number(updatedState.lockedUntil || 0) > nowMs) {
+        return response({ success: false, code: "PICKUP_CODE_LOCKED", message: "5 incorrect pickup-code attempts. Locked for 5 minutes." }, 429);
+      }
+      return response({ success: false, code: "PICKUP_CODE_INVALID", message: "Incorrect Store pickup code" }, 403);
     }
 
     const now = new Date().toISOString();
-    const deliveryOtpExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    const update = await env.DB.prepare(`
-      UPDATE orders
-      SET status='picked_up',
-          pickup_code_hash=NULL,
-          pickup_verified_at=?,
-          cancellation_locked=1,
-          delivery_otp_expires_at=?,
-          updated_at=?
-      WHERE id=? AND rider_id=? AND status='ready_for_pickup'
-        AND pickup_code_hash=? AND cancellation_locked=0
-    `).bind(now, deliveryOtpExpiry, now, orderId, authResult.user.id, order.pickup_code_hash).run();
-    if (Number(update.meta?.changes || 0) !== 1) {
-      return response({ success: false, message: "Order already picked up or changed; refresh and retry" }, 409);
+    const deliveryOtpExpiry = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`
+          UPDATE orders
+          SET status='picked_up',
+              pickup_code_hash=NULL,
+              pickup_verified_at=?,
+              cancellation_locked=1,
+              delivery_otp_expires_at=?,
+              updated_at=?
+          WHERE id=? AND rider_id=? AND status='ready_for_pickup'
+            AND pickup_code_hash=? AND cancellation_locked=0
+        `).bind(now, deliveryOtpExpiry, now, orderId, authResult.user.id, order.pickup_code_hash),
+        env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'PICKUP_VERIFY_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
+        env.DB.prepare(`
+          INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at)
+          VALUES(?,?,?,?,?,?,?)
+        `).bind(
+          crypto.randomUUID(), orderId, authResult.user.id,
+          "ready_for_pickup", "picked_up", "Random Store pickup code verified by Rider", now
+        ),
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath)
+      ]);
+    } catch (error) {
+      return response({ success: false, message: "Pickup verification state changed. Refresh and retry." }, 409);
     }
-
-    await env.DB.prepare(`
-      INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at)
-      VALUES (?,?,?,?,?,?,?)
-    `).bind(
-      crypto.randomUUID(), orderId, authResult.user.id,
-      "ready_for_pickup", "picked_up", "Random Store pickup code verified by Rider", now
-    ).run();
 
     return response({
       success: true,
