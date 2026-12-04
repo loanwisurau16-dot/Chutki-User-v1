@@ -3482,7 +3482,35 @@ if (
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
         try {
-          await env.DB.prepare(`INSERT INTO rider_cod_settlements (id, rider_id, amount_paise, payment_reference, rider_note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`).bind(id, authResult.user.id, amountPaise, reference, isCash ? "PHYSICAL_CASH_HANDOVER" : "UPI_TRANSFER", now, now).run();
+          // Re-check remaining COD and create the pending reservation in one SQLite
+          // statement. Concurrent requests with different UTRs cannot both reserve
+          // the same delivered COD balance.
+          const inserted = await env.DB.prepare(`
+            INSERT INTO rider_cod_settlements
+              (id, rider_id, amount_paise, payment_reference, rider_note, status, created_at, updated_at)
+            SELECT ?, ?, ?, ?, ?, 'pending', ?, ?
+            WHERE ? <= MAX(0,
+              COALESCE((SELECT SUM(total_paise) FROM orders
+                WHERE rider_id=? AND LOWER(status)='delivered'
+                  AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0)
+              - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
+              - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                WHERE rider_id=? AND LOWER(status)='pending'),0)
+            )
+          `).bind(
+            id, authResult.user.id, amountPaise, reference,
+            isCash ? "PHYSICAL_CASH_HANDOVER" : "UPI_TRANSFER",
+            now, now, amountPaise,
+            authResult.user.id, authResult.user.id, authResult.user.id
+          ).run();
+          if (Number(inserted.meta?.changes || 0) !== 1) {
+            return response({
+              success:false,
+              code:"COD_BALANCE_CHANGED",
+              message:"Available COD cash changed while this deposit was being submitted. Refresh the balance and try again."
+            },409);
+          }
         } catch (insertError) {
           const message = String(insertError?.message || insertError || "");
           if (message.includes("UNIQUE constraint failed")) {
