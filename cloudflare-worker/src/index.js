@@ -2625,7 +2625,7 @@ if (
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
 
     const order = await env.DB.prepare(
-      "SELECT id,rider_id,status,pickup_verified_at,cancellation_locked FROM orders WHERE id=? AND store_id=? LIMIT 1"
+      "SELECT id,rider_id,status,pickup_code_hash,pickup_verified_at,cancellation_locked FROM orders WHERE id=? AND store_id=? LIMIT 1"
     ).bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
 
@@ -2658,12 +2658,12 @@ if (
             pickup_verified_at=NULL,
             cancellation_locked=0,
             updated_at=?
-        WHERE id=? AND store_id=? AND status=?
+        WHERE id=? AND store_id=? AND status=? AND pickup_code_hash IS ?
           AND (
             status IN ('confirmed','preparing')
             OR (status='ready_for_pickup' AND pickup_verified_at IS NULL AND cancellation_locked=0)
           )
-      `).bind(pickupCodeHash, now, orderId, store.id, currentStatus),
+      `).bind(pickupCodeHash, now, orderId, store.id, currentStatus, order.pickup_code_hash),
       env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'PICKUP_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
       env.DB.prepare(`
         INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at)
@@ -3490,7 +3490,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
             pickup_verified_at=CASE WHEN ?='ready_for_pickup' THEN NULL ELSE pickup_verified_at END,
             cancellation_locked=CASE WHEN ?='ready_for_pickup' THEN 0 ELSE cancellation_locked END,
             updated_at=?
-        WHERE id=? AND status=?
+        WHERE id=? AND status=? AND pickup_code_hash IS ?
           AND (
             ?=0
             OR status IN ('confirmed','preparing')
@@ -3498,7 +3498,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           )
       `).bind(
         dbStatus, dbStatus, pickupCodeHash, dbStatus, dbStatus, now,
-        orderId, currentStatus, isPickupIssue ? 1 : 0
+        orderId, currentStatus, existing.pickup_code_hash, isPickupIssue ? 1 : 0
       ),
       env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'PICKUP_ADMIN_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
       env.DB.prepare(`
