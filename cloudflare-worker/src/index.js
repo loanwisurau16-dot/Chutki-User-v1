@@ -617,6 +617,25 @@ export default {
   });
  }
 
+
+    // AUTHENTICATED LOGOUT: revoke all JWTs issued to this user by advancing token_version.
+    // The current token is checked before incrementing; all existing sessions then fail closed.
+    if (url.pathname === "/api/auth/logout" && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      try {
+        const result = await env.DB.prepare(
+          "UPDATE users SET token_version=COALESCE(token_version,0)+1 WHERE id=? AND status='active'"
+        ).bind(authResult.user.id).run();
+        if (Number(result.meta?.changes || 0) !== 1) {
+          return response({ success: false, message: "Session could not be revoked" }, 409);
+        }
+        return response({ success: true, message: "Session revoked" });
+      } catch (error) {
+        return response({ success: false, message: "Could not revoke session" }, 500);
+      }
+    }
+
     // PUBLIC CATALOG: only admin-approved, active products from approved non-suspended stores.
     // Catalog browsing is public; customer-specific profile, wallet and orders remain authenticated.
     if (url.pathname === "/api/catalog/public" && request.method === "GET") {
