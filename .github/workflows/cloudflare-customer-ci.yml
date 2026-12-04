@@ -38,6 +38,13 @@ jobs:
           grep -q "COD_DEPOSIT_LIMIT" cloudflare-worker/src/index.js
           grep -q "PHYSICAL_CASH_HANDOVER" cloudflare-worker/src/index.js
           grep -q "rider_payout_allocations a WHERE a.earning_id=de.id" cloudflare-worker/src/index.js
+      - name: Verify one earnings ledger row per order
+        run: |
+          grep -q "CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_earnings_order_unique" cloudflare-worker/migrations/0007_unique_delivery_earnings_order.sql
+          grep -q "rider-earnings-reconcile" cloudflare-worker/src/index.js
+          grep -q "ADMIN_EARNINGS_RECONCILIATION_REQUIRED" cloudflare-worker/src/index.js
+      - name: Test audited Rider earnings reconciliation
+        run: python3 -m unittest cloudflare-worker.tests.test_admin_rider_earnings_reconciliation -v
       - name: Test atomic COD settlement reservation and UTR uniqueness
         shell: bash
         run: |
