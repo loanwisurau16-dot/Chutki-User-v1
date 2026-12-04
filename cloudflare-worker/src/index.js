@@ -85,6 +85,73 @@ async function verifyToken(token, secret) {
   }
 }
 
+const GOOGLE_WEB_CLIENT_ID = "396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com";
+let googleJwksCache = null;
+let googleJwksCacheUntil = 0;
+
+async function verifyGoogleIdToken(idToken) {
+  try {
+    const raw = String(idToken || "");
+    if (raw.length < 100 || raw.length > 10000) return null;
+    const parts = raw.split(".");
+    if (parts.length !== 3) return null;
+    const header = JSON.parse(new TextDecoder().decode(unb64(parts[0])));
+    const claims = JSON.parse(new TextDecoder().decode(unb64(parts[1])));
+    if (header.alg !== "RS256" || !header.kid) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (!claims.sub || !claims.email || !claims.exp || Number(claims.exp) <= now ||
+        Number(claims.iat || 0) > now + 300 ||
+        !["accounts.google.com", "https://accounts.google.com"].includes(String(claims.iss || ""))) return null;
+    const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (!aud.includes(GOOGLE_WEB_CLIENT_ID) ||
+        (claims.azp && claims.azp !== GOOGLE_WEB_CLIENT_ID) ||
+        claims.email_verified !== true) return null;
+
+    if (!googleJwksCache || Date.now() >= googleJwksCacheUntil) {
+      const response = await fetch("https://www.googleapis.com/oauth2/v3/certs", {
+        headers: { "Accept": "application/json" }
+      });
+      if (!response.ok) return null;
+      const cacheControl = response.headers.get("Cache-Control") || "";
+      const maxAgeMatch = cacheControl.match(/max-age=(\\d+)/i);
+      const maxAgeSeconds = maxAgeMatch ? Math.min(3600, Math.max(60, Number(maxAgeMatch[1]))) : 300;
+      const keySet = await response.json();
+      if (!Array.isArray(keySet.keys)) return null;
+      googleJwksCache = keySet.keys;
+      googleJwksCacheUntil = Date.now() + maxAgeSeconds * 1000;
+    }
+
+    const jwk = googleJwksCache.find(key => key.kid === header.kid && key.kty === "RSA" && key.use === "sig");
+    if (!jwk) {
+      googleJwksCacheUntil = 0;
+      return null;
+    }
+    const publicKey = await crypto.subtle.importKey(
+      "jwk", jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false, ["verify"]
+    );
+    const valid = await crypto.subtle.verify(
+      { name: "RSASSA-PKCS1-v1_5" },
+      publicKey,
+      unb64(parts[2]),
+      encoder.encode(parts[0] + "." + parts[1])
+    );
+    if (!valid) return null;
+
+    const email = String(claims.email).trim().toLowerCase();
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) return null;
+    return {
+      sub: String(claims.sub),
+      email,
+      name: String(claims.name || email.split("@")[0]).replace(/[\\u0000-\\u001f\\u007f]/g, "").trim().slice(0, 100),
+      hd: String(claims.hd || "")
+    };
+  } catch {
+    return null;
+  }
+}
+
 const responseHeaders = {
   "Content-Type": "application/json",
   "Access-Control-Allow-Origin": "*",
@@ -600,6 +667,105 @@ export default {
 
       } catch {
         return response({ success: false, message: "Login failed" }, 500);
+      }
+    }
+
+    // GOOGLE SIGN-IN: accept only Google-signed ID tokens for the configured Web OAuth client.
+    // Store accounts must already exist and be Admin-approved; only Customers may self-register.
+    if (url.pathname === "/api/auth/google" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const requestedRole = String(body.role || "customer").trim().toLowerCase();
+        if (!["customer", "store"].includes(requestedRole)) {
+          return response({success:false,message:"Unsupported Google sign-in role"},400);
+        }
+        const identity = await verifyGoogleIdToken(body.idToken);
+        if (!identity) return response({success:false,message:"Google sign-in token is invalid or expired"},401);
+
+        let user = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version,google_sub FROM users WHERE google_sub=? LIMIT 1"
+        ).bind(identity.sub).first();
+
+        if (user && String(user.email || "").toLowerCase() !== identity.email) {
+          return response({success:false,message:"Google account email changed. Contact Admin to relink this account."},409);
+        }
+
+        if (!user) {
+          user = await env.DB.prepare(
+            "SELECT id,email,name,role,status,token_version,google_sub FROM users WHERE lower(email)=? LIMIT 1"
+          ).bind(identity.email).first();
+        }
+
+        const isAuthoritativeGoogleEmail = identity.email.endsWith("@gmail.com") || Boolean(identity.hd);
+        if (!user) {
+          if (requestedRole !== "customer") {
+            return response({success:false,message:"Store Google sign-in is only available for an existing approved Store account."},403);
+          }
+          if (!isAuthoritativeGoogleEmail) {
+            return response({success:false,message:"For non-Gmail Google accounts, create an account with email/password first, then link Google after verification."},403);
+          }
+          const id = crypto.randomUUID();
+          const now = new Date().toISOString();
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO users(id,email,password_hash,name,role,status,token_version,email_verified_at,email_verification_required,google_sub) VALUES(?,?,NULL,?,'customer','active',0,?,0,?)")
+              .bind(id,identity.email,identity.name,now,identity.sub),
+            env.DB.prepare("INSERT OR IGNORE INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,0,?)")
+              .bind(id,now)
+          ]);
+          user = await env.DB.prepare(
+            "SELECT id,email,name,role,status,token_version,google_sub FROM users WHERE id=? LIMIT 1"
+          ).bind(id).first();
+        } else {
+          if (String(user.role || "").toLowerCase() !== requestedRole) {
+            return response({success:false,message:"This Google account is not registered for the selected panel."},403);
+          }
+          if (user.status !== "active") {
+            return response({success:false,message:"This account is not active. Contact Admin."},403);
+          }
+          if (user.google_sub && user.google_sub !== identity.sub) {
+            return response({success:false,message:"A different Google account is already linked to this account."},409);
+          }
+          if (!user.google_sub && !isAuthoritativeGoogleEmail) {
+            return response({success:false,message:"Verify this email with your password before linking Google sign-in."},403);
+          }
+          const linked = await env.DB.prepare(
+            "UPDATE users SET google_sub=?,email_verified_at=COALESCE(email_verified_at,?),email_verification_required=0 WHERE id=? AND role=? AND (google_sub IS NULL OR google_sub=?)"
+          ).bind(identity.sub,new Date().toISOString(),user.id,requestedRole,identity.sub).run();
+          if (Number(linked.meta?.changes || 0) !== 1) {
+            return response({success:false,message:"Google account could not be linked safely. Contact Admin."},409);
+          }
+          user = await env.DB.prepare(
+            "SELECT id,email,name,role,status,token_version,google_sub FROM users WHERE id=? LIMIT 1"
+          ).bind(user.id).first();
+        }
+
+        if (!user || user.status !== "active" || String(user.role || "").toLowerCase() !== requestedRole) {
+          return response({success:false,message:"Account is not eligible for Google sign-in."},403);
+        }
+        if (requestedRole === "store") {
+          const store = await env.DB.prepare(
+            "SELECT approved,suspended,status FROM stores WHERE owner_id=? LIMIT 1"
+          ).bind(user.id).first();
+          const storeStatus = String(store?.status || "").toLowerCase();
+          if (!store || Number(store.approved) !== 1 || Number(store.suspended) === 1 ||
+              !["active", "approved"].includes(storeStatus)) {
+            return response({success:false,message:"Store account is awaiting Admin approval or is suspended."},403);
+          }
+        } else {
+          await env.DB.prepare(
+            "INSERT OR IGNORE INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,0,?)"
+          ).bind(user.id,new Date().toISOString()).run();
+        }
+        const token = await makeToken(user,env.JWT_SECRET);
+        return response({
+          success:true,token,expiresIn:7200,
+          user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:user.role}
+        });
+      } catch (error) {
+        if (String(error?.message || "").toLowerCase().includes("unique")) {
+          return response({success:false,message:"Google account is already linked to another Chutki account."},409);
+        }
+        return response({success:false,message:"Google sign-in could not be completed."},500);
       }
     }
 
