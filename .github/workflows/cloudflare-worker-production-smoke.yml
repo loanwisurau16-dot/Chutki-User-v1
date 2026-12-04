@@ -1,4 +1,5 @@
 name: Cloudflare Worker Production Smoke
+# Post-deploy validation recheck: Rider finance summary + unreconciled ledger count, Worker v126.
 
 on:
   push:
