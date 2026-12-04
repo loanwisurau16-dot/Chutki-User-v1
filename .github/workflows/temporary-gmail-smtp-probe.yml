@@ -1,0 +1,29 @@
+name: Temporary Gmail SMTP TLS Probe
+
+on:
+  push:
+    branches:
+      - test/smtp-tls-probe-20261204
+
+permissions:
+  contents: read
+
+jobs:
+  smtp-tls:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Cloudflare Worker outbound SMTP STARTTLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(curl --silent --show-error --fail --max-time 35 \
+            https://chutki-smtp-probe-20261204.nurhussainpramanik15.workers.dev/)"
+          echo "$response"
+          node -e '
+            const result = JSON.parse(process.argv[1]);
+            if (result.ok !== true || result.phase !== "tls-established") {
+              console.error("Cloudflare SMTP STARTTLS probe failed:", result);
+              process.exit(1);
+            }
+            console.log("Gmail SMTP TCP + STARTTLS handshake: PASS");
+          ' "$response"
