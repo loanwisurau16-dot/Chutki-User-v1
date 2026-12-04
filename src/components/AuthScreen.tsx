@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { registerPlugin } from '@capacitor/core';
-import { customerGoogleLogin, customerLogin, customerRegister, requestCustomerPasswordReset, type CloudflareUser } from '../services/cloudflareApi';
+import { customerGoogleLogin, customerLogin, customerRegister, requestCustomerPasswordReset, resendCustomerVerification, resetCustomerPassword, verifyCustomerEmail, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -80,6 +80,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [authTab, setAuthTab] = useState<'login' | 'signup'>('login');
   const [authError, setAuthError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [authFlow, setAuthFlow] = useState<'auth' | 'verify-email' | 'reset-password'>('auth');
+  const [flowEmail, setFlowEmail] = useState('');
+  const [flowCode, setFlowCode] = useState('');
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
+  const [resetPasswordConfirm, setResetPasswordConfirm] = useState('');
 
   // Login fields
   const [loginEmail, setLoginEmail] = useState('');
@@ -113,7 +118,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleToggleAuthTab = (type: 'login' | 'signup') => {
     setAuthError('');
+    setAuthFlow('auth');
     setAuthTab(type);
+  };
+
+  const handleBackToAuth = () => {
+    setAuthError('');
+    setAuthFlow('auth');
+    setAuthTab('login');
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -139,16 +151,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setAuthGuard(reset);
       saveAuthGuard(reset);
     } catch (err) {
-      const nextGuard = recordAuthAttemptState(authGuard, false);
-      setAuthGuard(nextGuard);
-      saveAuthGuard(nextGuard);
-      const nextLock = getAuthLockoutRemainingSec(nextGuard);
-      if (nextLock > 0) {
-        setAuthError(
-          `Account login temporarily locked for ${nextLock}s after repeated failed attempts.`
-        );
+      if (err instanceof Error && /Verify your email address before signing in/i.test(err.message)) {
+        setFlowEmail(email);
+        setFlowCode('');
+        setAuthFlow('verify-email');
+        try {
+          await resendCustomerVerification(email);
+          setAuthError('A fresh verification code has been requested. Check your inbox and spam folder.');
+        } catch {
+          setAuthError('Your email still needs verification. Tap Resend Code to try again.');
+        }
       } else {
-        setAuthError(mapAuthErrorSafe(err, 'login'));
+        const nextGuard = recordAuthAttemptState(authGuard, false);
+        setAuthGuard(nextGuard);
+        saveAuthGuard(nextGuard);
+        const nextLock = getAuthLockoutRemainingSec(nextGuard);
+        if (nextLock > 0) {
+          setAuthError(
+            `Account login temporarily locked for ${nextLock}s after repeated failed attempts.`
+          );
+        } else {
+          setAuthError(mapAuthErrorSafe(err, 'login'));
+        }
       }
     } finally {
       setIsSubmitting(false);
@@ -165,11 +189,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSubmitting(true);
     try {
       await requestCustomerPasswordReset(email);
+      setFlowEmail(email);
+      setFlowCode('');
+      setResetPasswordValue('');
+      setResetPasswordConfirm('');
+      setAuthFlow('reset-password');
       triggerHaptic('success');
-      showToast(
-        'If an eligible account exists, a password reset request has been submitted to Chutki support. Admin will verify the account.',
-        'info'
-      );
+      showToast('If an eligible Customer account exists, a reset code has been sent.', 'info');
     } catch (err) {
       triggerHaptic('error');
       setAuthError(mapAuthErrorSafe(err, 'login'));
@@ -250,11 +276,106 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
         referralCode: refCodeInput,
       });
-      onAuthSuccess(result.user);
+      setFlowEmail(result.email || email);
+      setFlowCode('');
+      setAuthFlow('verify-email');
       triggerHaptic('success');
-      showToast('Account created successfully!', 'success');
+      showToast(
+        result.verificationEmailSent
+          ? 'Verification code sent. Check your inbox and spam folder.'
+          : 'Account created. Email delivery failed; use Resend Code to retry.',
+        result.verificationEmailSent ? 'success' : 'danger'
+      );
     } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'signup'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const code = flowCode.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setAuthError('Enter the 6-digit verification code.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const result = await verifyCustomerEmail(flowEmail, code);
+      triggerHaptic('success');
+      showToast('Email verified. Welcome to Chutki!', 'success');
+      const reset = recordAuthAttemptState(authGuard, true);
+      setAuthGuard(reset);
+      saveAuthGuard(reset);
+      onAuthSuccess(result.user);
+    } catch (err) {
+      triggerHaptic('error');
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setAuthError('');
+    setIsSubmitting(true);
+    try {
+      await resendCustomerVerification(flowEmail);
+      showToast('If this account needs verification, a fresh code has been sent.', 'info');
+      setAuthError('Check your inbox and spam folder. Codes expire in 10 minutes.');
+    } catch (err) {
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (!/^\d{6}$/.test(flowCode.trim())) {
+      setAuthError('Enter the 6-digit reset code.');
+      return;
+    }
+    const strength = evaluatePasswordStrength(resetPasswordValue);
+    if (!strength.valid) {
+      setAuthError(strength.reason || 'Choose a stronger password.');
+      return;
+    }
+    if (resetPasswordValue !== resetPasswordConfirm) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await resetCustomerPassword(flowEmail, flowCode.trim(), resetPasswordValue);
+      setLoginEmail(flowEmail);
+      setLoginPassword('');
+      setResetPasswordValue('');
+      setResetPasswordConfirm('');
+      setAuthFlow('auth');
+      setAuthTab('login');
+      triggerHaptic('success');
+      showToast('Password reset successfully. Sign in with your new password.', 'success');
+    } catch (err) {
+      triggerHaptic('error');
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendResetCode = async () => {
+    setAuthError('');
+    setIsSubmitting(true);
+    try {
+      await requestCustomerPasswordReset(flowEmail);
+      showToast('If an eligible Customer account exists, another reset code has been requested.', 'info');
+      setAuthError('Check your inbox and spam folder. Codes expire in 10 minutes.');
+    } catch (err) {
+      setAuthError(mapAuthErrorSafe(err, 'login'));
     } finally {
       setIsSubmitting(false);
     }
@@ -295,6 +416,95 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const pwdStrength = evaluatePasswordStrength(signupPassword);
+
+  if (authFlow === 'verify-email') {
+    return (
+      <div id="auth-screen">
+        <div className="auth-screen-inner">
+          <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
+            <h1 style={{ fontSize: '1.75rem', fontWeight: 900 }}>{brandName}</h1>
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+              Verify your email to activate your Customer account
+            </p>
+          </div>
+          <form id="customer-email-otp-form" onSubmit={handleVerifyEmail}>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: 900, textAlign: 'center' }}>Email verification</h2>
+            <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+              Enter the 6-digit code sent to <strong>{flowEmail}</strong>. It expires in 10 minutes.
+            </p>
+            <div className="form-group">
+              <label htmlFor="customer-email-otp">6-digit code</label>
+              <input
+                id="customer-email-otp"
+                className="form-input"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                pattern="[0-9]{6}"
+                value={flowCode}
+                onChange={(e) => setFlowCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                required
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+              {isSubmitting ? 'Verifying...' : 'Verify Email'}
+            </button>
+          </form>
+          <button type="button" className="btn btn-outline" style={{ marginTop: '0.65rem' }} disabled={isSubmitting} onClick={() => void handleResendVerification()}>
+            {isSubmitting ? 'Sending...' : 'Resend Code'}
+          </button>
+          <button type="button" className="btn btn-outline" style={{ marginTop: '0.65rem' }} onClick={handleBackToAuth}>
+            Back to Sign In
+          </button>
+          {authError && <div id="auth-error" role="alert" style={{ color: 'var(--danger)', fontSize: '0.82rem', textAlign: 'center', marginTop: '10px', fontWeight: 700 }}>{authError}</div>}
+        </div>
+      </div>
+    );
+  }
+
+  if (authFlow === 'reset-password') {
+    return (
+      <div id="auth-screen">
+        <div className="auth-screen-inner">
+          <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
+            <h1 style={{ fontSize: '1.75rem', fontWeight: 900 }}>{brandName}</h1>
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+              Recover your Customer account
+            </p>
+          </div>
+          <form id="customer-password-reset-form" onSubmit={handleResetPassword}>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: 900, textAlign: 'center' }}>Reset password</h2>
+            <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+              Enter the reset code sent to <strong>{flowEmail}</strong>, then choose a new password.
+            </p>
+            <div className="form-group">
+              <label htmlFor="customer-reset-otp">6-digit reset code</label>
+              <input id="customer-reset-otp" className="form-input" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}" value={flowCode} onChange={(e) => setFlowCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
+            </div>
+            <div className="form-group">
+              <label htmlFor="customer-reset-new-password">New password (10+ characters)</label>
+              <input id="customer-reset-new-password" className="form-input" type="password" autoComplete="new-password" minLength={10} value={resetPasswordValue} onChange={(e) => setResetPasswordValue(e.target.value)} required />
+            </div>
+            <div className="form-group">
+              <label htmlFor="customer-reset-confirm-password">Confirm new password</label>
+              <input id="customer-reset-confirm-password" className="form-input" type="password" autoComplete="new-password" minLength={10} value={resetPasswordConfirm} onChange={(e) => setResetPasswordConfirm(e.target.value)} required />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+              {isSubmitting ? 'Resetting...' : 'Reset Password'}
+            </button>
+          </form>
+          <button type="button" className="btn btn-outline" style={{ marginTop: '0.65rem' }} disabled={isSubmitting} onClick={() => void handleResendResetCode()}>
+            {isSubmitting ? 'Sending...' : 'Resend Reset Code'}
+          </button>
+          <button type="button" className="btn btn-outline" style={{ marginTop: '0.65rem' }} onClick={handleBackToAuth}>
+            Back to Sign In
+          </button>
+          {authError && <div id="auth-error" role="alert" style={{ color: 'var(--danger)', fontSize: '0.82rem', textAlign: 'center', marginTop: '10px', fontWeight: 700 }}>{authError}</div>}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div id="auth-screen">
