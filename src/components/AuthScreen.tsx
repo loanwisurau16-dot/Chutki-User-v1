@@ -474,7 +474,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               />
             </div>
             <div className="form-group">
-              <label htmlFor="signup-password">Create Password (8+ chars, letters & numbers)</label>
+              <label htmlFor="signup-password">Create Password (10+ chars, letters & numbers)</label>
               <div className="password-input-wrap">
                 <input
                   type={showSignupPwd ? 'text' : 'password'}
@@ -482,7 +482,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   className="form-input"
                   placeholder="••••••••"
                   autoComplete="new-password"
-                  minLength={8}
+                  minLength={10}
                   value={signupPassword}
                   onChange={(e) => setSignupPassword(e.target.value)}
                   required
