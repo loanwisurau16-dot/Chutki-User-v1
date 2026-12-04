@@ -2134,7 +2134,7 @@ if (
         !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
         !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
-        description.length > 2000 ||
+        description.length > 240 ||
         imageKey.length > 500
       ) {
         return response({
@@ -2143,6 +2143,7 @@ if (
         }, 400);
       }
 
+      const calculatedDiscountPercent = mrp > price ? Math.round(((mrp - price) / mrp) * 100) : 0;
       const id = crypto.randomUUID();
       const pricePaise = Math.round(price * 100);
 
@@ -2153,7 +2154,7 @@ if (
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'PENDING')
       `).bind(
         id, store.id, name, description,
-        pricePaise, Math.round(mrp * 100), Math.round(discountPercent),
+        pricePaise, Math.round(mrp * 100), calculatedDiscountPercent,
         category, searchKeywords, stock, imageKey || null
       ).run();
 
@@ -2197,7 +2198,7 @@ if (
         !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
         !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
-        description.length > 2000 ||
+        description.length > 240 ||
         imageKey.length > 500
       ) {
         return response({
@@ -2206,6 +2207,7 @@ if (
         }, 400);
       }
 
+      const calculatedDiscountPercent = mrp > price ? Math.round(((mrp - price) / mrp) * 100) : 0;
       const result = await env.DB.prepare(`
         UPDATE products
         SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
@@ -2214,7 +2216,7 @@ if (
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
         name, description, Math.round(price * 100), Math.round(mrp * 100),
-        Math.round(discountPercent), category, searchKeywords,
+        calculatedDiscountPercent, category, searchKeywords,
         stock, imageKey || null, available, new Date().toISOString(), productId, store.id
       ).run();
 
