@@ -2817,7 +2817,7 @@ if (
     const orderId = String(body.order_id || body.orderId || "").trim();
     const deliveryPin = String(body.delivery_pin || body.deliveryPin || "").trim();
     if (!orderId) return response({ success: false, message: "Order ID is required" }, 400);
-    if (!/^\\d{4}$/.test(deliveryPin)) return response({ success: false, message: "Customer 4-digit delivery PIN is required" }, 400);
+    if (!/^\d{4}$/.test(deliveryPin)) return response({ success: false, message: "Customer 4-digit delivery PIN is required" }, 400);
     const order = await env.DB.prepare(
       "SELECT o.id,o.rider_id,o.status,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?"
     ).bind(orderId).first();
@@ -3877,7 +3877,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String).filter(x=>x.length>0&&x.length<100))].slice(0,20):[];
       const deliveryPin=String(b.delivery_pin||b.deliveryPin||"").trim();
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
-      if(!/^\\d{4}$/.test(deliveryPin))return response({success:false,message:"Customer 4-digit delivery PIN is required"},400);
+      if(!/^\d{4}$/.test(deliveryPin))return response({success:false,message:"Customer 4-digit delivery PIN is required"},400);
       const earningConfig=await getRiderEarningConfig(env);
       const rad=v=>v*Math.PI/180;
       const distance=(la1,lo1,la2,lo2)=>{
