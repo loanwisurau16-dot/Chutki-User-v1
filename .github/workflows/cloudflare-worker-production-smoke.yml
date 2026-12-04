@@ -63,3 +63,25 @@ jobs:
             }
             console.log("Store password reset endpoint rejects unauthenticated requests.");
           '
+
+      - name: Verify Rider sync requires an authenticated session
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output rider-sync-response.json \
+            --write-out "%{http_code}" \
+            "$API_BASE_URL/api/rider/sync")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated Rider sync to return 401, got $status"
+            cat rider-sync-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./rider-sync-response.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected Rider sync auth response:", result);
+              process.exit(1);
+            }
+            console.log("Rider sync endpoint requires a valid JWT session.");
+          '
