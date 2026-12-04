@@ -78,10 +78,12 @@ async function sendGmailEmail(env, recipient, subject, plainText) {
 
   let socket, reader, writer;
   try {
-    socket = connect({ hostname: "smtp.gmail.com", port: 587 }, { secureTransport: "starttls" });
+    // Gmail supports implicit TLS on 465. Use AUTH LOGIN rather than the
+    // previous 587/STARTTLS + AUTH PLAIN path.
+    socket = connect({ hostname: "smtp.gmail.com", port: 465 }, { secureTransport: "on" });
     reader = socket.readable.getReader();
     writer = socket.writable.getWriter();
-    let state = { buffer: "", decoder: new TextDecoder() };
+    const state = { buffer: "", decoder: new TextDecoder() };
     const expectReply = async (codes) => {
       const result = await readSmtpReply(reader, state);
       if (!codes.includes(result.code)) throw new Error("smtp_reply_" + result.code);
@@ -94,17 +96,10 @@ async function sendGmailEmail(env, recipient, subject, plainText) {
 
     await expectReply([220]);
     const hello = await command("EHLO chutki-api.workers.dev", [250]);
-    if (!hello.lines.some(line => line.toUpperCase().includes("STARTTLS"))) throw new Error("smtp_starttls_unavailable");
-    await command("STARTTLS", [220]);
-    reader.releaseLock();
-    writer.releaseLock();
-
-    socket = socket.startTls();
-    reader = socket.readable.getReader();
-    writer = socket.writable.getWriter();
-    state = { buffer: "", decoder: new TextDecoder() };
-    await command("EHLO chutki-api.workers.dev", [250]);
-    await command("AUTH PLAIN " + smtpBase64(encoder.encode("\0" + username + "\0" + password)), [235]);
+    if (!hello.lines.some(line => /AUTH\b/i.test(line))) throw new Error("smtp_auth_not_advertised");
+    await command("AUTH LOGIN", [334]);
+    await command(smtpBase64(encoder.encode(username)), [334]);
+    await command(smtpBase64(encoder.encode(password)), [235]);
     await command("MAIL FROM:<" + username + ">", [250]);
     await command("RCPT TO:<" + to + ">", [250, 251]);
     await command("DATA", [354]);
