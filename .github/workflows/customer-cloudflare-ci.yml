@@ -135,6 +135,15 @@ jobs:
           assert.ok(productCardSource.includes('productDescription.length <= 240'), 'Customer cards must hide legacy oversized descriptions');
           assert.ok(productCardSource.includes("displayDescription || 'Fresh Stock'"), 'Customer cards must use safe fallback text for hidden descriptions');
           console.log('Legacy oversized product description fallback: PASS');
+          const inventoryStart = source.indexOf('productPath === productPrefix + "/inventory"');
+          const inventoryEnd = source.indexOf('// POST: ADD PRODUCT', inventoryStart);
+          const inventoryRoute = source.slice(inventoryStart, inventoryEnd);
+          assert.ok(inventoryStart >= 0 && inventoryEnd > inventoryStart, 'Store inventory-only endpoint is missing');
+          assert.ok(inventoryRoute.includes('SET stock=?'), 'Stock-only update must write only the stock column');
+          assert.ok(inventoryRoute.includes('SET available=?'), 'Listing toggle must write only the availability column');
+          assert.ok(inventoryRoute.includes('store_id=? AND active=1'), 'Inventory-only updates must be scoped to the authenticated store');
+          assert.ok(!inventoryRoute.includes('description='), 'Inventory updates must not rewrite product descriptions');
+          console.log('Store inventory-only D1 update and ownership guard: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
