@@ -105,6 +105,13 @@ jobs:
           assert.ok(singleStart >= 0 && singleEnd > singleStart, 'Legacy single-order delivery route missing');
           const single = source.slice(singleStart, singleEnd);
           assert.ok(single.includes('order.batch_group_id || orderId'), 'Legacy route must share checkout-group lockout');
+          const logoutStart = source.indexOf('if (url.pathname === "/api/auth/logout" && request.method === "POST")');
+          const catalogStart = source.indexOf('// PUBLIC CATALOG:', logoutStart);
+          const logout = source.slice(logoutStart, catalogStart);
+          assert.ok(logoutStart >= 0 && catalogStart > logoutStart, 'Authenticated logout route is missing');
+          assert.ok(logout.includes('getAuthUser(request, env)'), 'Logout must authenticate current JWT');
+          assert.ok(logout.includes('token_version=COALESCE(token_version,0)+1'), 'Logout must revoke existing JWTs server-side');
+          assert.ok(logout.includes('authResult.user.id'), 'Logout must revoke only the authenticated user account');
           const adminOrdersStart = source.indexOf('if (url.pathname === "/api/admin/orders" && request.method === "GET")');
           const adminStoresStart = source.indexOf('// ADMIN: LIST STORES (read-only)', adminOrdersStart);
           const adminOrders = source.slice(adminOrdersStart, adminStoresStart);
