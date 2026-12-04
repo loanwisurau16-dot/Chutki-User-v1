@@ -1901,12 +1901,26 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
       (order.status === "confirmed" && nextStatus === "preparing");
     if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
     const now = new Date().toISOString();
-    const updated = await env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?").bind(nextStatus, now, orderId, store.id, order.status).run();
-    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
-    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now).run();
+    const eventId = crypto.randomUUID();
+    // Update the order and append its audit event in one atomic D1 batch.
+    const results = await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?")
+        .bind(nextStatus, now, orderId, store.id, order.status),
+      env.DB.prepare(`
+        INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM orders WHERE id = ? AND store_id = ? AND status = ? AND updated_at = ?
+        )
+      `).bind(eventId, orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now,
+        orderId, store.id, nextStatus, now)
+    ]);
+    if (Number(results[0]?.meta?.changes || 0) !== 1 || Number(results[1]?.meta?.changes || 0) !== 1) {
+      return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    }
     return response({ success: true, order_id: orderId, status: nextStatus });
   } catch {
-    return response({ success: false, message: "Could not update order status" }, 500);
+    return response({ success: false, message: "Could not update order status; no partial change was committed" }, 500);
   }
 }
 
