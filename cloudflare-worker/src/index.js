@@ -613,9 +613,31 @@ export default {
           return response({ success: false, message: "Enter a valid email address." }, 400);
         }
         const account = await env.DB.prepare(
-          "SELECT id, name, phone, role FROM users WHERE lower(email) = ? AND role IN ('rider','store') LIMIT 1"
+          "SELECT id, name, phone, role FROM users WHERE lower(email) = ? AND role IN ('customer','rider','store') LIMIT 1"
         ).bind(email).first();
-        if (account?.role === "rider") {
+        if (account?.role === "customer") {
+          const now = new Date().toISOString();
+          const cooldownSince = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+          const recentRequest = await env.DB.prepare(`
+            SELECT path FROM admin_documents
+            WHERE path LIKE 'feedbacks/%'
+              AND value_json LIKE ?
+              AND updated_at >= ?
+            LIMIT 1
+          `).bind('%"uid":"' + account.id + '"%', cooldownSince).first();
+          if (!recentRequest) {
+            const id = crypto.randomUUID();
+            const value = {
+              id, uid: account.id, role: "CUSTOMER", name: account.name || "Customer",
+              phone: account.phone || "", subject: "Password reset request",
+              message: "Customer requested password reset. Verify identity before Admin credential reset.",
+              status: "OPEN", adminReply: "", createdAt: now, updatedAt: now
+            };
+            await env.DB.prepare(
+              "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
+            ).bind("feedbacks/" + id, JSON.stringify(value), account.id, now, now).run();
+          }
+        } else if (account?.role === "rider") {
           await env.DB.prepare(`
             INSERT INTO rider_feedback
               (id, rider_id, name, phone, subject, message, status, created_at)
@@ -634,7 +656,7 @@ export default {
         }
         return response({
           success: true,
-          message: "If an eligible account exists, a password reset request has been sent to Admin support."
+          message: "If an eligible account exists, a password reset request has been submitted to Admin support."
         });
       } catch (error) {
         return response({ success: false, message: "Could not submit password reset request." }, 500);
