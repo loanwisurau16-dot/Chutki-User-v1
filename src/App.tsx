@@ -462,7 +462,8 @@ export default function App() {
 
   const allowCod = settings.allowCod !== false;
   const allowUpi = settings.allowUpi !== false;
-  const allowCardPayment = settings.allowCardPayment !== false;
+  // Card gateway is intentionally disabled; checkout supports UPI, COD and Wallet only.
+  const allowCardPayment = false;
   const allowWalletPayment = settings.allowWalletPayment !== false;
   const allowCoupons = settings.allowCoupons !== false;
   const allowVoiceSearch = settings.allowVoiceSearch !== false;
