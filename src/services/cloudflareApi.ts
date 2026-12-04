@@ -232,26 +232,52 @@ export async function customerRegister(input: {
   locationLink?: string;
   referralCode?: string;
 }) {
-  const result = await cloudflareRequest<{
+  return cloudflareRequest<{
     success: true;
-    token: string;
-    user: CloudflareUser;
-    expiresIn: number;
+    requiresEmailVerification: true;
+    verificationEmailSent: boolean;
+    email: string;
+    message: string;
   }>("/api/auth/register", {
     method: "POST",
     body: JSON.stringify(input),
   });
-  if (result.user?.role !== "customer" || !result.token) {
-    throw new CloudflareApiError("Customer registration did not return a valid session.", 500);
-  }
-  cloudflareSession.set(result.token, result.user);
-  return result;
 }
+
+export async function verifyCustomerEmail(email: string, code: string) {
+  const result = await cloudflareRequest<{
+    success: true;
+    token: string;
+    user: Omit<CloudflareUser, "uid"> & { uid?: string };
+    expiresIn: number;
+  }>("/api/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ email, code }),
+  });
+  const user = normalizeCloudflareUser(result.user);
+  if (!user || !result.token) {
+    throw new CloudflareApiError("Email verification did not return a valid Customer session.", 500);
+  }
+  cloudflareSession.set(result.token, user);
+  return { ...result, user };
+}
+
+export const resendCustomerVerification = (email: string) =>
+  cloudflareRequest<{ success: true; message: string }>("/api/auth/resend-verification", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
 
 export const requestCustomerPasswordReset = (email: string) =>
   cloudflareRequest<{ success: true; message: string }>("/api/auth/forgot-password", {
     method: "POST",
     body: JSON.stringify({ email }),
+  });
+
+export const resetCustomerPassword = (email: string, code: string, newPassword: string) =>
+  cloudflareRequest<{ success: true; message: string }>("/api/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ email, code, newPassword }),
   });
 
 export async function customerGoogleLogin(idToken: string) {
