@@ -34,7 +34,10 @@ registerRoute(
   ({ request, url }) =>
     request.destination === 'image' &&
     !url.hostname.includes('googleapis.com') &&
-    !url.hostname.includes('gstatic.com'),
+    !url.hostname.includes('gstatic.com') &&
+    // D1-backed product images may be replaced in place; always fetch current bytes.
+    !url.pathname.startsWith('/api/product-images/') &&
+    !url.pathname.startsWith('/api/images/'),
   new StaleWhileRevalidate({
     cacheName: 'gb-images-cache',
     plugins: [
