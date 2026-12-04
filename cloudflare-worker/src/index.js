@@ -4012,10 +4012,15 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         if(!profile) return response({success:false,message:"Rider profile not found"},404);
         const settings={};
         for(const row of settingRows.results||[]){try{settings[row.key]=JSON.parse(row.value)}catch{settings[row.key]=Number.isFinite(Number(row.value))?Number(row.value):row.value}}
-        settings.riderBaseFee=Number(settings.rider_earning_minimum_paise||2000)/100;
-        settings.riderPerKmRate=Number(settings.rider_earning_extra_per_km_paise||600)/100;
-        settings.riderBaseDistanceKm=Number(settings.rider_earning_included_km||2);
-        settings.distanceEarningsEnabled=true;
+        // Keep Rider previews on the same Admin-configured values used by
+        // the authoritative delivery-completion earning calculation.
+        const riderEarningConfig=await getRiderEarningConfig(env);
+        settings.riderBaseFee=riderEarningConfig.minimumPaise/100;
+        settings.riderMinTripEarning=riderEarningConfig.minimumPaise/100;
+        settings.riderPerKmRate=riderEarningConfig.extraPerKmPaise/100;
+        settings.riderBaseDistanceKm=riderEarningConfig.includedKm;
+        settings.distanceEarningsEnabled=riderEarningConfig.distanceEarningsEnabled;
+        settings.distanceRoadMultiplier=riderEarningConfig.distanceRoadMultiplier;
         const stores=(storeRows.results||[]).map(s=>({id:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude}));
         const orders=[];
         for(const o of orderRows.results||[]){
