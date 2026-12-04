@@ -260,12 +260,12 @@ export interface PasswordStrengthResult {
 
 export function evaluatePasswordStrength(password: string): PasswordStrengthResult {
   const pwd = String(password || '');
-  if (pwd.length < 8) {
+  if (pwd.length < 10) {
     return {
       valid: false,
       score: 0,
       label: 'Too Weak',
-      reason: 'Password must be at least 8 characters long.',
+      reason: 'Password must be at least 10 characters long.',
     };
   }
   if (COMMON_WEAK_PASSWORDS.has(pwd.toLowerCase())) {
