@@ -1030,12 +1030,73 @@ export default {
         }
 
         if (action === "cancel_order") {
-          const orderId=String(body.orderId||""), reason=String(body.reason||"Ordered by mistake").slice(0,120);
-          const changed=await env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='CUSTOMER',cancel_reason=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=? AND lower(status) IN ('placed','accepted') AND cancellation_locked=0")
-            .bind(reason,orderId,uid).run();
-          if(Number(changed.meta?.changes||0)!==1) return response({success:false,message:"Order can no longer be cancelled"},409);
-          await env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'cancelled',?)").bind(id,orderId,uid,reason).run();
-          return response({success:true});
+          const orderId = String(body.orderId || "").trim();
+          const reason = String(body.reason || "Ordered by mistake").slice(0, 120);
+          if (!orderId || orderId.length > 128) {
+            return response({ success: false, message: "Valid order ID is required" }, 400);
+          }
+
+          const order = await env.DB.prepare(
+            "SELECT id, store_id, status, cancellation_locked FROM orders WHERE id = ? AND customer_id = ? LIMIT 1"
+          ).bind(orderId, uid).first();
+          if (!order || Number(order.cancellation_locked) === 1 ||
+              !["placed", "accepted"].includes(String(order.status || "").toLowerCase())) {
+            return response({ success: false, message: "Order can no longer be cancelled" }, 409);
+          }
+
+          const now = new Date().toISOString();
+          const eventId = crypto.randomUUID();
+          // Cancellation, audit event and inventory release are one D1 transaction.
+          // The changes() guard prevents a concurrent retry from restoring stock twice.
+          const results = await env.DB.batch([
+            env.DB.prepare(`
+              UPDATE orders
+              SET status = 'cancelled', cancelled_by = 'CUSTOMER',
+                  cancel_reason = ?, updated_at = ?
+              WHERE id = ? AND customer_id = ? AND status = ? AND cancellation_locked = 0
+            `).bind(reason, now, orderId, uid, order.status),
+            env.DB.prepare(`
+              INSERT INTO order_events (
+                id, order_id, actor_id, old_status, new_status, note, created_at
+              )
+              SELECT ?, id, ?, ?, 'cancelled', ?, ?
+              FROM orders
+              WHERE id = ? AND customer_id = ? AND status = 'cancelled'
+                AND cancelled_by = 'CUSTOMER' AND cancel_reason = ?
+                AND updated_at = ? AND changes() = 1
+            `).bind(eventId, uid, order.status, reason, now, orderId, uid, reason, now),
+            env.DB.prepare(`
+              UPDATE products
+              SET stock = stock + COALESCE((
+                SELECT SUM(oi.quantity)
+                FROM order_items oi
+                WHERE oi.order_id = ? AND oi.product_id = products.id
+              ), 0), updated_at = ?
+              WHERE store_id = ?
+                AND id IN (SELECT product_id FROM order_items WHERE order_id = ?)
+                AND EXISTS (SELECT 1 FROM order_events WHERE id = ?)
+            `).bind(orderId, now, order.store_id, orderId, eventId),
+            // If any order item no longer resolves to a product in its Store,
+            // force rollback rather than silently cancelling without full restock.
+            env.DB.prepare(`
+              INSERT INTO payments (id, order_id, gateway, amount_paise)
+              SELECT 'CUSTOMER_CANCEL_STOCK_GUARD', NULL, NULL, NULL
+              WHERE EXISTS (SELECT 1 FROM order_events WHERE id = ?)
+                AND (
+                  (SELECT COUNT(DISTINCT p.id)
+                   FROM products p
+                   JOIN order_items oi ON oi.product_id = p.id
+                   WHERE oi.order_id = ? AND p.store_id = ?) !=
+                  (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id = ?)
+                )
+            `).bind(eventId, orderId, order.store_id, orderId)
+          ]);
+
+          if (Number(results[0]?.meta?.changes || 0) !== 1 ||
+              Number(results[1]?.meta?.changes || 0) !== 1) {
+            return response({ success: false, message: "Order can no longer be cancelled" }, 409);
+          }
+          return response({ success: true, inventoryRestored: true });
         }
 
         if (action === "tip_order") {
@@ -4575,21 +4636,80 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           return response({success:true});
         }
         if (b.action === "order-cancel-refund") {
-          const oid=id(b.orderId),refund=b.refund===true,reason=note(b.reason)||"Cancelled by Admin";
-          const o=await env.DB.prepare("SELECT id,customer_id,total_paise,status FROM orders WHERE id=?").bind(oid).first();
-          if(!o) return response({success:false,message:"Order not found"},404);
-          if(["delivered","cancelled"].includes(String(o.status).toLowerCase())) return response({success:false,message:"Order is already completed or cancelled"},409);
-          const stmts=[env.DB.prepare("UPDATE orders SET status='cancelled',payment_status=CASE WHEN ?=1 THEN 'refunded' ELSE payment_status END,cancelled_by='ADMIN',cancel_reason=?,updated_at=? WHERE id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(refund?1:0,reason,now,oid)];
-          if(refund && o.customer_id && Number(o.total_paise)>0){
-            const amount=Number(o.total_paise);
-            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE changes()=1").bind(crypto.randomUUID(),o.customer_id,"CREDIT",amount,"Refund for cancelled order "+oid,"ORDER_REFUND",oid,actor.id,now));
-            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(o.customer_id,amount,now));
+          const oid = id(b.orderId);
+          const refund = b.refund === true;
+          const reason = note(b.reason) || "Cancelled by Admin";
+          if (!oid) return response({success:false,message:"Order ID required"},400);
+
+          const order = await env.DB.prepare(
+            "SELECT id,customer_id,store_id,total_paise,status FROM orders WHERE id=? LIMIT 1"
+          ).bind(oid).first();
+          if (!order) return response({success:false,message:"Order not found"},404);
+          if (["delivered","cancelled"].includes(String(order.status).toLowerCase())) {
+            return response({success:false,message:"Order is already completed or cancelled"},409);
           }
-          stmts.push(audit("ORDER_CANCELLED","order",oid,{refund,amount_paise:refund?Number(o.total_paise):0}));
+
+          const eventId = crypto.randomUUID();
+          const stmts = [
+            env.DB.prepare(`
+              UPDATE orders
+              SET status='cancelled',
+                  payment_status=CASE WHEN ?=1 THEN 'refunded' ELSE payment_status END,
+                  cancelled_by='ADMIN', cancel_reason=?, updated_at=?
+              WHERE id=? AND LOWER(status) NOT IN ('delivered','cancelled')
+            `).bind(refund?1:0,reason,now,oid),
+            env.DB.prepare(`
+              INSERT INTO order_events (
+                id,order_id,actor_id,old_status,new_status,note,created_at
+              )
+              SELECT ?,id,?,?, 'cancelled',?,?
+              FROM orders
+              WHERE id=? AND status='cancelled' AND cancelled_by='ADMIN'
+                AND cancel_reason=? AND updated_at=? AND changes()=1
+            `).bind(eventId,actor.id,order.status,reason,now,oid,reason,now),
+            env.DB.prepare(`
+              UPDATE products
+              SET stock=stock+COALESCE((
+                SELECT SUM(oi.quantity)
+                FROM order_items oi
+                WHERE oi.order_id=? AND oi.product_id=products.id
+              ),0),updated_at=?
+              WHERE store_id=?
+                AND id IN (SELECT product_id FROM order_items WHERE order_id=?)
+                AND EXISTS (SELECT 1 FROM order_events WHERE id=?)
+            `).bind(oid,now,order.store_id,oid,eventId),
+            // Missing catalog rows must roll back cancellation and any partial restock.
+            env.DB.prepare(`
+              INSERT INTO payments (id,order_id,gateway,amount_paise)
+              SELECT 'ADMIN_CANCEL_STOCK_GUARD',NULL,NULL,NULL
+              WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)
+                AND (
+                  (SELECT COUNT(DISTINCT p.id)
+                   FROM products p
+                   JOIN order_items oi ON oi.product_id=p.id
+                   WHERE oi.order_id=? AND p.store_id=?) !=
+                  (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id=?)
+                )
+            `).bind(eventId,oid,order.store_id,oid)
+          ];
+
+          if (refund && order.customer_id && Number(order.total_paise)>0) {
+            const amount=Number(order.total_paise);
+            stmts.push(env.DB.prepare(
+              "INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)"
+            ).bind(crypto.randomUUID(),order.customer_id,"CREDIT",amount,"Refund for cancelled order "+oid,"ORDER_REFUND",oid,actor.id,now,eventId));
+            stmts.push(env.DB.prepare(
+              "INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at"
+            ).bind(order.customer_id,amount,now));
+          }
+          stmts.push(audit("ORDER_CANCELLED","order",oid,{refund,amount_paise:refund?Number(order.total_paise):0,inventoryRestored:true}));
           const out=await env.DB.batch(stmts);
-          if(out[0]?.meta?.changes!==1) return response({success:false,message:"Order changed; refresh and retry"},409);
-          return response({success:true,refunded:refund});
+          if(out[0]?.meta?.changes!==1 || out[1]?.meta?.changes!==1) {
+            return response({success:false,message:"Order changed; refresh and retry"},409);
+          }
+          return response({success:true,refunded:refund,inventoryRestored:true});
         }
+
         if (b.action === "order-note-update") {
           const oid=id(b.orderId),value=note(b.note);
           if(!oid) return response({success:false,message:"Order ID required"},400);
