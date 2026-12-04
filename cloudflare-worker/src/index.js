@@ -1892,8 +1892,9 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     if (!orderId || !["confirmed", "preparing"].includes(nextStatus)) {
       return response({ success: false, message: "Valid order ID and status required" }, 400);
     }
-    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can update orders" },403);
     const order = await env.DB.prepare("SELECT id, status FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
     const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
@@ -1920,8 +1921,9 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     const orderId = String(body.order_id || "").trim();
     const reason = String(body.reason || "Rejected by store").trim().slice(0, 500);
     if (!orderId) return response({ success: false, message: "Order ID required" }, 400);
-    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can reject orders" },403);
     const order = await env.DB.prepare("SELECT id, status, cancellation_locked FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
     if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(order.status)) {
@@ -2102,13 +2104,13 @@ if (
       const ownerId = authResult.user.id;
       let result;
       if (hasStock && hasAvailability) {
-        result = await env.DB.prepare("UPDATE products SET stock=?,available=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1")
+        result = await env.DB.prepare("UPDATE products SET stock=?,available=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' AND approved=1 AND suspended=0 LIMIT 1) AND active=1")
           .bind(stock,body.available?1:0,new Date().toISOString(),productId,ownerId).run();
       } else if (hasStock) {
-        result = await env.DB.prepare("UPDATE products SET stock=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1")
+        result = await env.DB.prepare("UPDATE products SET stock=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' AND approved=1 AND suspended=0 LIMIT 1) AND active=1")
           .bind(stock,new Date().toISOString(),productId,ownerId).run();
       } else {
-        result = await env.DB.prepare("UPDATE products SET available=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1")
+        result = await env.DB.prepare("UPDATE products SET available=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' AND approved=1 AND suspended=0 LIMIT 1) AND active=1")
           .bind(body.available?1:0,new Date().toISOString(),productId,ownerId).run();
       }
       if (Number(result.meta?.changes || 0) !== 1) {
@@ -2118,7 +2120,7 @@ if (
     }
 
     const store = await env.DB.prepare(
-      "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' LIMIT 1"
+      "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' AND approved = 1 AND suspended = 0 LIMIT 1"
     ).bind(authResult.user.id).first();
 
     if (!store) {
@@ -2673,9 +2675,10 @@ if (
     if (!orderId) return response({ success: false, message: "Order ID is required" }, 400);
 
     const store = await env.DB.prepare(
-      "SELECT id FROM stores WHERE owner_id = ? LIMIT 1"
+      "SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1"
     ).bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can mark orders ready for pickup" },403);
 
     const order = await env.DB.prepare(
       "SELECT id,rider_id,status,pickup_code_hash,pickup_verified_at,cancellation_locked FROM orders WHERE id=? AND store_id=? LIMIT 1"
