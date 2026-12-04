@@ -153,6 +153,13 @@ jobs:
           assert.ok(pickupValidator.includes('/^' + slash + 'd{4}$/'), 'Rider pickup validator must accept 4 numeric digits');
           assert.ok(!pickupValidator.includes('/^' + slash + slash + 'd{4}$/'), 'Rider pickup validator must not match a literal backslash');
           console.log('UPI UTR and Rider pickup numeric validators: PASS');
+          const withdrawalStart = source.indexOf('if (action === "withdraw_request")');
+          const withdrawalEnd = source.indexOf('if (action === "refund_request")', withdrawalStart);
+          const withdrawal = source.slice(withdrawalStart, withdrawalEnd);
+          assert.ok(withdrawalStart >= 0 && withdrawalEnd > withdrawalStart, 'Customer withdrawal route missing');
+          assert.ok(withdrawal.includes('batch[0]?.meta?.changes') && withdrawal.includes('batch[1]?.meta?.changes') && withdrawal.includes('batch[2]?.meta?.changes'), 'Withdrawal success must depend on wallet debit, transaction and request all succeeding');
+          assert.ok(withdrawal.indexOf('batch[2]?.meta?.changes') < withdrawal.indexOf('return response({success:true,requestId})'), 'Withdrawal must not report success before request insert is verified');
+          console.log('Customer withdrawal batch-result verification: PASS');
           const utrSanitizer = workerLines.find(line => line.includes('const utr=String(body.utr') && !line.includes('toUpperCase')) || '';
           assert.ok(utrSanitizer.includes('replace(/' + slash + 's/g'), 'Checkout UTR whitespace must be stripped');
           const phoneSanitizers = workerLines.filter(line => line.includes('const phone = String(body.phone') && line.includes('.slice(-10)'));
