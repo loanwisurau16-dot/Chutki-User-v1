@@ -159,6 +159,10 @@ jobs:
           assert.equal(phoneSanitizers.length, 4, 'Expected all customer/store/admin phone sanitizer variants');
           assert.ok(phoneSanitizers.every(line => line.includes('replace(/' + slash + 'D/g') || line.includes('replace(/[^0-9+]/')), 'Phone sanitizers must normalize digit input');
           console.log('UTR whitespace and phone digit sanitizers: PASS');
+          assert.ok(source.includes('rider_payout_allocation_parts'), 'Rider payout partial allocation table must be used by Worker');
+          assert.ok(source.includes('remaining_paise'), 'Rider payouts must allow partial earning allocation');
+          assert.ok(source.includes("r.status='paid'"), 'Earnings should be marked paid only when fully allocated amounts are paid');
+          console.log('Rider partial payout allocation safeguards: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
