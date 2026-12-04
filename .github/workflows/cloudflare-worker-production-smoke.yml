@@ -7,6 +7,12 @@ on:
     paths:
       - "cloudflare-worker/src/**"
       - ".github/workflows/cloudflare-worker-production-smoke.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "cloudflare-worker/src/**"
+      - ".github/workflows/cloudflare-worker-production-smoke.yml"
   workflow_dispatch:
 
 permissions:
