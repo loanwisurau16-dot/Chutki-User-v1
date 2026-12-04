@@ -113,7 +113,7 @@ async function verifyGoogleIdToken(idToken) {
       });
       if (!response.ok) return null;
       const cacheControl = response.headers.get("Cache-Control") || "";
-      const maxAgeMatch = cacheControl.match(/max-age=(\\d+)/i);
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
       const maxAgeSeconds = maxAgeMatch ? Math.min(3600, Math.max(60, Number(maxAgeMatch[1]))) : 300;
       const keySet = await response.json();
       if (!Array.isArray(keySet.keys)) return null;
@@ -140,11 +140,11 @@ async function verifyGoogleIdToken(idToken) {
     if (!valid) return null;
 
     const email = String(claims.email).trim().toLowerCase();
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) return null;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return null;
     return {
       sub: String(claims.sub),
       email,
-      name: String(claims.name || email.split("@")[0]).replace(/[\\u0000-\\u001f\\u007f]/g, "").trim().slice(0, 100),
+      name: String(claims.name || email.split("@")[0]).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100),
       hd: String(claims.hd || "")
     };
   } catch {
