@@ -1,0 +1,65 @@
+name: Cloudflare Worker Production Smoke
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "cloudflare-worker/src/**"
+      - ".github/workflows/cloudflare-worker-production-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  production-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      API_BASE_URL: https://chutki-api.nurhussainpramanik15.workers.dev
+    steps:
+      - name: Check production Worker and D1 health
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --retry 5 --retry-all-errors --retry-delay 2 --max-time 20 \
+            "$API_BASE_URL/api/health" \
+            --output health.json
+          node -e '
+            const health = require("./health.json");
+            if (health.success !== true ||
+                health.status !== "online" ||
+                health.database !== "connected") {
+              console.error("Unexpected Worker health response:", health);
+              process.exit(1);
+            }
+            console.log("Worker health and D1 connectivity verified.");
+          '
+
+      - name: Verify Admin Store password reset route is protected
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output reset-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{}' \
+            "$API_BASE_URL/api/admin/stores/reset-password")"
+
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated request to return 401, got $status"
+            cat reset-response.json
+            exit 1
+          fi
+
+          node -e '
+            const result = require("./reset-response.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected auth response:", result);
+              process.exit(1);
+            }
+            console.log("Store password reset endpoint rejects unauthenticated requests.");
+          '
