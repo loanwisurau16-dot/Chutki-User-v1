@@ -168,15 +168,19 @@ async function issueCustomerAuthCode(env, account, purpose) {
     : "Your Chutki password reset code is " + code + ".\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email. Never share this code.";
   try {
     await sendGmailEmail(env, account.email, subject, text);
+  } catch {
+    await env.DB.prepare("DELETE FROM customer_auth_tokens WHERE id=?")
+      .bind(tokenId).run();
+    throw new Error("email_delivery_failed");
+  }
+  try {
     await env.DB.prepare(
       "UPDATE customer_auth_tokens SET used_at=? WHERE user_id=? AND purpose=? AND id<>? AND used_at IS NULL"
     ).bind(now, account.id, purpose, tokenId).run();
-    return { sent: true, limited: false };
   } catch {
-    await env.DB.prepare("UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL")
-      .bind(now, tokenId).run();
-    throw new Error("email_delivery_failed");
+    // The newly sent OTP remains valid; it is the newest token and supersedes older codes.
   }
+  return { sent: true, limited: false };
 }
 async function verifyCustomerAuthCode(env, userId, purpose, code) {
   const row = await env.DB.prepare(
