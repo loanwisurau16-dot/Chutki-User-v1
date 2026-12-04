@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "cloudflare-backend/src/**"
       - ".github/workflows/worker-image-smoke-test.yml"
   workflow_dispatch:
 
