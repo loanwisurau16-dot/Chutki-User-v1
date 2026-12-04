@@ -216,7 +216,7 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
     if (!allow) return false;
 
     const referrer = await env.DB.prepare(
-      "SELECT path,value_json FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1"
+      "SELECT path FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1"
     ).bind(referralCode).first();
     if (!referrer?.path) return false;
     const referrerId = String(referrer.path).split("/")[1];
@@ -224,8 +224,10 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
 
     const loadBonus = async (key) => {
       const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(key).first();
-      try { return Math.max(0, Math.round(Number(JSON.parse(row?.value || "25")) * 100)); }
-      catch { return 2500; }
+      try {
+        const amount = Number(JSON.parse(row?.value || "25"));
+        return Number.isFinite(amount) ? Math.max(0, Math.round(amount * 100)) : 2500;
+      } catch { return 2500; }
     };
     const [referrerBonus, refereeBonus] = await Promise.all([
       loadBonus("referrerBonus"), loadBonus("refereeBonus")
@@ -243,29 +245,36 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
     const batch = [
       env.DB.prepare(
         "INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
-      ).bind(rewardPath, rewardValue, userId, now, now),
-      env.DB.prepare(
-        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(refereeBonus, now, userId, rewardPath, rewardId),
-      env.DB.prepare(
-        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(referrerBonus, now, referrerId, rewardPath, rewardId),
-      env.DB.prepare(
-        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,? WHERE EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(crypto.randomUUID(), userId, refereeBonus, referrerId, userId, now, rewardPath, rewardId),
-      env.DB.prepare(
-        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,'REFERRAL',?,?,? WHERE EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(crypto.randomUUID(), referrerId, referrerBonus, "Referral bonus for " + String(customerName || "Customer"), userId, userId, now, rewardPath, rewardId),
-      env.DB.prepare(
-        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(refereeBonus / 100, now, profilePath, rewardPath, rewardId),
-      env.DB.prepare(
-        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(referrerBonus / 100, now, referrer.path, rewardPath, rewardId),
-      env.DB.prepare(
-        "UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',false),updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)"
-      ).bind(now, profilePath, rewardPath, rewardId)
+      ).bind(rewardPath, rewardValue, userId, now, now)
     ];
+    const rewardExists = "EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)";
+
+    if (refereeBonus > 0) {
+      batch.push(env.DB.prepare(
+        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND " + rewardExists
+      ).bind(refereeBonus, now, userId, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,? WHERE " + rewardExists
+      ).bind(crypto.randomUUID(), userId, refereeBonus, referrerId, userId, now, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND " + rewardExists
+      ).bind(refereeBonus / 100, now, profilePath, rewardPath, rewardId));
+    }
+    if (referrerBonus > 0) {
+      batch.push(env.DB.prepare(
+        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND " + rewardExists
+      ).bind(referrerBonus, now, referrerId, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,'REFERRAL',?,?,? WHERE " + rewardExists
+      ).bind(crypto.randomUUID(), referrerId, referrerBonus, "Referral bonus for " + String(customerName || "Customer"), userId, userId, now, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND " + rewardExists
+      ).bind(referrerBonus / 100, now, referrer.path, rewardPath, rewardId));
+    }
+    batch.push(env.DB.prepare(
+      "UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',false),updated_at=? WHERE path=? AND " + rewardExists
+    ).bind(now, profilePath, rewardPath, rewardId));
+
     const results = await env.DB.batch(batch);
     return Number(results?.[0]?.meta?.changes || 0) === 1;
   } catch {
