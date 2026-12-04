@@ -1243,6 +1243,60 @@ if (url.pathname === "/api/admin/riders/update" && request.method === "POST") {
 
 // ADMIN: RESET RIDER PASSWORD. The new password is supplied by the Admin,
 // hashed with the same PBKDF2 format as login, and never returned by the API.
+// ADMIN: RESET STORE PASSWORD. Hash with the login PBKDF2 format and revoke existing sessions.
+if (url.pathname === "/api/admin/stores/reset-password" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+
+  try {
+    const body = await request.json();
+    const storeId = String(body.storeId || "").trim();
+    const newPassword = String(body.newPassword || "");
+    if (!storeId || newPassword.length < 12 || newPassword.length > 128) {
+      return response({ success: false, message: "storeId and a new password of 12 to 128 characters are required" }, 400);
+    }
+
+    const store = await env.DB.prepare(`
+      SELECT s.id, s.owner_id, u.email, u.role, u.status
+      FROM stores s
+      JOIN users u ON u.id = s.owner_id
+      WHERE s.id = ?
+      LIMIT 1
+    `).bind(storeId).first();
+
+    if (!store || store.role !== "store") {
+      return response({ success: false, message: "Store account not found" }, 404);
+    }
+    if (store.status !== "active") {
+      return response({ success: false, message: "Store account is inactive; activate it before resetting its password" }, 409);
+    }
+
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const passwordHash = await hashPassword(newPassword, salt);
+    const storedHash = b64(salt) + ":" + b64(passwordHash);
+    const update = await env.DB.prepare(`
+      UPDATE users
+      SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1
+      WHERE id = ? AND role = 'store' AND status = 'active'
+    `).bind(storedHash, store.owner_id).run();
+
+    // Do not report success if the account was concurrently deactivated/deleted.
+    if (!update?.success || Number(update?.meta?.changes || 0) !== 1) {
+      return response({ success: false, message: "Store password reset was not applied; refresh the store status and retry" }, 409);
+    }
+
+    return response({
+      success: true,
+      message: "Store password reset successfully. Existing store sessions have been revoked; sign in with the new password.",
+      store: { id: storeId, email: store.email }
+    });
+  } catch (error) {
+    return response({ success: false, message: "Could not reset store password" }, 500);
+  }
+}
+
 if (url.pathname === "/api/admin/riders/reset-password" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
