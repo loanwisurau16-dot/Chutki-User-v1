@@ -87,7 +87,7 @@ jobs:
             console.log("Forged Google ID token is rejected without creating an account.");
           '
 
-      - name: Verify Customer password reset support endpoint
+      - name: Verify Customer password reset OTP request endpoint
         shell: bash
         run: |
           set -euo pipefail
@@ -106,11 +106,78 @@ jobs:
           node -e '
             const result = require("./customer-reset-response.json");
             if (result.success !== true ||
-                !String(result.message || "").includes("submitted to Admin support")) {
+                !String(result.message || "").includes("password reset code has been sent")) {
               console.error("Unexpected Customer reset response:", result);
               process.exit(1);
             }
-            console.log("Customer password reset support route responds without exposing account existence.");
+            console.log("Customer password reset OTP route responds without exposing account existence.");
+          '
+
+      - name: Verify Customer email OTP endpoints reject invalid codes safely
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_status="$(curl --silent --show-error --max-time 20 \
+            --output email-verify-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"email":"chutki-smoke-probe@example.invalid","code":"000000"}' \
+            "$API_BASE_URL/api/auth/verify-email")"
+          if [[ "$verify_status" != "400" ]]; then
+            echo "Expected invalid Customer verification code to return 400, got $verify_status"
+            cat email-verify-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./email-verify-response.json");
+            if (result.success !== false || !String(result.message || "").includes("invalid or expired")) {
+              console.error("Unexpected Customer verification response:", result);
+              process.exit(1);
+            }
+            console.log("Email verification route rejects invalid codes.");
+          '
+
+          reset_status="$(curl --silent --show-error --max-time 20 \
+            --output email-reset-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"email":"chutki-smoke-probe@example.invalid","code":"000000","newPassword":"ChutkiSmokePassword123"}' \
+            "$API_BASE_URL/api/auth/reset-password")"
+          if [[ "$reset_status" != "400" ]]; then
+            echo "Expected invalid Customer password reset to return 400, got $reset_status"
+            cat email-reset-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./email-reset-response.json");
+            if (result.success !== false || !String(result.message || "").includes("invalid or expired")) {
+              console.error("Unexpected Customer password-reset response:", result);
+              process.exit(1);
+            }
+            console.log("Password reset route rejects invalid codes without modifying an account.");
+          '
+
+          resend_status="$(curl --silent --show-error --max-time 20 \
+            --output email-resend-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"email":"chutki-smoke-probe@example.invalid"}' \
+            "$API_BASE_URL/api/auth/resend-verification")"
+          if [[ "$resend_status" != "200" ]]; then
+            echo "Expected Customer resend-verification route to return 200, got $resend_status"
+            cat email-resend-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./email-resend-response.json");
+            if (result.success !== true || !String(result.message || "").includes("If this account needs verification")) {
+              console.error("Unexpected resend-verification response:", result);
+              process.exit(1);
+            }
+            console.log("Verification resend route keeps account-existence response generic.");
           '
 
       - name: Verify Admin Store password reset route is protected
