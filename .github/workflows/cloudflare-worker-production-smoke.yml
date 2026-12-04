@@ -45,6 +45,32 @@ jobs:
             console.log("Worker health and D1 connectivity verified.");
           '
 
+      - name: Verify Customer password reset support endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output customer-reset-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"email":"chutki-smoke-probe@example.invalid"}' \
+            "$API_BASE_URL/api/auth/forgot-password")"
+          if [[ "$status" != "200" ]]; then
+            echo "Expected password-reset support endpoint to return 200, got $status"
+            cat customer-reset-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./customer-reset-response.json");
+            if (result.success !== true ||
+                !String(result.message || "").includes("submitted to Admin support")) {
+              console.error("Unexpected Customer reset response:", result);
+              process.exit(1);
+            }
+            console.log("Customer password reset support route responds without exposing account existence.");
+          '
+
       - name: Verify Admin Store password reset route is protected
         shell: bash
         run: |
