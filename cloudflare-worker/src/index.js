@@ -3996,7 +3996,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       if (roleError) return roleError;
       try {
         const uid = authResult.user.id;
-        const [profile, orderRows, storeRows, settingRows, payoutRows, settlementRows, ratingRows, sosRows, kycRow, agreementRow, feedbackRows] = await Promise.all([
+        const [profile, orderRows, storeRows, settingRows, payoutRows, settlementRows, ratingRows, sosRows, kycRow, agreementRow, feedbackRows, financialRow] = await Promise.all([
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.current_latitude,u.current_longitude,rp.vehicle_type,rp.vehicle_number,rp.upi_id,rp.approved,rp.online,rp.suspended,rp.admin_note,rp.rating_avg,rp.rating_count,rp.kyc_status,rp.shift_started_at,rp.last_seen,rp.gps_accuracy FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider'").bind(uid).first(),
           env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') ORDER BY o.created_at DESC LIMIT 100").bind(uid).all(),
           env.DB.prepare("SELECT id,name,address,latitude,longitude,status FROM stores WHERE status='active' ORDER BY name LIMIT 300").all(),
@@ -4007,7 +4007,28 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           env.DB.prepare("SELECT id,order_id,message,status,created_at FROM rider_sos_events WHERE rider_id=? ORDER BY created_at DESC LIMIT 50").bind(uid).all(),
           env.DB.prepare("SELECT license_number,vehicle_reg_number,id_last4,emergency_contact_name,emergency_contact_phone,status,admin_note,id_document_photo,selfie_photo,submitted_at FROM rider_kyc_submissions WHERE rider_id=?").bind(uid).first(),
           env.DB.prepare("SELECT agreement_version,agreement_hash,accepted_at FROM rider_agreement_acceptances WHERE rider_id=? ORDER BY accepted_at DESC LIMIT 1").bind(uid).first(),
-          env.DB.prepare("SELECT id,name,phone,subject,message,status,admin_reply,created_at FROM rider_feedback WHERE rider_id=? ORDER BY created_at DESC LIMIT 50").bind(uid).all()
+          env.DB.prepare("SELECT id,name,phone,subject,message,status,admin_reply,created_at FROM rider_feedback WHERE rider_id=? ORDER BY created_at DESC LIMIT 50").bind(uid).all(),
+          env.DB.prepare(`
+            SELECT
+              COALESCE((SELECT SUM(total_paise) FROM orders
+                WHERE rider_id=? AND LOWER(status)='delivered'
+                  AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0) AS cod_collected_paise,
+              COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0) AS cod_deposited_paise,
+              COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                WHERE rider_id=? AND LOWER(status)='pending'),0) AS cod_pending_paise,
+              COALESCE((SELECT SUM(amount_paise) FROM delivery_earnings
+                WHERE rider_id=?),0) AS total_earned_paise,
+              COALESCE((SELECT SUM(amount_paise) FROM rider_payout_requests
+                WHERE rider_id=? AND LOWER(status)='paid'),0) AS paid_payout_paise,
+              COALESCE((SELECT SUM(amount_paise) FROM rider_payout_requests
+                WHERE rider_id=? AND LOWER(status) IN ('pending','approved')),0) AS pending_payout_paise,
+              COALESCE((SELECT SUM(MAX(0,de.amount_paise-COALESCE(old_alloc.amount_paise,0)-COALESCE(part_alloc.amount_paise,0)))
+                FROM delivery_earnings de
+                LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocations GROUP BY earning_id) old_alloc ON old_alloc.earning_id=de.id
+                LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocation_parts GROUP BY earning_id) part_alloc ON part_alloc.earning_id=de.id
+                WHERE de.rider_id=? AND LOWER(de.status)='pending'),0) AS available_payout_paise
+          `).bind(uid,uid,uid,uid,uid,uid,uid).first()
         ]);
         if(!profile) return response({success:false,message:"Rider profile not found"},404);
         const settings={};
@@ -4032,7 +4053,16 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         const settlements=(settlementRows.results||[]).map(s=>({id:s.id,riderUid:uid,riderName:profile.name,amount:Number(s.amount_paise||0)/100,mode:"UPI",utr:s.payment_reference||"",status:String(s.status||"pending").toUpperCase(),createdAt:Date.parse(s.created_at||"")||0}));
         const ratings=(ratingRows.results||[]).map(x=>({id:x.id,customerName:"Customer",rating:x.rating,comment:x.comment||"",createdAt:Date.parse(x.created_at||"")||0}));
         const emergencies=(sosRows.results||[]).map(x=>({id:x.id,orderId:x.order_id||"",riderId:uid,reason:"SOS",description:x.message||"",status:String(x.status||"pending").toUpperCase(),createdAt:Date.parse(x.created_at||"")||0}));
-        return response({success:true,rider:{uid:profile.id,name:profile.name,email:profile.email,phone:profile.phone||"",upiId:profile.upi_id||"",vehicle:profile.vehicle_type||profile.vehicle_number||"",approved:Number(profile.approved)===1,online:Number(profile.online)===1,accuracy:profile.gps_accuracy,lastSeen:Date.parse(profile.last_seen||"")||0,shiftStartedAt:Number(profile.shift_started_at||0),suspended:Number(profile.suspended)===1,adminNote:profile.admin_note||"",ratingAvg:Number(profile.rating_avg||5),ratingCount:Number(profile.rating_count||0),lat:profile.current_latitude,lng:profile.current_longitude,kyc:{licenseNumber:kycRow?.license_number||"",vehicleRegNumber:kycRow?.vehicle_reg_number||"",idLast4:kycRow?.id_last4||"",emergencyContactName:kycRow?.emergency_contact_name||"",emergencyContactPhone:kycRow?.emergency_contact_phone||"",kycStatus:String(kycRow?.status||profile.kyc_status||"NOT_SUBMITTED").toUpperCase(),kycNote:kycRow?.admin_note||"",idDocumentPhoto:kycRow?.id_document_photo||"",selfiePhoto:kycRow?.selfie_photo||"",submittedAt:Date.parse(kycRow?.submitted_at||"")||0},agreementAccepted:!!agreementRow,privacyPolicyAccepted:!!agreementRow,agreementAcceptedVersion:agreementRow?.agreement_version||"",agreementAcceptedHash:agreementRow?.agreement_hash||"",agreementAcceptedAt:Date.parse(agreementRow?.accepted_at||"")||0},stores,adminSettings:settings,settings,orders,ratings,feedbacks:(feedbackRows.results||[]).map(f=>({id:f.id,uid:uid,role:"RIDER",name:f.name||profile.name,phone:f.phone||profile.phone||"",subject:f.subject||"",message:f.message,status:f.status,adminReply:f.admin_reply||"",createdAt:Date.parse(f.created_at||"")||0})),emergencies,settlements,payouts});
+        const financialSummary={
+          codCollectedPaise:Number(financialRow?.cod_collected_paise||0),
+          codDepositedPaise:Number(financialRow?.cod_deposited_paise||0),
+          codPendingPaise:Number(financialRow?.cod_pending_paise||0),
+          totalEarnedPaise:Number(financialRow?.total_earned_paise||0),
+          paidPayoutPaise:Number(financialRow?.paid_payout_paise||0),
+          pendingPayoutPaise:Number(financialRow?.pending_payout_paise||0),
+          availablePayoutPaise:Number(financialRow?.available_payout_paise||0)
+        };
+        return response({success:true,rider:{uid:profile.id,name:profile.name,email:profile.email,phone:profile.phone||"",upiId:profile.upi_id||"",vehicle:profile.vehicle_type||profile.vehicle_number||"",approved:Number(profile.approved)===1,online:Number(profile.online)===1,accuracy:profile.gps_accuracy,lastSeen:Date.parse(profile.last_seen||"")||0,shiftStartedAt:Number(profile.shift_started_at||0),suspended:Number(profile.suspended)===1,adminNote:profile.admin_note||"",ratingAvg:Number(profile.rating_avg||5),ratingCount:Number(profile.rating_count||0),lat:profile.current_latitude,lng:profile.current_longitude,kyc:{licenseNumber:kycRow?.license_number||"",vehicleRegNumber:kycRow?.vehicle_reg_number||"",idLast4:kycRow?.id_last4||"",emergencyContactName:kycRow?.emergency_contact_name||"",emergencyContactPhone:kycRow?.emergency_contact_phone||"",kycStatus:String(kycRow?.status||profile.kyc_status||"NOT_SUBMITTED").toUpperCase(),kycNote:kycRow?.admin_note||"",idDocumentPhoto:kycRow?.id_document_photo||"",selfiePhoto:kycRow?.selfie_photo||"",submittedAt:Date.parse(kycRow?.submitted_at||"")||0},agreementAccepted:!!agreementRow,privacyPolicyAccepted:!!agreementRow,agreementAcceptedVersion:agreementRow?.agreement_version||"",agreementAcceptedHash:agreementRow?.agreement_hash||"",agreementAcceptedAt:Date.parse(agreementRow?.accepted_at||"")||0},stores,adminSettings:settings,settings,orders,ratings,feedbacks:(feedbackRows.results||[]).map(f=>({id:f.id,uid:uid,role:"RIDER",name:f.name||profile.name,phone:f.phone||profile.phone||"",subject:f.subject||"",message:f.message,status:f.status,adminReply:f.admin_reply||"",createdAt:Date.parse(f.created_at||"")||0})),emergencies,settlements,payouts,financialSummary});
       } catch(error) { return response({success:false,message:"Could not sync rider data"},500); }
     }
 
