@@ -144,6 +144,10 @@ jobs:
           assert.ok(adminCancel.includes('SET stock=stock+COALESCE('), 'Admin cancellation must restore reserved product stock');
           assert.ok(adminCancel.includes('INSERT INTO order_events'), 'Admin cancellation must create an order event');
           assert.ok(adminCancel.includes('changes()=1'), 'Admin cancellation retry must not restore stock twice');
+          const adminRefundStart = adminCancel.indexOf('INSERT OR IGNORE INTO wallet_transactions');
+          const adminRefundEnd = adminCancel.indexOf('INSERT INTO wallet_accounts', adminRefundStart);
+          const adminRefund = adminCancel.slice(adminRefundStart, adminRefundEnd);
+          assert.ok(adminRefund.includes('WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)'), 'Admin wallet refund must be gated by the successful cancellation event, not a stale changes() value');
           assert.ok(adminCancel.includes('ADMIN_CANCEL_STOCK_GUARD'), 'Missing fail-closed guard for incomplete Admin stock restoration');
           assert.ok(adminCancel.includes('out[0]?.meta?.changes!==1') && adminCancel.includes('out[1]?.meta?.changes!==1'), 'Admin cancellation must verify order and event writes');
           console.log('Admin cancellation/refund + exactly-once inventory restoration: PASS');
