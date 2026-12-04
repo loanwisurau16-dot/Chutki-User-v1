@@ -163,6 +163,13 @@ jobs:
             assert.ok(routeText.includes('status !== "active"') && routeText.includes('approved) !== 1') && routeText.includes('suspended) === 1'), message);
           }
           console.log('Store approval/suspension server guards: PASS');
+          const storeStatusRouteStart = source.indexOf('url.pathname === "/api/store/orders/status"');
+          const storeStatusRouteEnd = source.indexOf('// STORE: REJECT ORDER BEFORE PICKUP', storeStatusRouteStart);
+          const storeStatusRoute = source.slice(storeStatusRouteStart, storeStatusRouteEnd);
+          assert.ok(storeStatusRoute.includes('env.DB.batch(['), 'Store order status and audit event must be atomic');
+          assert.ok(storeStatusRoute.includes('INSERT INTO order_events'), 'Store order status must write an audit event');
+          assert.ok(storeStatusRoute.includes('results[0]?.meta?.changes') && storeStatusRoute.includes('results[1]?.meta?.changes'), 'Store must verify both order and event writes');
+          console.log('Store order status atomicity: PASS');
           const workerLines = source.split(String.fromCharCode(10));
           const slash = String.fromCharCode(92);
           const utrValidator = workerLines.find(line => line.includes('Valid 12-digit UTR is required')) || '';
