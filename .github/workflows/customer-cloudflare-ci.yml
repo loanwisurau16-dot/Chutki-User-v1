@@ -163,6 +163,10 @@ jobs:
             assert.ok(routeText.includes('status !== "active"') && routeText.includes('approved) !== 1') && routeText.includes('suspended) === 1'), message);
           }
           console.log('Store approval/suspension server guards: PASS');
+          const customerApi = fs.readFileSync('src/services/cloudflareApi.ts', 'utf8');
+          assert.ok(customerApi.includes("fetch(`${apiBase()}/api/auth/logout`"), 'Customer sign-out must revoke the server JWT');
+          assert.ok(customerApi.indexOf('cloudflareSession.clear();') < customerApi.indexOf("fetch(`${apiBase()}/api/auth/logout`"), 'Customer sign-out must clear local state before network revocation');
+          console.log('Customer immediate local sign-out + server JWT revocation: PASS');
           const storeStatusRouteStart = source.indexOf('url.pathname === "/api/store/orders/status"');
           const storeStatusRouteEnd = source.indexOf('// STORE: REJECT ORDER BEFORE PICKUP', storeStatusRouteStart);
           const storeStatusRoute = source.slice(storeStatusRouteStart, storeStatusRouteEnd);
