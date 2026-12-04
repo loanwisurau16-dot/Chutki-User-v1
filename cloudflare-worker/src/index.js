@@ -168,7 +168,15 @@ async function issueCustomerAuthCode(env, account, purpose) {
     : "Your Chutki password reset code is " + code + ".\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email. Never share this code.";
   try {
     await sendGmailEmail(env, account.email, subject, text);
-  } catch {
+  } catch (error) {
+    const smtpReason = String(error?.message || "unknown_error");
+    const safeReason = /^(email_configuration_missing|smtp_[a-z0-9_]+)$/.test(smtpReason)
+      ? smtpReason
+      : "smtp_transport_error";
+    console.error("chutki_customer_auth_email_delivery_failed", {
+      purpose,
+      reason: safeReason
+    });
     await env.DB.prepare("DELETE FROM customer_auth_tokens WHERE id=?")
       .bind(tokenId).run();
     throw new Error("email_delivery_failed");
