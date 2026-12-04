@@ -119,6 +119,18 @@ jobs:
           assert.ok(adminOrders.includes('o.customer_address'), 'Admin order API must return the persisted delivery address');
           assert.ok(adminOrders.includes('o.discount_paise'), 'Admin order API must return the authoritative discount amount');
           console.log('Admin order address and discount contract: PASS');
+          const catalogStart = source.indexOf('const productPrefix = "/api/store/products";');
+          const catalogEnd = source.indexOf('// CUSTOMER: CREATE ORDER', catalogStart);
+          const catalog = source.slice(catalogStart, catalogEnd);
+          assert.ok(catalogStart >= 0 && catalogEnd > catalogStart, 'Store product routes are missing');
+          assert.equal((catalog.match(/description\.length > 240/g) || []).length, 2, 'Store product create/update must cap descriptions at 240 characters');
+          assert.equal((catalog.match(/calculatedDiscountPercent/g) || []).length, 4, 'Store product create/update must derive discounts from MRP and selling price');
+          const productCss = fs.readFileSync('src/index.css', 'utf8');
+          const unitStart = productCss.indexOf('.qc-unit {');
+          const unitEnd = productCss.indexOf('}', unitStart);
+          const unitStyles = productCss.slice(unitStart, unitEnd);
+          assert.ok(unitStart >= 0 && unitStyles.includes('-webkit-line-clamp: 2;'), 'Customer product descriptions must be clamped to two lines');
+          console.log('Store product validation and Customer card layout: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
