@@ -3163,44 +3163,75 @@ if (
       if (accessError) return accessError;
       try {
         if (request.method === "GET") {
-          const [items, balance] = await Promise.all([
-            env.DB.prepare(`SELECT id, amount_paise, upi_id_snapshot, status, rider_note, admin_note, reviewed_at, paid_at, payment_reference, created_at, updated_at FROM rider_payout_requests WHERE rider_id = ? ORDER BY created_at DESC LIMIT 100`).bind(authResult.user.id).all(),
-            env.DB.prepare(`SELECT COALESCE(SUM(de.amount_paise),0) AS available_paise FROM delivery_earnings de LEFT JOIN rider_payout_allocations a ON a.earning_id = de.id WHERE de.rider_id = ? AND LOWER(de.status) = 'pending' AND a.id IS NULL`).bind(authResult.user.id).first()
+          const [items,balance] = await Promise.all([
+            env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,rider_note,admin_note,reviewed_at,paid_at,payment_reference,created_at,updated_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all(),
+            env.DB.prepare(`
+              SELECT COALESCE(SUM(MAX(0,de.amount_paise-COALESCE(old_alloc.amount_paise,0)-COALESCE(part_alloc.amount_paise,0))),0) AS available_paise
+              FROM delivery_earnings de
+              LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocations GROUP BY earning_id) old_alloc ON old_alloc.earning_id=de.id
+              LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocation_parts GROUP BY earning_id) part_alloc ON part_alloc.earning_id=de.id
+              WHERE de.rider_id=? AND LOWER(de.status)='pending'
+            `).bind(authResult.user.id).first()
           ]);
-          return response({ success: true, payouts: items.results || [], available_paise: balance?.available_paise || 0 });
+          return response({success:true,payouts:items.results||[],available_paise:Number(balance?.available_paise||0)});
         }
-        const body = await request.json();
+        const body = await request.json().catch(() => ({}));
         const amountPaise = Number(body.amount_paise);
         const note = String(body.rider_note || "").trim();
         if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > 100000000 || note.length > 500) {
-          return response({ success: false, message: "A valid amount_paise and note up to 500 characters are required" }, 400);
+          return response({success:false,message:"A valid amount_paise and note up to 500 characters are required"},400);
         }
-        const profile = await env.DB.prepare("SELECT upi_id FROM rider_profiles WHERE rider_id = ? LIMIT 1").bind(authResult.user.id).first();
+        const profile = await env.DB.prepare("SELECT upi_id FROM rider_profiles WHERE rider_id=? LIMIT 1").bind(authResult.user.id).first();
         const upi = String(profile?.upi_id || "").trim();
         if (!upi || upi.length > 120 || !/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(upi)) {
-          return response({ success: false, message: "Add a valid payout UPI ID in your rider profile first" }, 409);
+          return response({success:false,message:"Add a valid payout UPI ID in your rider profile first"},409);
         }
-        const eligible = await env.DB.prepare(`SELECT de.id, de.amount_paise FROM delivery_earnings de LEFT JOIN rider_payout_allocations a ON a.earning_id = de.id WHERE de.rider_id = ? AND LOWER(de.status) = 'pending' AND a.id IS NULL ORDER BY de.created_at ASC, de.id ASC`).bind(authResult.user.id).all();
+        const eligible = await env.DB.prepare(`
+          SELECT de.id,de.amount_paise,
+            MAX(0,de.amount_paise-COALESCE(old_alloc.amount_paise,0)-COALESCE(part_alloc.amount_paise,0)) AS remaining_paise
+          FROM delivery_earnings de
+          LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocations GROUP BY earning_id) old_alloc ON old_alloc.earning_id=de.id
+          LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocation_parts GROUP BY earning_id) part_alloc ON part_alloc.earning_id=de.id
+          WHERE de.rider_id=? AND LOWER(de.status)='pending'
+            AND de.amount_paise>COALESCE(old_alloc.amount_paise,0)+COALESCE(part_alloc.amount_paise,0)
+          ORDER BY de.created_at ASC,de.id ASC
+        `).bind(authResult.user.id).all();
         const selected = [];
         let total = 0;
-        for (const row of (eligible.results || [])) {
-          if (total + Number(row.amount_paise) <= amountPaise) {
-            selected.push(row);
-            total += Number(row.amount_paise);
+        for (const row of eligible.results || []) {
+          const remainingForEarning = Math.max(0,Number(row.remaining_paise||0));
+          const allocate = Math.min(remainingForEarning,amountPaise-total);
+          if (allocate > 0) {
+            selected.push({id:row.id,amount_paise:allocate});
+            total += allocate;
           }
           if (total === amountPaise) break;
         }
         if (total !== amountPaise || selected.length === 0) {
-          return response({ success: false, code: "INSUFFICIENT_OR_UNMATCHED_BALANCE", message: "Requested amount must match available, unallocated delivery earnings", available_paise: eligible.results?.reduce((s, x) => s + Number(x.amount_paise || 0), 0) || 0 }, 409);
+          const availablePaise = (eligible.results||[]).reduce((sum,row)=>sum+Math.max(0,Number(row.remaining_paise||0)),0);
+          return response({success:false,code:"INSUFFICIENT_BALANCE",message:"Requested amount exceeds currently available unallocated earnings",available_paise:availablePaise},409);
         }
-        const now = new Date().toISOString();
-        const payoutId = crypto.randomUUID();
-        const statements = [env.DB.prepare(`INSERT INTO rider_payout_requests (id, rider_id, amount_paise, upi_id_snapshot, status, rider_note, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`).bind(payoutId, authResult.user.id, amountPaise, upi, note || null, now, now)];
-        for (const earning of selected) statements.push(env.DB.prepare(`INSERT INTO rider_payout_allocations (id, payout_request_id, earning_id, amount_paise, created_at) VALUES (?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), payoutId, earning.id, Number(earning.amount_paise), now));
+        const now = new Date().toISOString(), payoutId = crypto.randomUUID();
+        const statements = [env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,upi_id_snapshot,status,rider_note,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?,?)").bind(payoutId,authResult.user.id,amountPaise,upi,note||null,now,now)];
+        for (const earning of selected) {
+          const allocationId = crypto.randomUUID();
+          statements.push(env.DB.prepare(`
+            INSERT INTO rider_payout_allocation_parts(id,payout_request_id,earning_id,amount_paise,created_at)
+            SELECT ?,?,?,?,?
+            WHERE EXISTS(
+              SELECT 1 FROM delivery_earnings de
+              WHERE de.id=? AND de.rider_id=? AND LOWER(de.status)='pending'
+                AND ? <= de.amount_paise
+                  - COALESCE((SELECT SUM(amount_paise) FROM rider_payout_allocations WHERE earning_id=de.id),0)
+                  - COALESCE((SELECT SUM(amount_paise) FROM rider_payout_allocation_parts WHERE earning_id=de.id),0)
+            )
+          `).bind(allocationId,payoutId,earning.id,earning.amount_paise,now,earning.id,authResult.user.id,earning.amount_paise));
+          statements.push(env.DB.prepare("INSERT INTO rider_payout_allocation_parts(id,payout_request_id,earning_id,amount_paise,created_at) SELECT ?,?,?,?,? WHERE changes()!=1").bind(allocationId,payoutId,earning.id,earning.amount_paise,now));
+        }
         await env.DB.batch(statements);
-        return response({ success: true, message: "Payout request submitted for Admin review", payout_id: payoutId, amount_paise: amountPaise, allocated_earnings: selected.length }, 201);
+        return response({success:true,message:"Payout request submitted for Admin review",payout_id:payoutId,amount_paise:amountPaise,allocated_earnings:selected.length},201);
       } catch (error) {
-        return response({ success: false, message: "Could not process payout request" }, 500);
+        return response({success:false,message:"Could not process payout request"},500);
       }
     }
 
@@ -3342,16 +3373,42 @@ if (
           await env.DB.prepare("UPDATE rider_payout_requests SET status = 'approved', admin_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(adminNote || null, authResult.user.id, now, now, payoutId).run();
         } else if (action === "pay") {
           if (!["pending", "approved"].includes(payout.status) || !paymentReference) return response({ success: false, message: "A pending/approved payout and payment reference are required" }, 409);
-          const allocations = await env.DB.prepare("SELECT earning_id FROM rider_payout_allocations WHERE payout_request_id = ?").bind(payoutId).all();
+          const allocations = await env.DB.prepare(`
+            SELECT earning_id,SUM(amount_paise) AS amount_paise
+            FROM (
+              SELECT earning_id,amount_paise FROM rider_payout_allocations WHERE payout_request_id=?
+              UNION ALL
+              SELECT earning_id,amount_paise FROM rider_payout_allocation_parts WHERE payout_request_id=?
+            )
+            GROUP BY earning_id
+          `).bind(payoutId,payoutId).all();
           if (!allocations.results?.length) return response({ success: false, message: "Payout has no earning allocations" }, 409);
           const statements = [env.DB.prepare("UPDATE rider_payout_requests SET status = 'paid', admin_note = ?, reviewed_by = ?, reviewed_at = ?, paid_at = ?, payment_reference = ?, updated_at = ? WHERE id = ? AND status IN ('pending','approved')").bind(adminNote || null, authResult.user.id, now, now, paymentReference, now, payoutId)];
-          for (const row of allocations.results) statements.push(env.DB.prepare("UPDATE delivery_earnings SET status = 'paid' WHERE id = ? AND status = 'pending'").bind(row.earning_id));
+          statements.push(env.DB.prepare(`
+            INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at)
+            SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1
+          `).bind(payoutId));
+          for (const row of allocations.results) statements.push(env.DB.prepare(`
+            UPDATE delivery_earnings SET status='paid'
+            WHERE id=? AND status='pending' AND amount_paise <= (
+              SELECT COALESCE(SUM(paid_parts.amount_paise),0) FROM (
+                SELECT a.amount_paise FROM rider_payout_allocations a
+                JOIN rider_payout_requests r ON r.id=a.payout_request_id
+                WHERE a.earning_id=? AND r.status='paid'
+                UNION ALL
+                SELECT a.amount_paise FROM rider_payout_allocation_parts a
+                JOIN rider_payout_requests r ON r.id=a.payout_request_id
+                WHERE a.earning_id=? AND r.status='paid'
+              ) paid_parts
+            )
+          `).bind(row.earning_id,row.earning_id,row.earning_id));
           await env.DB.batch(statements);
         } else {
           if (!["pending", "approved"].includes(payout.status)) return response({ success: false, message: "Only pending or approved payouts can be rejected" }, 409);
           await env.DB.batch([
             env.DB.prepare("UPDATE rider_payout_requests SET status = 'rejected', admin_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status IN ('pending','approved')").bind(adminNote || null, authResult.user.id, now, now, payoutId),
-            env.DB.prepare("DELETE FROM rider_payout_allocations WHERE payout_request_id = ?").bind(payoutId)
+            env.DB.prepare("DELETE FROM rider_payout_allocations WHERE payout_request_id = ?").bind(payoutId),
+            env.DB.prepare("DELETE FROM rider_payout_allocation_parts WHERE payout_request_id = ?").bind(payoutId)
           ]);
         }
         return response({ success: true, message: `Payout ${action} action completed` });
