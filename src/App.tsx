@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getPublicCatalog, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getPublicCatalog, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -2173,7 +2173,7 @@ export default function App() {
     setWalletTransactions({});
     setMyFeedbacks({});
     if (currentUser) {
-      cloudflareSession.clear();
+      logoutCustomer();
       setCurrentUser(null);
     }
     triggerHaptic('tap');
