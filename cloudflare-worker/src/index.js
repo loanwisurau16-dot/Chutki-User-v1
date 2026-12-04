@@ -167,6 +167,39 @@ async function getRiderEarningConfig(env) {
   };
 }
 
+// Rider payout and COD limits come from the same explicitly published Admin settings
+// projection as the Rider app. Safe defaults match the current Kotlin AdminSettings model.
+async function getRiderPaymentLimits(env) {
+  const keys = ["minRiderPayout", "maxRiderPayout", "minRiderCodDeposit", "maxRiderCodDeposit"];
+  const placeholders = keys.map(() => "?").join(",");
+  const [rows, publishedRow] = await Promise.all([
+    env.DB.prepare(`SELECT key,value FROM app_settings WHERE key IN (${placeholders})`).bind(...keys).all(),
+    env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first()
+  ]);
+  const values = {};
+  for (const row of rows.results || []) {
+    try { values[row.key] = JSON.parse(row.value); }
+    catch { values[row.key] = row.value; }
+  }
+  try {
+    const published = publishedRow?.value_json ? JSON.parse(publishedRow.value_json) : {};
+    if (published && typeof published === "object" && !Array.isArray(published)) {
+      for (const key of keys) {
+        if (Object.prototype.hasOwnProperty.call(published, key)) values[key] = published[key];
+      }
+    }
+  } catch {}
+  const read = (key, fallback, minimum) => {
+    const value = Number(values[key]);
+    return Number.isFinite(value) && value >= minimum ? value : fallback;
+  };
+  const minPayoutPaise = Math.round(read("minRiderPayout", 10, 1) * 100);
+  const maxPayoutPaise = Math.max(minPayoutPaise, Math.round(read("maxRiderPayout", 10000, 10) * 100));
+  const minCodPaise = Math.round(read("minRiderCodDeposit", 10, 1) * 100);
+  const maxCodPaise = Math.max(minCodPaise, Math.round(read("maxRiderCodDeposit", 25000, 10) * 100));
+  return { minPayoutPaise, maxPayoutPaise, minCodPaise, maxCodPaise };
+}
+
 // Rider operational access requires explicit Admin approval.
 async function checkRiderOperationalAccess(user, env) {
   const profile = await env.DB.prepare(
@@ -209,9 +242,14 @@ export default {
         body.rider_note = "Rider payout request";
       } else if (incoming.pathname === "/api/settlements") {
         body.amount_paise = Math.round(Number(body.amount || 0) * 100);
-        body.payment_reference = String(body.utr || body.mode || "PHYSICAL-HANDOVER").trim();
-        body.rider_note = "Submitted from Rider app";
-        if (body.payment_reference === "PHYSICAL_HANDOVER") body.payment_reference = "PHYSICAL-HANDOVER";
+        const settlementMode = String(body.mode || "UPI").trim().toUpperCase();
+        if (settlementMode === "CASH") {
+          body.payment_reference = "CASH-" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+          body.rider_note = "PHYSICAL_CASH_HANDOVER";
+        } else {
+          body.payment_reference = String(body.utr || "").trim();
+          body.rider_note = "UPI_TRANSFER";
+        }
       } else if (incoming.pathname === "/api/orders/accept") {
         body.order_ids = body.orderIds || [];
       } else if (incoming.pathname === "/api/orders/pass") {
@@ -3300,11 +3338,11 @@ if (
           const [items,balance] = await Promise.all([
             env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,rider_note,admin_note,reviewed_at,paid_at,payment_reference,created_at,updated_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all(),
             env.DB.prepare(`
-              SELECT COALESCE(SUM(MAX(0,de.amount_paise-COALESCE(old_alloc.amount_paise,0)-COALESCE(part_alloc.amount_paise,0))),0) AS available_paise
+              SELECT COALESCE(SUM(MAX(0,de.amount_paise
+                - COALESCE((SELECT SUM(a.amount_paise) FROM rider_payout_allocations a WHERE a.earning_id=de.id),0)
+                - COALESCE((SELECT SUM(p.amount_paise) FROM rider_payout_allocation_parts p WHERE p.earning_id=de.id),0))),0) AS available_paise
               FROM delivery_earnings de
-              LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocations GROUP BY earning_id) old_alloc ON old_alloc.earning_id=de.id
-              LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocation_parts GROUP BY earning_id) part_alloc ON part_alloc.earning_id=de.id
-              WHERE de.rider_id=? AND LOWER(de.status)='pending'
+              WHERE de.rider_id=? AND de.status='pending'
             `).bind(authResult.user.id).first()
           ]);
           return response({success:true,payouts:items.results||[],available_paise:Number(balance?.available_paise||0)});
@@ -3312,22 +3350,38 @@ if (
         const body = await request.json().catch(() => ({}));
         const amountPaise = Number(body.amount_paise);
         const note = String(body.rider_note || "").trim();
-        if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > 100000000 || note.length > 500) {
+        if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || note.length > 500) {
           return response({success:false,message:"A valid amount_paise and note up to 500 characters are required"},400);
         }
-        const profile = await env.DB.prepare("SELECT upi_id FROM rider_profiles WHERE rider_id=? LIMIT 1").bind(authResult.user.id).first();
-        const upi = String(profile?.upi_id || "").trim();
+        const limits = await getRiderPaymentLimits(env);
+        if (amountPaise < limits.minPayoutPaise || amountPaise > limits.maxPayoutPaise) {
+          return response({
+            success:false,
+            code:"PAYOUT_LIMIT",
+            message:`Payout amount must be between ₹${(limits.minPayoutPaise/100).toFixed(2)} and ₹${(limits.maxPayoutPaise/100).toFixed(2)}`,
+            min_paise:limits.minPayoutPaise,
+            max_paise:limits.maxPayoutPaise
+          },400);
+        }
+        const [profile, suppliedUpi] = await Promise.all([
+          env.DB.prepare("SELECT upi_id FROM rider_profiles WHERE rider_id=? LIMIT 1").bind(authResult.user.id).first(),
+          Promise.resolve(String(body.riderUpiId || body.rider_upi_id || "").trim())
+        ]);
+        const upi = suppliedUpi || String(profile?.upi_id || "").trim();
         if (!upi || upi.length > 120 || !/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(upi)) {
-          return response({success:false,message:"Add a valid payout UPI ID in your rider profile first"},409);
+          return response({success:false,message:"Enter a valid receiving UPI ID in the payout request or rider profile"},409);
         }
         const eligible = await env.DB.prepare(`
           SELECT de.id,de.amount_paise,
-            MAX(0,de.amount_paise-COALESCE(old_alloc.amount_paise,0)-COALESCE(part_alloc.amount_paise,0)) AS remaining_paise
+            MAX(0,de.amount_paise
+              - COALESCE((SELECT SUM(a.amount_paise) FROM rider_payout_allocations a WHERE a.earning_id=de.id),0)
+              - COALESCE((SELECT SUM(p.amount_paise) FROM rider_payout_allocation_parts p WHERE p.earning_id=de.id),0)
+            ) AS remaining_paise
           FROM delivery_earnings de
-          LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocations GROUP BY earning_id) old_alloc ON old_alloc.earning_id=de.id
-          LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocation_parts GROUP BY earning_id) part_alloc ON part_alloc.earning_id=de.id
-          WHERE de.rider_id=? AND LOWER(de.status)='pending'
-            AND de.amount_paise>COALESCE(old_alloc.amount_paise,0)+COALESCE(part_alloc.amount_paise,0)
+          WHERE de.rider_id=? AND de.status='pending'
+            AND de.amount_paise >
+              COALESCE((SELECT SUM(a.amount_paise) FROM rider_payout_allocations a WHERE a.earning_id=de.id),0)
+              + COALESCE((SELECT SUM(p.amount_paise) FROM rider_payout_allocation_parts p WHERE p.earning_id=de.id),0)
           ORDER BY de.created_at ASC,de.id ASC
         `).bind(authResult.user.id).all();
         const selected = [];
@@ -3386,14 +3440,56 @@ if (
         const amountPaise = Number(body.amount_paise);
         const reference = String(body.payment_reference || "").trim();
         const note = String(body.rider_note || "").trim();
-        if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > 250000000 || !/^[A-Za-z0-9-]{8,32}$/.test(reference) || note.length > 500) {
-          return response({ success: false, message: "Valid amount_paise, UTR/reference (8-32 characters), and note are required" }, 400);
+        const isCash = note.toUpperCase() === "PHYSICAL_CASH_HANDOVER"
+          || reference === "PHYSICAL-HANDOVER"
+          || /^CASH-[0-9a-f]{16}$/i.test(reference);
+        const validReference = isCash
+          ? (reference === "PHYSICAL-HANDOVER" || /^CASH-[0-9a-f]{16}$/i.test(reference))
+          : /^\d{12}$/.test(reference);
+        if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || note.length > 500 || !validReference) {
+          return response({ success: false, message: "Enter a positive deposit amount and a valid 12-digit UTR or Office Cash handover reference" }, 400);
+        }
+        const limits = await getRiderPaymentLimits(env);
+        const remainingRow = await env.DB.prepare(`
+          SELECT MAX(0,
+            COALESCE((SELECT SUM(total_paise) FROM orders
+              WHERE rider_id=? AND LOWER(status)='delivered'
+                AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0)
+            - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+              WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
+            - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+              WHERE rider_id=? AND LOWER(status)='pending'),0)
+          ) AS remaining_paise
+        `).bind(authResult.user.id,authResult.user.id,authResult.user.id).first();
+        const remainingPaise = Math.max(0,Number(remainingRow?.remaining_paise||0));
+        const effectiveMinimumPaise = Math.min(limits.minCodPaise,remainingPaise);
+        if (amountPaise > remainingPaise || amountPaise < effectiveMinimumPaise || amountPaise > limits.maxCodPaise) {
+          return response({
+            success:false,
+            code:"COD_DEPOSIT_LIMIT",
+            message:amountPaise > remainingPaise
+              ? "Deposit exceeds the remaining verified COD cash collected"
+              : (remainingPaise < limits.minCodPaise
+                  ? "Deposit the full remaining COD cash balance"
+                  : `COD deposit must be between ₹${(limits.minCodPaise/100).toFixed(2)} and ₹${(limits.maxCodPaise/100).toFixed(2)}`),
+            remaining_paise:remainingPaise,
+            min_paise:effectiveMinimumPaise,
+            max_paise:limits.maxCodPaise
+          },409);
         }
         const duplicate = await env.DB.prepare("SELECT id FROM rider_cod_settlements WHERE payment_reference = ? LIMIT 1").bind(reference).first();
         if (duplicate) return response({ success: false, message: "This payment reference has already been submitted" }, 409);
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
-        await env.DB.prepare(`INSERT INTO rider_cod_settlements (id, rider_id, amount_paise, payment_reference, rider_note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`).bind(id, authResult.user.id, amountPaise, reference, note || null, now, now).run();
+        try {
+          await env.DB.prepare(`INSERT INTO rider_cod_settlements (id, rider_id, amount_paise, payment_reference, rider_note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`).bind(id, authResult.user.id, amountPaise, reference, isCash ? "PHYSICAL_CASH_HANDOVER" : "UPI_TRANSFER", now, now).run();
+        } catch (insertError) {
+          const message = String(insertError?.message || insertError || "");
+          if (message.includes("UNIQUE constraint failed")) {
+            return response({ success: false, message: "This payment reference has already been submitted" }, 409);
+          }
+          throw insertError;
+        }
         return response({ success: true, message: "COD settlement submitted for verification", settlement_id: id }, 201);
       } catch (error) {
         return response({ success: false, message: "Could not process COD settlement" }, 500);
@@ -4002,7 +4098,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           env.DB.prepare("SELECT id,name,address,latitude,longitude,status FROM stores WHERE status='active' ORDER BY name LIMIT 300").all(),
           env.DB.prepare("SELECT key,value FROM app_settings").all(),
           env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,created_at,paid_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
-          env.DB.prepare("SELECT id,amount_paise,payment_reference,status,created_at FROM rider_cod_settlements WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
+          env.DB.prepare("SELECT id,amount_paise,payment_reference,rider_note,status,created_at FROM rider_cod_settlements WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
           env.DB.prepare("SELECT id,order_id,rating,comment,created_at FROM rider_ratings WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
           env.DB.prepare("SELECT id,order_id,message,status,created_at FROM rider_sos_events WHERE rider_id=? ORDER BY created_at DESC LIMIT 50").bind(uid).all(),
           env.DB.prepare("SELECT license_number,vehicle_reg_number,id_last4,emergency_contact_name,emergency_contact_phone,status,admin_note,id_document_photo,selfie_photo,submitted_at FROM rider_kyc_submissions WHERE rider_id=?").bind(uid).first(),
@@ -4054,7 +4150,11 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           orders.push({orderId:o.id,customerUid:o.customer_id,restaurantId:o.store_id,phone:o.customer_phone||"",address:"",customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,paymentMode:String(o.payment_method||"COD").toUpperCase(),paymentStatus:String(o.payment_status||"PENDING").toUpperCase(),status:sm[String(o.status||"").toLowerCase()]||String(o.status||"PENDING").toUpperCase(),readyForPickup:String(o.status||"").toLowerCase()==="ready_for_pickup",totalAmount:Number(o.total_paise||0)/100,deliveryCharge:Number(o.delivery_fee_paise||0)/100,deliveryUid:o.rider_id,assignedRiderId:o.rider_id,riderAccepted:!!o.rider_accepted_at,riderAcceptedAt:Date.parse(o.rider_accepted_at||"")||0,readyForPickupAt:String(o.status||"").toLowerCase()==="ready_for_pickup"?(Date.parse(o.updated_at||"")||0):0,pickupVerified:["picked_up","out_for_delivery","delivered"].includes(String(o.status||"").toLowerCase()),cancellationLocked:Number(o.cancellation_locked||0)===1||["picked_up","out_for_delivery","delivered"].includes(String(o.status||"").toLowerCase()),deliveryOtpHash:o.delivery_otp_hash||"",deliveryOtpExpiresAt:Date.parse(o.delivery_otp_expires_at||"")||0,deliveryProofPhoto:o.delivery_proof_photo||"",riderLat:o.rider_latitude,riderLng:o.rider_longitude,distanceKm:o.distance_km,riderEarning:Number(o.rider_earning_paise||0)/100,createdAt:Date.parse(o.created_at||"")||0,updatedAt:Date.parse(o.updated_at||"")||0,items:items.results||[]});
         }
         const payouts=(payoutRows.results||[]).map(p=>({id:p.id,riderUid:uid,riderName:profile.name,riderPhone:profile.phone||"",riderUpiId:p.upi_id_snapshot||profile.upi_id||"",amount:Number(p.amount_paise||0)/100,status:String(p.status||"pending").toUpperCase(),createdAt:Date.parse(p.created_at||"")||0}));
-        const settlements=(settlementRows.results||[]).map(s=>({id:s.id,riderUid:uid,riderName:profile.name,amount:Number(s.amount_paise||0)/100,mode:"UPI",utr:s.payment_reference||"",status:String(s.status||"pending").toUpperCase(),createdAt:Date.parse(s.created_at||"")||0}));
+        const settlements=(settlementRows.results||[]).map(s=>{
+          const reference=String(s.payment_reference||"");
+          const cash=String(s.rider_note||"").toUpperCase()==="PHYSICAL_CASH_HANDOVER" || reference==="PHYSICAL-HANDOVER" || /^CASH-/i.test(reference);
+          return {id:s.id,riderUid:uid,riderName:profile.name,amount:Number(s.amount_paise||0)/100,mode:cash?"CASH":"UPI",utr:cash?"":reference,status:String(s.status||"pending").toUpperCase(),createdAt:Date.parse(s.created_at||"")||0};
+        });
         const ratings=(ratingRows.results||[]).map(x=>({id:x.id,customerName:"Customer",rating:x.rating,comment:x.comment||"",createdAt:Date.parse(x.created_at||"")||0}));
         const emergencies=(sosRows.results||[]).map(x=>({id:x.id,orderId:x.order_id||"",riderId:uid,reason:"SOS",description:x.message||"",status:String(x.status||"pending").toUpperCase(),createdAt:Date.parse(x.created_at||"")||0}));
         const financialSummary={

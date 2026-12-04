@@ -30,3 +30,11 @@ jobs:
           grep -q "CREATE INDEX IF NOT EXISTS idx_delivery_earnings_rider_status_amount" cloudflare-worker/migrations/0004_rider_financial_summary_indexes.sql
           grep -q "CREATE INDEX IF NOT EXISTS idx_delivery_earnings_rider_order" cloudflare-worker/migrations/0006_rider_earnings_order_lookup.sql
           grep -q "unreconciledDeliveredOrders" cloudflare-worker/src/index.js
+      - name: Verify Rider payout and COD server guards
+        run: |
+          grep -q "CREATE UNIQUE INDEX IF NOT EXISTS idx_rider_cod_settlements_reference_unique" cloudflare-worker/migrations/0005_rider_cod_settlement_reference_unique.sql
+          grep -q "body.riderUpiId" cloudflare-worker/src/index.js
+          grep -q "PAYOUT_LIMIT" cloudflare-worker/src/index.js
+          grep -q "COD_DEPOSIT_LIMIT" cloudflare-worker/src/index.js
+          grep -q "PHYSICAL_CASH_HANDOVER" cloudflare-worker/src/index.js
+          grep -q "rider_payout_allocations a WHERE a.earning_id=de.id" cloudflare-worker/src/index.js
