@@ -519,7 +519,15 @@ body {
   font-size: 0.7rem;
   color: #64748b;
   font-weight: 600;
+  line-height: 1.35;
   margin-bottom: 6px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-height: 1.9em;
+  max-height: 3.8em;
 }
 
 .qc-store-tag {
