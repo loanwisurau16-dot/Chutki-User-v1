@@ -91,7 +91,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   customDeliverySlots,
   allowCod,
   allowUpi,
-  allowCardPayment = true,
+  allowCardPayment = false,
   allowWalletPayment = true,
   allowCoupons,
   cmsCouponCode,
@@ -1289,7 +1289,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               ) : (
                 <tr>
                   <th scope="row" style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                    🪙 Pay via UPI/Card/Wallet for {cashbackPercent}% cashback
+                    🪙 Pay via UPI/{allowCardPayment ? 'Card/' : ''}Wallet for {cashbackPercent}% cashback
                   </th>
                   <td style={{ fontSize: '0.72rem', color: '#64748b' }}>₹0</td>
                 </tr>
