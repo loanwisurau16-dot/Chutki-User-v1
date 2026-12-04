@@ -45,6 +45,31 @@ jobs:
             console.log("Worker health and D1 connectivity verified.");
           '
 
+      - name: Verify Google sign-in rejects malformed ID tokens
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output google-auth-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"role":"customer","idToken":"malformed.id.token"}' \
+            "$API_BASE_URL/api/auth/google")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected invalid Google ID token to return 401, got $status"
+            cat google-auth-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./google-auth-response.json");
+            if (result.success !== false || !String(result.message || "").includes("invalid or expired")) {
+              console.error("Unexpected Google token rejection response:", result);
+              process.exit(1);
+            }
+            console.log("Invalid Google ID token is rejected without creating an account.");
+          '
+
       - name: Verify Customer password reset support endpoint
         shell: bash
         run: |
