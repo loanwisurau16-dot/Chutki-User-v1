@@ -66,6 +66,19 @@ jobs:
           for (const token of required) {
             assert.ok(source.includes(token), `Missing Worker safeguard: ${token}`);
           }
+          const googleStart = source.indexOf('async function verifyGoogleIdToken');
+          const googleRouteStart = source.indexOf('url.pathname === "/api/auth/google"');
+          const googleRouteEnd = source.indexOf('// RIDER PASSWORD RESET REQUEST', googleRouteStart);
+          assert.ok(googleStart >= 0 && googleRouteStart > googleStart && googleRouteEnd > googleRouteStart, 'Google sign-in verification route is missing');
+          const googleVerifier = source.slice(googleStart, googleRouteStart);
+          const googleRoute = source.slice(googleRouteStart, googleRouteEnd);
+          for (const token of ['RS256', 'accounts.google.com', 'GOOGLE_WEB_CLIENT_ID', 'email_verified', 'crypto.subtle.verify', 'https://www.googleapis.com/oauth2/v3/certs']) {
+            assert.ok(googleVerifier.includes(token), 'Google ID token verification missing '+token);
+          }
+          for (const token of ['google_sub', 'role', 'store', 'approved', 'suspended', 'makeToken']) {
+            assert.ok(googleRoute.includes(token), 'Google sign-in account/role guard missing '+token);
+          }
+          console.log('Google ID token signature, audience, account and role guards: PASS');
           const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
           const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
           assert.ok(completionStart >= 0 && completionEnd > completionStart, 'Missing Rider multi-order completion route');
