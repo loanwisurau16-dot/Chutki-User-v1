@@ -260,7 +260,19 @@ export const updateCustomerProfile = (patch: Record<string, unknown>) =>
     body: JSON.stringify(patch),
   });
 
-export const logoutCustomer = (): void => cloudflareSession.clear();
+export const logoutCustomer = (): void => {
+  const token = cloudflareSession.getToken();
+  // Clear locally first so sign-out is immediate even on slow/offline networks.
+  cloudflareSession.clear();
+  if (!token) return;
+  void fetch(`${apiBase()}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    keepalive: true,
+  }).catch(() => {
+    // Local sign-out remains complete; server token expires normally if offline.
+  });
+};
 
 export const customerAction = (action: string, payload: Record<string, unknown> = {}) =>
   cloudflareRequest<{ success: true; [key: string]: unknown }>("/api/customer/action", {
