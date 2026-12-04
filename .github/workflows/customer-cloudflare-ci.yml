@@ -131,6 +131,10 @@ jobs:
           const unitStyles = productCss.slice(unitStart, unitEnd);
           assert.ok(unitStart >= 0 && unitStyles.includes('-webkit-line-clamp: 2;'), 'Customer product descriptions must be clamped to two lines');
           console.log('Store product validation and Customer card layout: PASS');
+          const productCardSource = fs.readFileSync('src/components/ProductCard.tsx', 'utf8');
+          assert.ok(productCardSource.includes('productDescription.length <= 240'), 'Customer cards must hide legacy oversized descriptions');
+          assert.ok(productCardSource.includes("displayDescription || 'Fresh Stock'"), 'Customer cards must use safe fallback text for hidden descriptions');
+          console.log('Legacy oversized product description fallback: PASS');
           console.log('Customer delivery PIN enforcement: PASS');
           console.log(`Worker safeguards: PASS (${required.length} checks)`);
           NODE
