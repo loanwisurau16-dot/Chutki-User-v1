@@ -4023,11 +4023,11 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
                 WHERE rider_id=? AND LOWER(status)='paid'),0) AS paid_payout_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_payout_requests
                 WHERE rider_id=? AND LOWER(status) IN ('pending','approved')),0) AS pending_payout_paise,
-              COALESCE((SELECT SUM(MAX(0,de.amount_paise-COALESCE(old_alloc.amount_paise,0)-COALESCE(part_alloc.amount_paise,0)))
+              COALESCE((SELECT SUM(MAX(0,de.amount_paise
+                  - COALESCE((SELECT SUM(a.amount_paise) FROM rider_payout_allocations a WHERE a.earning_id=de.id),0)
+                  - COALESCE((SELECT SUM(p.amount_paise) FROM rider_payout_allocation_parts p WHERE p.earning_id=de.id),0)))
                 FROM delivery_earnings de
-                LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocations GROUP BY earning_id) old_alloc ON old_alloc.earning_id=de.id
-                LEFT JOIN (SELECT earning_id,SUM(amount_paise) AS amount_paise FROM rider_payout_allocation_parts GROUP BY earning_id) part_alloc ON part_alloc.earning_id=de.id
-                WHERE de.rider_id=? AND LOWER(de.status)='pending'),0) AS available_payout_paise
+                WHERE de.rider_id=? AND de.status='pending'),0) AS available_payout_paise
           `).bind(uid,uid,uid,uid,uid,uid,uid).first()
         ]);
         if(!profile) return response({success:false,message:"Rider profile not found"},404);
