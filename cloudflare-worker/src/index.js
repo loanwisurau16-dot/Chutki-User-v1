@@ -4030,7 +4030,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
                 WHERE de.rider_id=? AND de.status='pending'),0) AS available_payout_paise,
               (SELECT COUNT(*) FROM orders o
                 WHERE o.rider_id=? AND LOWER(o.status)='delivered'
-                  AND NOT EXISTS (SELECT 1 FROM delivery_earnings de WHERE de.order_id=o.id)
+                  AND NOT EXISTS (SELECT 1 FROM delivery_earnings de WHERE de.rider_id=o.rider_id AND de.order_id=o.id)
               ) AS unreconciled_delivered_orders
           `).bind(uid,uid,uid,uid,uid,uid,uid,uid).first()
         ]);
