@@ -84,25 +84,33 @@ async function sendGmailEmail(env, recipient, subject, plainText) {
     reader = socket.readable.getReader();
     writer = socket.writable.getWriter();
     const state = { buffer: "", decoder: new TextDecoder() };
+    let smtpStage = "connect_greeting";
     const expectReply = async (codes) => {
       const result = await readSmtpReply(reader, state);
-      if (!codes.includes(result.code)) throw new Error("smtp_reply_" + result.code);
+      if (!codes.includes(result.code)) {
+        const enhancedStatus = result.lines
+          .map(line => line.match(/\b[245]\.\d{1,3}\.\d{1,3}\b/)?.[0])
+          .find(Boolean);
+        const enhancedSuffix = enhancedStatus ? "_" + enhancedStatus.replace(/\./g, "_") : "";
+        throw new Error("smtp_reply_" + result.code + "_" + smtpStage + enhancedSuffix);
+      }
       return result;
     };
-    const command = async (value, codes) => {
+    const command = async (value, codes, stage) => {
+      smtpStage = stage;
       await writer.write(encoder.encode(value + "\r\n"));
       return expectReply(codes);
     };
 
     await expectReply([220]);
-    const hello = await command("EHLO chutki-api.workers.dev", [250]);
+    const hello = await command("EHLO chutki-api.workers.dev", [250], "ehlo");
     if (!hello.lines.some(line => /AUTH\b/i.test(line))) throw new Error("smtp_auth_not_advertised");
-    await command("AUTH LOGIN", [334]);
-    await command(smtpBase64(encoder.encode(username)), [334]);
-    await command(smtpBase64(encoder.encode(password)), [235]);
-    await command("MAIL FROM:<" + username + ">", [250]);
-    await command("RCPT TO:<" + to + ">", [250, 251]);
-    await command("DATA", [354]);
+    await command("AUTH LOGIN", [334], "auth_mechanism");
+    await command(smtpBase64(encoder.encode(username)), [334], "auth_username");
+    await command(smtpBase64(encoder.encode(password)), [235], "auth_password");
+    await command("MAIL FROM:<" + username + ">", [250], "mail_from");
+    await command("RCPT TO:<" + to + ">", [250, 251], "recipient");
+    await command("DATA", [354], "data_command");
 
     const safeSubject = String(subject || "Chutki notification").replace(/[\r\n]+/g, " ").slice(0, 180);
     const encodedSubject = smtpBase64(encoder.encode(safeSubject));
@@ -121,9 +129,11 @@ async function sendGmailEmail(env, recipient, subject, plainText) {
       wrappedBody,
       ""
     ].join("\r\n");
+    smtpStage = "message_data";
     await writer.write(encoder.encode(message + ".\r\n"));
     await expectReply([250]);
     try {
+      smtpStage = "quit";
       await writer.write(encoder.encode("QUIT\r\n"));
       await expectReply([221]);
     } catch {
