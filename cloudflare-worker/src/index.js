@@ -1519,6 +1519,8 @@ export default {
           const publicSettings=publicSettingsRow?.value_json ? JSON.parse(publicSettingsRow.value_json) : {};
           if (publicSettings && typeof publicSettings === "object" && !Array.isArray(publicSettings)) Object.assign(settings, publicSettings);
         } catch {}
+        // Hide stale Paytm enablement if secure merchant credentials are absent.
+        if (!isPaytmConfigured(env)) settings.allowPaytmGateway = false;
         for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
         for (const f of feedbackQ.results||[]) { try { const item=JSON.parse(f.value_json); if(item.uid===uid) feedbacks[item.id||f.path.split("/").pop()]=item; } catch {} }
         return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
