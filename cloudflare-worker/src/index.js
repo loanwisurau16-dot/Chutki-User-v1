@@ -1,4 +1,7 @@
 import { connect } from "cloudflare:sockets";
+// Do not unlock Paytm in Admin until initiate + signature verification + status API
+// handling are implemented and covered by passing integration tests.
+const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = false;
 const encoder = new TextEncoder();
 
 function b64(bytes) {
@@ -5727,7 +5730,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             if (prefix === "admin/") {
               // Keep the Paytm toggle locked until both merchant credentials and
               // the verified server-side gateway implementation are present.
-              const paytmGatewayConfigured = env.PAYTM_GATEWAY_INTEGRATION_READY === "true" &&
+              const paytmGatewayConfigured = PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED === true &&
                 !!String(env.PAYTM_MID || "").trim() && !!String(env.PAYTM_MERCHANT_KEY || "").trim();
               return response({success:true,documents,paytmGatewayConfigured});
             }
