@@ -25,6 +25,8 @@ jobs:
         run: bun run build
       - name: Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Rider email verification regression tests
+        run: node --test cloudflare-worker/tests/rider-email-verification.test.mjs
       - name: Verify Rider lifetime finance indexes
         run: |
           grep -q "CREATE INDEX IF NOT EXISTS idx_delivery_earnings_rider_status_amount" cloudflare-worker/migrations/0004_rider_financial_summary_indexes.sql
