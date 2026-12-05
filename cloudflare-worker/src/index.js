@@ -948,7 +948,7 @@ async function getAuthUser(request, env) {
   }
 
   const user = await env.DB.prepare(
-    "SELECT id, name, email, phone, role, status, token_version FROM users WHERE id = ?"
+    "SELECT id, name, email, phone, role, status, token_version, email_verification_required, email_verified_at FROM users WHERE id = ?"
   ).bind(payload.sub).first();
 
   if (!user || user.status !== "active") {
@@ -959,6 +959,18 @@ async function getAuthUser(request, env) {
   // increment the DB version, immediately invalidating previously issued tokens.
   if (Number(payload.tv || 0) !== Number(user.token_version || 0)) {
     return { error: response({ success: false, code: "TOKEN_REVOKED", message: "Session expired. Please sign in again." }, 401) };
+  }
+
+  if (String(user.role || "").toLowerCase() === "store" &&
+      (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at)) {
+    return {
+      error: response({
+        success:false,
+        code:"EMAIL_VERIFICATION_REQUIRED",
+        message:"Verify your Store email address before using Store services.",
+        email:user.email
+      },403)
+    };
   }
 
   return { user };
@@ -1437,6 +1449,8 @@ export default {
           (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at);
         const customerEmailUnverified = userRole === "customer" &&
           Number(user.email_verification_required || 0) === 1;
+        const storeEmailUnverified = userRole === "store" &&
+          (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at);
 
         if (riderEmailUnverified) {
           // Older Rider accounts may predate mandatory verification. Their signup
@@ -1479,6 +1493,41 @@ export default {
           return response({
             success:false,code:"EMAIL_VERIFICATION_REQUIRED",
             message:"Verify your email address before signing in.",email:user.email
+          },403);
+        }
+
+        if (storeEmailUnverified) {
+          let verificationEmailSent = false;
+          let verificationRateLimited = false;
+          try {
+            await env.DB.prepare(
+              "UPDATE users SET email_verification_required=1 WHERE id=? AND role='store' AND email_verified_at IS NULL"
+            ).bind(user.id).run();
+            const issued = await issueCustomerAuthCode(env, user, "VERIFY_EMAIL");
+            verificationEmailSent = Boolean(issued.sent);
+            verificationRateLimited = Boolean(issued.limited);
+          } catch (error) {
+            const reason = String(error?.message || "unknown_error");
+            const safeReason = /^(email_delivery_failed|email_configuration_missing|smtp_[a-z0-9_]+)$/.test(reason)
+              ? reason
+              : "smtp_transport_error";
+            console.error("store_email_verification_send_failed", {
+              purpose: "VERIFY_EMAIL",
+              reason: safeReason
+            });
+          }
+          const message = verificationEmailSent
+            ? "Verify your Store email address before signing in. A 6-digit code was sent; check your inbox and spam folder."
+            : verificationRateLimited
+              ? "A Store verification code was recently requested. Check your inbox or try Resend Code after one minute."
+              : "Store email verification is required before signing in. We could not send the code; tap Resend Code.";
+          return response({
+            success:false,
+            code:"EMAIL_VERIFICATION_REQUIRED",
+            message,
+            email:user.email,
+            verificationEmailSent,
+            verificationRateLimited
           },403);
         }
 
@@ -1584,6 +1633,99 @@ export default {
         });
       } catch {
         return response({success:false,message:"Rider email verification could not be completed."},500);
+      }
+    }
+
+    // STORE EMAIL VERIFICATION: one-time 6-digit OTP, shared secure token store and rate limits.
+    if (url.pathname === "/api/auth/store/resend-verification" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+          return response({success:false,message:"Enter a valid Store email address."},400);
+        }
+        const account = await env.DB.prepare(
+          "SELECT id,email,name FROM users WHERE lower(email)=? AND role='store' AND status='active' AND (email_verification_required=1 OR email_verified_at IS NULL) LIMIT 1"
+        ).bind(email).first();
+        if (!account) {
+          return response({success:true,sent:false,message:"If this Store account needs verification, a code has been sent."});
+        }
+        await env.DB.prepare(
+          "UPDATE users SET email_verification_required=1 WHERE id=? AND role='store' AND email_verified_at IS NULL"
+        ).bind(account.id).run();
+        const issued = await issueCustomerAuthCode(env, account, "VERIFY_EMAIL");
+        return response({
+          success:true,
+          sent:Boolean(issued.sent),
+          limited:Boolean(issued.limited),
+          message:issued.sent
+            ? "Store verification code sent. Check your inbox and spam folder."
+            : "A verification code was recently requested. Check your inbox or try again after one minute."
+        });
+      } catch (error) {
+        console.error("store_email_verification_send_failed", {
+          reason:String(error?.message || "unknown_error").slice(0,80)
+        });
+        return response({success:false,message:"Store verification email could not be sent. Check Gmail SMTP configuration and try again."},503);
+      }
+    }
+
+    if (url.pathname === "/api/auth/store/verify-email" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        const otp = String(body.code || "").trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+            email.length > 254 || !/^\d{6}$/.test(otp)) {
+          return response({success:false,message:"Enter the Store email address and 6-digit verification code."},400);
+        }
+        const account = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version,email_verification_required FROM users WHERE lower(email)=? AND role='store' LIMIT 1"
+        ).bind(email).first();
+        if (!account || account.status !== "active" ||
+            Number(account.email_verification_required || 0) !== 1) {
+          return response({success:false,message:"The Store verification code is invalid or expired."},400);
+        }
+        const authCode = await verifyCustomerAuthCode(env, account.id, "VERIFY_EMAIL", otp);
+        if (!authCode) {
+          return response({success:false,message:"The Store verification code is invalid or expired."},400);
+        }
+        const now = new Date().toISOString();
+        const results = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at IS NULL AND expires_at>? AND attempts<5"
+          ).bind(now, authCode.id, account.id, authCode.token_hash, now),
+          env.DB.prepare(
+            "UPDATE users SET email_verified_at=?,email_verification_required=0 WHERE id=? AND role='store' AND status='active' AND email_verification_required=1 AND EXISTS (SELECT 1 FROM customer_auth_tokens WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at=?)"
+          ).bind(now, account.id, authCode.id, account.id, authCode.token_hash, now)
+        ]);
+        if (Number(results?.[0]?.meta?.changes || 0) !== 1 ||
+            Number(results?.[1]?.meta?.changes || 0) !== 1) {
+          return response({success:false,message:"The Store verification code is invalid or expired."},400);
+        }
+        const verifiedUser = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version FROM users WHERE id=? AND role='store' AND status='active' LIMIT 1"
+        ).bind(account.id).first();
+        if (!verifiedUser) return response({success:false,message:"Store account is not active."},403);
+        const storeProfile = await env.DB.prepare(
+          "SELECT approved,suspended,status FROM stores WHERE owner_id=? LIMIT 1"
+        ).bind(account.id).first();
+        const token = await makeToken(verifiedUser, env.JWT_SECRET);
+        return response({
+          success:true,token,expiresIn:7200,
+          user:{
+            id:verifiedUser.id,uid:verifiedUser.id,email:verifiedUser.email,
+            name:verifiedUser.name,role:"store",
+            approved:Boolean(Number(storeProfile?.approved) === 1 &&
+              Number(storeProfile?.suspended) !== 1 &&
+              ["active","approved"].includes(String(storeProfile?.status || "").toLowerCase()))
+          }
+        });
+      } catch (error) {
+        console.error("store_email_verification_failed", {
+          reason:String(error?.message || "unknown_error").slice(0,80)
+        });
+        return response({success:false,message:"Store email verification could not be completed."},500);
       }
     }
 
@@ -2530,7 +2672,12 @@ if (url.pathname === "/api/admin/riders/update" && request.method === "POST") {
       ).bind(name, phone, riderId),
       env.DB.prepare(
         "UPDATE rider_profiles SET vehicle_type = ?, upi_id = ?, approved = ?, online = ?, suspended = ?, admin_note = ?, updated_at = CURRENT_TIMESTAMP WHERE rider_id = ?"
-      ).bind(vehicle, upiId, approved, online, suspended, adminNote, riderId)
+      ).bind(vehicle, upiId, approved, online, suspended, adminNote, riderId),
+      ...(approved === 0 || suspended === 1 ? [
+        env.DB.prepare(
+          "UPDATE orders SET rider_id=NULL,rider_accepted_at=NULL,updated_at=? WHERE rider_id=? AND lower(status) NOT IN ('delivered','cancelled')"
+        ).bind(new Date().toISOString(), riderId)
+      ] : [])
     ]);
 
     if (!result?.[0]?.success || !result?.[1]?.success ||
@@ -5240,13 +5387,16 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         }
 
         const rider = await env.DB.prepare(
-          "SELECT u.id, u.name, u.role, u.status, rp.approved, rp.suspended, rp.cod_assignment_restricted FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id = ?"
+          "SELECT u.id, u.name, u.role, u.status, u.email_verification_required, u.email_verified_at, rp.approved, rp.suspended, rp.cod_assignment_restricted FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id = ?"
         ).bind(riderId).first();
         if (!rider || rider.role !== "rider") {
           return response({ success: false, message: "Selected rider was not found" }, 404);
         }
         if (String(rider.status || "").toLowerCase() !== "active" || Number(rider.approved) !== 1 || Number(rider.suspended) === 1) {
           return response({ success: false, message: "Selected rider is not approved and active" }, 409);
+        }
+        if (Number(rider.email_verification_required || 0) === 1 || !rider.email_verified_at) {
+          return response({ success:false,message:"Selected Rider must verify their email before receiving orders." },409);
         }
         if (Number(rider.cod_assignment_restricted) === 1) {
           return response({ success: false, message: "Rider is restricted due to outstanding COD settlement" }, 409);
@@ -5339,7 +5489,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         const uid = authResult.user.id;
         const [profile, orderRows, storeRows, settingRows, payoutRows, settlementRows, ratingRows, sosRows, kycRow, agreementRow, feedbackRows, financialRow] = await Promise.all([
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.current_latitude,u.current_longitude,rp.vehicle_type,rp.vehicle_number,rp.upi_id,rp.approved,rp.online,rp.suspended,rp.admin_note,rp.rating_avg,rp.rating_count,rp.kyc_status,rp.shift_started_at,rp.last_seen,rp.gps_accuracy FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider'").bind(uid).first(),
-          env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') ORDER BY o.created_at DESC LIMIT 100").bind(uid).all(),
+          env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') AND EXISTS (SELECT 1 FROM rider_profiles rp WHERE rp.rider_id=? AND rp.approved=1 AND rp.suspended=0) ORDER BY o.created_at DESC LIMIT 100").bind(uid,uid).all(),
           env.DB.prepare("SELECT id,name,address,latitude,longitude,status FROM stores WHERE status='active' ORDER BY name LIMIT 300").all(),
           env.DB.prepare("SELECT key,value FROM app_settings").all(),
           env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,created_at,paid_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
@@ -5777,8 +5927,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
     const storeId = crypto.randomUUID();
     const update = env.DB.prepare("UPDATE store_applications SET status='APPROVED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId);
     const createUser = env.DB.prepare(`
-      INSERT INTO users (id,email,password_hash,name,phone,role,status)
-      SELECT ?,email,password_hash,name,phone,'store','active'
+      INSERT INTO users (id,email,password_hash,name,phone,role,status,email_verification_required)
+      SELECT ?,email,password_hash,name,phone,'store','active',1
       FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
     `).bind(userId, applicationId, authResult.user.id);
     const createStore = env.DB.prepare(`
@@ -5791,7 +5941,27 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
     if (out[0]?.meta?.changes !== 1 || out[1]?.meta?.changes !== 1 || out[2]?.meta?.changes !== 1) {
       return response({ success: false, message: "Application could not be approved atomically" }, 409);
     }
-    return response({ success: true, status: "APPROVED", userId, storeId, storeStatus: "pending", message: "Store account created; Store profile remains pending separate Admin approval." });
+    let verificationEmailSent = false;
+    try {
+      const issued = await issueCustomerAuthCode(env, {
+        id:userId,
+        email:application.email,
+        name:application.name
+      }, "VERIFY_EMAIL");
+      verificationEmailSent = Boolean(issued.sent);
+    } catch (error) {
+      console.error("store_email_verification_send_failed", {
+        purpose:"VERIFY_EMAIL",
+        reason:String(error?.message || "unknown_error").slice(0,80)
+      });
+    }
+    return response({
+      success:true,status:"APPROVED",userId,storeId,storeStatus:"pending",
+      requiresEmailVerification:true,verificationEmailSent,
+      message:verificationEmailSent
+        ? "Store application approved. Verification code sent; Admin must still approve the Store profile separately."
+        : "Store application approved. Email verification is required; resend the code from Store login. Admin must still approve the Store profile separately."
+    });
   } catch {
     return response({ success: false, message: "Could not review Store application" }, 500);
   }
