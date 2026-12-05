@@ -4966,13 +4966,19 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     if(orderLocMatch && request.method==="POST"){
       const a=await getAuthUser(request,env); if(a.error)return a.error;
       const role=checkRole(a.user,["rider"]); if(role)return role;
+      const accessError=await checkRiderOperationalAccess(a.user,env); if(accessError)return accessError;
       const id=decodeURIComponent(orderLocMatch[1]),b=await request.json().catch(()=>({}));
       const lat=Number(b.lat),lng=Number(b.lng),accuracy=b.accuracy==null?null:Number(b.accuracy);
-      if(!Number.isFinite(lat)||!Number.isFinite(lng)||Math.abs(lat)>90||Math.abs(lng)>180)return response({success:false,message:"Invalid GPS coordinates"},400);
+      if(!Number.isFinite(lat)||!Number.isFinite(lng)||Math.abs(lat)>90||Math.abs(lng)>180)
+        return response({success:false,message:"Invalid GPS coordinates"},400);
+      if(accuracy!==null&&(!Number.isFinite(accuracy)||accuracy<0||accuracy>10000))
+        return response({success:false,message:"Invalid GPS accuracy"},400);
       const own=await env.DB.prepare("SELECT id,status FROM orders WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery')").bind(id,a.user.id).first();
       if(!own)return response({success:false,message:"Active order not assigned to this rider"},403);
-      const now=new Date(Number(b.timestamp)||Date.now()).toISOString();
-      await env.DB.prepare("UPDATE orders SET rider_latitude=?,rider_longitude=?,rider_accuracy=?,updated_at=? WHERE id=? AND rider_id=?").bind(lat,lng,accuracy,now,id,a.user.id).run();
+      const nowMs=Date.now(),requestedAt=Number(b.timestamp);
+      const timestampMs=Number.isFinite(requestedAt)&&requestedAt>0&&requestedAt<=nowMs+60000&&nowMs-requestedAt<=24*60*60*1000?requestedAt:nowMs;
+      const now=new Date(timestampMs).toISOString();
+      await env.DB.prepare("UPDATE orders SET rider_latitude=?,rider_longitude=?,rider_accuracy=?,updated_at=? WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery')").bind(lat,lng,accuracy,now,id,a.user.id).run();
       if(b.saveTrail===true)await env.DB.prepare("INSERT INTO rider_order_location_history (id,order_id,rider_id,latitude,longitude,accuracy,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,lat,lng,accuracy,now).run();
       return response({success:true,orderId:id,updatedAt:now});
     }
