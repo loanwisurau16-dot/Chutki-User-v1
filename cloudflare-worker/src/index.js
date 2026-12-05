@@ -5438,6 +5438,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       try {
         const result = await env.DB.prepare(`
           SELECT u.id, u.name, u.email, u.phone, u.role, u.status,
+            u.email_verification_required, u.email_verified_at,
             u.current_latitude, u.current_longitude, u.created_at,
             rp.vehicle_type, rp.vehicle_number, rp.upi_id,
             rp.approved, rp.online, rp.suspended, rp.admin_note,
