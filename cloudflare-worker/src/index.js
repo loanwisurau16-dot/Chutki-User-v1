@@ -121,7 +121,8 @@ async function sendGmailEmail(env, recipient, subject, plainText) {
       "To: " + to,
       "Subject: =?UTF-8?B?" + encodedSubject + "?=",
       "Date: " + new Date().toUTCString(),
-      "Message-ID: <" + crypto.randomUUID() + "@chutki-api.workers.dev>",
+      "Auto-Submitted: auto-generated",
+      "X-Auto-Response-Suppress: All",
       "MIME-Version: 1.0",
       "Content-Type: text/plain; charset=UTF-8",
       "Content-Transfer-Encoding: base64",
@@ -167,10 +168,12 @@ async function issueCustomerAuthCode(env, account, purpose) {
   ).bind(tokenId, account.id, purpose, tokenHash, expiresAt, now).run();
 
   const isVerification = purpose === "VERIFY_EMAIL";
-  const subject = isVerification ? "Verify your Chutki email" : "Reset your Chutki password";
+  const subject = isVerification
+    ? "Your Chutki verification code"
+    : "Your Chutki password reset code";
   const text = isVerification
-    ? "Your Chutki email verification code is " + code + ".\n\nThis code expires in 10 minutes. Never share it with anyone."
-    : "Your Chutki password reset code is " + code + ".\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email. Never share this code.";
+    ? "Hello,\n\nWe received a request to verify this email address for your Chutki account.\n\nYour Chutki verification code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Chutki support will never ask you to share this code.\n\nIf you did not create a Chutki account, you can ignore this email.\n\nChutki Team"
+    : "Hello,\n\nWe received a request to reset the password for your Chutki account.\n\nYour password reset code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Never share it with anyone.\n\nIf you did not request a password reset, ignore this email. Your password will not change unless this code is entered.\n\nChutki Team";
   try {
     await sendGmailEmail(env, account.email, subject, text);
   } catch (error) {
