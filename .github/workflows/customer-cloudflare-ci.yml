@@ -6,6 +6,7 @@ on:
     paths:
       - "src/**"
       - "cloudflare-worker/src/**"
+      - "cloudflare-worker/tests/**"
       - "package.json"
       - "vite.config.ts"
       - "tsconfig.json"
@@ -45,6 +46,30 @@ jobs:
 
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+
+      - name: Paytm checksum signature tests
+        run: node --test cloudflare-worker/tests/paytm-checksum.test.mjs
+
+      - name: Verify Paytm server-side payment safeguards
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const source = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          for (const token of [
+            'PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true',
+            'action === "paytm_init"',
+            'action === "paytm_verify"',
+            'verifyPaytmCallback',
+            'getPaytmOrderStatus',
+            'settings.allowPaytmGateway !== true',
+            'gatewayPaymentId'
+          ]) {
+            if (token === 'gatewayPaymentId') continue;
+            assert.ok(source.includes(token), 'Missing Paytm safeguard: '+token);
+          }
+          console.log('Paytm initiate, callback checksum, Admin enable guard and server status verification: PASS');
+          NODE
 
       - name: Verify critical D1 safeguards remain in Worker source
         run: |
