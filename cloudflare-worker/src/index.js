@@ -172,8 +172,8 @@ async function issueCustomerAuthCode(env, account, purpose) {
       purpose,
       reason: safeReason
     });
-    await env.DB.prepare("DELETE FROM customer_auth_tokens WHERE id=?")
-      .bind(tokenId).run();
+    await env.DB.prepare("UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL")
+      .bind(now, tokenId).run();
     throw new Error("email_delivery_failed");
   }
   try {
