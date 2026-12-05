@@ -78,6 +78,9 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     "SELECT id,order_id,gateway,gateway_payment_id,amount_paise,status FROM payments WHERE gateway='PAYTM' AND gateway_payment_id=? LIMIT 1"
   ).bind(gatewayOrderId).first();
   if (!payment) return { found: false, status: "NOT_FOUND" };
+  if (payment.status === "success") {
+    return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, alreadyVerified: true };
+  }
   const config = getPaytmConfig(env);
   const result = await getPaytmOrderStatus(env, gatewayOrderId);
   const info = result.resultInfo || {};
@@ -214,9 +217,15 @@ async function handlePaytmCallback(request, env) {
   const config = getPaytmConfig(env);
   let params = {};
   if (request.method === "POST") {
-    const form = await request.formData().catch(() => null);
-    if (form) for (const [key, value] of form.entries()) if (typeof value === "string") params[key] = value;
-    if (!Object.keys(params).length) {
+    const contentType = String(request.headers.get("Content-Type") || "").toLowerCase();
+    if (contentType.includes("application/json")) {
+      const json = await request.json().catch(() => ({}));
+      if (json && typeof json === "object" && !Array.isArray(json)) {
+        for (const [key, value] of Object.entries(json)) {
+          if (value !== null && value !== undefined && typeof value !== "object") params[key] = String(value);
+        }
+      }
+    } else {
       const raw = await request.text().catch(() => "");
       for (const [key, value] of new URLSearchParams(raw)) params[key] = value;
     }
