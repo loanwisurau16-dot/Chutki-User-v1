@@ -12,7 +12,7 @@ const extract = (start, end) => {
 
 test("Rider registration creates a pending-verification account and sends OTP", () => {
   const route = extract("// RIDER REGISTRATION", "// CUSTOMER REGISTRATION");
-  assert.match(route, /email_verification_required\) VALUES\([^\n]+,1\)/);
+  assert.ok(route.includes("email_verification_required) VALUES (?,?,?,?,?,'rider','active',1)"));
   assert.ok(route.includes('issueCustomerAuthCode(env, {id,email,name}, "VERIFY_EMAIL")'));
   assert.ok(route.includes("requiresEmailVerification:true"));
   assert.ok(route.includes("verificationEmailSent"));
