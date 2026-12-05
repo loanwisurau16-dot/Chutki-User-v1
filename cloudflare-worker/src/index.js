@@ -213,7 +213,7 @@ function getFamGatewayApiKey(env) {
 function isFamGatewayConfigured(env) {
   return getFamGatewayApiKey(env).length >= 16;
 }
-async function famGatewayApiRequest(env, path, init) {
+async function famGatewayApiRequest(env, path, init, allowedStatuses = []) {
   const apiKey = getFamGatewayApiKey(env);
   if (!apiKey) throw new Error("FAMGATEWAY_NOT_CONFIGURED");
   let upstream;
@@ -233,7 +233,8 @@ async function famGatewayApiRequest(env, path, init) {
   const raw = await upstream.text();
   let json;
   try { json = JSON.parse(raw); } catch { throw new Error("FAMGATEWAY_INVALID_RESPONSE"); }
-  if (!upstream.ok || String(json.status || "").toLowerCase() !== "success") {
+  const state = String(json.status || "").toLowerCase();
+  if (!upstream.ok || (state !== "success" && !allowedStatuses.includes(state))) {
     throw new Error(upstream.status === 401 ? "FAMGATEWAY_AUTH_FAILED" :
       upstream.status === 429 ? "FAMGATEWAY_RATE_LIMITED" : "FAMGATEWAY_UPSTREAM_REJECTED");
   }
@@ -348,7 +349,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
   if (!payment) return {found:false,status:"NOT_FOUND"};
   if (payment.status === "success") return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,alreadyVerified:true};
 
-  const result = await famGatewayApiRequest(env,"/api/verify-order.php?order_id="+encodeURIComponent(gatewayOrderId),{method:"GET"});
+  const result = await famGatewayApiRequest(env,"/api/verify-order.php?order_id="+encodeURIComponent(gatewayOrderId),{method:"GET"},["pending","expired"]);
   const data = result.data || result;
   const state = String(result.status || data.status || "").toLowerCase();
   const returnedId = String(data.order_id || result.order_id || "");
