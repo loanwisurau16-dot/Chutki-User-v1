@@ -1,5 +1,5 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy smoke recheck after Rider payout/COD atomic guard Worker v129.
+# Post-deploy smoke validation after Paytm API + callback Worker v149; this workflow verifies the deployed production endpoint.
 # Post-deploy validation recheck: Rider finance summary + unreconciled ledger count, Worker v126.
 
 on:
