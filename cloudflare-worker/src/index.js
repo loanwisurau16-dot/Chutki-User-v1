@@ -1402,7 +1402,7 @@ export default {
         }
 
         const user = await env.DB.prepare(`
-          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
+          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required, email_verified_at
           FROM users WHERE email = ?
         `).bind(email).first();
 
@@ -1432,8 +1432,12 @@ export default {
         if (difference !== 0) {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
-        if (["customer","rider"].includes(String(user.role || "").toLowerCase()) &&
-            Number(user.email_verification_required || 0) === 1) {
+        const userRole = String(user.role || "").toLowerCase();
+        const riderEmailUnverified = userRole === "rider" &&
+          (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at);
+        const customerEmailUnverified = userRole === "customer" &&
+          Number(user.email_verification_required || 0) === 1;
+        if (riderEmailUnverified || customerEmailUnverified) {
           return response({
             success:false,code:"EMAIL_VERIFICATION_REQUIRED",
             message:"Verify your email address before signing in.",email:user.email
