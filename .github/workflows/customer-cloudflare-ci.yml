@@ -85,6 +85,13 @@ jobs:
           const emailIssue = source.slice(emailIssueStart, emailIssueEnd);
           assert.ok(emailIssue.includes('UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL'), 'Failed email delivery must revoke its token without deleting the rate-limit record');
           assert.ok(!emailIssue.includes('DELETE FROM customer_auth_tokens WHERE id=?'), 'Failed email delivery must not delete the rate-limit record');
+          const storeProfileStart = source.indexOf('if (url.pathname === "/api/store/profile" && request.method === "PUT")');
+          const storeProfileEnd = source.indexOf('// STORE: LIMITED SECURITY CONTEXT', storeProfileStart);
+          assert.ok(storeProfileStart >= 0 && storeProfileEnd > storeProfileStart, 'Store profile update route is missing');
+          const storeProfileRoute = source.slice(storeProfileStart, storeProfileEnd);
+          assert.ok(storeProfileRoute.includes('SELECT id,latitude,longitude FROM stores WHERE owner_id=? LIMIT 1'), 'Store profile must preserve existing coordinates');
+          assert.ok(storeProfileRoute.includes('hasLatitude !== hasLongitude'), 'Store coordinate updates must be paired');
+          assert.ok(!storeProfileRoute.includes('Number(body.latitude)'), 'Missing Store coordinates must not be replaced by fabricated defaults');
           const orderLocationStart = source.indexOf('const orderLocMatch=url.pathname.match(/^\\/api\\/orders\\/([^/]+)\\/location$/);');
           const orderLocationEnd = source.indexOf('// LEGACY RIDER PICKUP ROUTE', orderLocationStart);
           assert.ok(orderLocationStart >= 0 && orderLocationEnd > orderLocationStart, 'Per-order Rider location route is missing');
