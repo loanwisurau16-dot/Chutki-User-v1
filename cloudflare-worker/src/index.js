@@ -185,8 +185,12 @@ async function createPaytmTransaction(env, uid, body) {
     userInfo: { custId: uid, ...(customer.phone ? { mobile: String(customer.phone).replace(/\D/g, "").slice(-10) } : {}), ...(customer.email ? { email: String(customer.email).slice(0, 120) } : {}) }
   };
   const now = new Date().toISOString();
-  await env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'PAYTM',?,?, 'initiating',?)")
-    .bind(paymentId, primaryOrder.id, gatewayOrderId, totalPaise, now).run();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'PAYTM',?,?, 'initiating',?)")
+      .bind(paymentId, primaryOrder.id, gatewayOrderId, totalPaise, now),
+    env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND payment_status!='verified'")
+      .bind(gatewayOrderId, gatewayOrderId, now, uid, groupId)
+  ]);
   try {
     const result = await paytmApiRequest(env, "/theia/api/v1/initiateTransaction?mid=" + encodeURIComponent(config.mid) + "&orderId=" + encodeURIComponent(gatewayOrderId), paytmBody);
     if (String(result.resultInfo?.resultStatus || "") !== "S" || !result.txnToken) throw new Error("PAYTM_INITIATE_FAILED");
