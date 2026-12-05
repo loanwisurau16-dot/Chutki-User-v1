@@ -45,6 +45,32 @@ jobs:
             console.log("Worker health and D1 connectivity verified.");
           '
 
+      - name: Verify FamGateway webhook is live and fails closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output famgateway-webhook-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{}' \
+            "$API_BASE_URL/api/payments/famgateway/webhook")"
+          if [[ "$status" != "401" && "$status" != "503" ]]; then
+            echo "Expected FamGateway webhook to reject an unsigned request with 401 or 503, got $status"
+            cat famgateway-webhook-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./famgateway-webhook-response.json");
+            if (result.success !== false ||
+                !String(result.message || "").toLowerCase().includes("famgateway")) {
+              console.error("Unexpected FamGateway webhook rejection:", result);
+              process.exit(1);
+            }
+            console.log("FamGateway webhook route is deployed and rejects unsigned/unconfigured requests.");
+          '
+
       - name: Verify Google sign-in rejects forged ID tokens
         shell: bash
         run: |
