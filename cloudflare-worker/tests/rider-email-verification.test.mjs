@@ -21,9 +21,10 @@ test("Rider registration creates a pending-verification account and sends OTP", 
 
 test("Rider login is blocked while email verification is pending", () => {
   const route = extract("// CUSTOMER LOGIN", "// RIDER EMAIL VERIFICATION:");
-  assert.ok(route.includes('["customer","rider"]'));
+  assert.ok(route.includes("email_verified_at"));
+  assert.ok(route.includes("riderEmailUnverified"));
+  assert.ok(route.includes("customerEmailUnverified"));
   assert.ok(route.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
-  assert.ok(route.includes("email_verification_required"));
 });
 
 test("Rider resend route is role-scoped, rate-limited and supports legacy unverified emails", () => {
