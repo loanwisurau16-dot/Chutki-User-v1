@@ -5724,6 +5724,13 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             const rows = await env.DB.prepare("SELECT path,value_json,updated_by,updated_at FROM admin_documents WHERE path LIKE ? ORDER BY path LIMIT 500").bind(pattern).all();
             const documents = {};
             for (const row of rows.results || []) documents[row.path] = JSON.parse(row.value_json);
+            if (prefix === "admin/") {
+              // Keep the Paytm toggle locked until both merchant credentials and
+              // the verified server-side gateway implementation are present.
+              const paytmGatewayConfigured = env.PAYTM_GATEWAY_INTEGRATION_READY === "true" &&
+                !!String(env.PAYTM_MID || "").trim() && !!String(env.PAYTM_MERCHANT_KEY || "").trim();
+              return response({success:true,documents,paytmGatewayConfigured});
+            }
             return response({success:true,documents});
           }
           return response({success:false,message:"path or allowed prefix is required"},400);
