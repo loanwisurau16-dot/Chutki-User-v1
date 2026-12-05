@@ -961,7 +961,9 @@ async function getAuthUser(request, env) {
     return { error: response({ success: false, code: "TOKEN_REVOKED", message: "Session expired. Please sign in again." }, 401) };
   }
 
-  if (String(user.role || "").toLowerCase() === "store" &&
+  const userRole = String(user.role || "").toLowerCase();
+  const requestUrl = new URL(request.url);
+  if (userRole === "store" &&
       (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at)) {
     return {
       error: response({
@@ -971,6 +973,29 @@ async function getAuthUser(request, env) {
         email:user.email
       },403)
     };
+  }
+
+  // A verified Store may inspect its own approval status and revoke its session,
+  // but every operational Store API stays closed until Admin explicitly approves it.
+  const isStoreProfileRead = request.method === "GET" && requestUrl.pathname === "/api/store/profile";
+  const isAuthProfileRead = request.method === "GET" && requestUrl.pathname === "/api/auth/me";
+  const isSessionLogout = request.method === "POST" && requestUrl.pathname === "/api/auth/logout";
+  if (userRole === "store" && !isStoreProfileRead && !isAuthProfileRead && !isSessionLogout) {
+    const store = await env.DB.prepare(
+      "SELECT status,approved,suspended FROM stores WHERE owner_id=? LIMIT 1"
+    ).bind(user.id).first();
+    if (!store || String(store.status || "").toLowerCase() !== "active" ||
+        Number(store.approved) !== 1 || Number(store.suspended) === 1) {
+      return {
+        error: response({
+          success:false,
+          code:"STORE_APPROVAL_REQUIRED",
+          message:store && Number(store.suspended) === 1
+            ? "This Store is suspended by Admin. Contact Admin for review."
+            : "Store email verified. Your Store profile is still pending Admin approval; operational access is locked."
+        },403)
+      };
+    }
   }
 
   return { user };
