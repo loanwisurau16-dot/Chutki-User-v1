@@ -665,7 +665,7 @@ async function issueCustomerAuthCode(env, account, purpose) {
     await sendGmailEmail(env, account.email, subject, text);
     // SMTP 250 after DATA means Gmail accepted the message for processing;
     // it does not prove Inbox placement or final delivery.
-    console.log("chutki_customer_auth_email_accepted_by_gmail_smtp", {
+    console.log("chutki_account_auth_email_accepted_by_gmail_smtp", {
       purpose,
       transport: "gmail_smtp"
     });
@@ -674,7 +674,7 @@ async function issueCustomerAuthCode(env, account, purpose) {
     const safeReason = /^(email_configuration_missing|smtp_[a-z0-9_]+)$/.test(smtpReason)
       ? smtpReason
       : "smtp_transport_error";
-    console.error("chutki_customer_auth_email_delivery_failed", {
+    console.error("chutki_account_auth_email_delivery_failed", {
       purpose,
       reason: safeReason
     });
@@ -1249,7 +1249,8 @@ export default {
       }
     }
 
-    // RIDER REGISTRATION: separate role and default Admin approval required.
+    // RIDER REGISTRATION: email verification is required before a Rider session can be created.
+    // Admin approval remains a separate, later step after email verification.
     if (url.pathname === "/api/auth/register" && request.method === "POST") {
       const body = await request.clone().json().catch(() => ({}));
       if (body.upiId || body.vehicle || body.agreementAccepted === true) {
@@ -1266,13 +1267,26 @@ export default {
           const hash=await hashPassword(password,salt),stored=b64(salt)+":"+b64(hash);
           const now=new Date().toISOString();
           await env.DB.batch([
-            env.DB.prepare("INSERT INTO users (id,email,password_hash,name,phone,role,status) VALUES (?,?,?,?,?,'rider','active')").bind(id,email,stored,name,phone),
+            env.DB.prepare("INSERT INTO users (id,email,password_hash,name,phone,role,status,email_verification_required) VALUES (?,?,?,?,?,'rider','active',1)").bind(id,email,stored,name,phone),
             env.DB.prepare("INSERT INTO rider_profiles (rider_id,vehicle_type,upi_id,approved,online,suspended,kyc_status) VALUES (?,?,?,0,0,0,'pending')").bind(id,vehicle,upi),
             env.DB.prepare("INSERT INTO rider_agreement_acceptances (id,rider_id,agreement_version,agreement_hash,accepted_at) VALUES (?,?,?,?,?)").bind(crypto.randomUUID(),id,String(body.agreementAcceptedVersion||"1.0"),String(body.agreementAcceptedHash||""),now)
           ]);
-          const user={id,email,name,role:"rider",token_version:0};
-          const token=await makeToken(user,env.JWT_SECRET);
-          return response({success:true,token,expiresIn:7200,user:{id,uid:id,email,name,role:"rider",approved:false}},201);
+          let verificationEmailSent = false;
+          try {
+            const issued = await issueCustomerAuthCode(env, {id,email,name}, "VERIFY_EMAIL");
+            verificationEmailSent = Boolean(issued.sent);
+          } catch {
+            verificationEmailSent = false;
+          }
+          return response({
+            success:true,
+            requiresEmailVerification:true,
+            verificationEmailSent,
+            email,
+            message:verificationEmailSent
+              ? "Verification code sent to your email."
+              : "Rider account created, but verification email was not sent. Use Resend Code."
+          },201);
         } catch(error) {
           if(String(error.message||"").toLowerCase().includes("unique")) return response({success:false,message:"Email already registered"},409);
           return response({success:false,message:"Rider registration failed"},500);
@@ -1388,7 +1402,7 @@ export default {
         }
 
         const user = await env.DB.prepare(`
-          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
+          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required, email_verified_at
           FROM users WHERE email = ?
         `).bind(email).first();
 
@@ -1418,7 +1432,12 @@ export default {
         if (difference !== 0) {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
-        if (user.role === "customer" && Number(user.email_verification_required || 0) === 1) {
+        const userRole = String(user.role || "").toLowerCase();
+        const riderEmailUnverified = userRole === "rider" &&
+          (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at);
+        const customerEmailUnverified = userRole === "customer" &&
+          Number(user.email_verification_required || 0) === 1;
+        if (riderEmailUnverified || customerEmailUnverified) {
           return response({
             success:false,code:"EMAIL_VERIFICATION_REQUIRED",
             message:"Verify your email address before signing in.",email:user.email
@@ -1448,6 +1467,87 @@ export default {
       }
     }
 
+
+    // RIDER EMAIL VERIFICATION: OTP delivery, resend throttling and one-time verification.
+    if (url.pathname === "/api/auth/rider/resend-verification" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+          return response({success:false,message:"Enter a valid Rider email address."},400);
+        }
+        const account = await env.DB.prepare(
+          "SELECT id,email,name FROM users WHERE lower(email)=? AND role='rider' AND status='active' AND (email_verification_required=1 OR email_verified_at IS NULL) LIMIT 1"
+        ).bind(email).first();
+        if (account) {
+          await env.DB.prepare(
+            "UPDATE users SET email_verification_required=1 WHERE id=? AND role='rider' AND email_verified_at IS NULL"
+          ).bind(account.id).run();
+          const issued = await issueCustomerAuthCode(env, account, "VERIFY_EMAIL");
+          return response({
+            success:true,
+            sent:Boolean(issued.sent),
+            limited:Boolean(issued.limited),
+            message:issued.sent
+              ? "Verification code sent. Check your inbox and spam folder."
+              : "A verification code was recently requested. Check your inbox or try again after one minute."
+          });
+        }
+        return response({success:true,sent:false,message:"If this Rider account needs verification, a code has been sent."});
+      } catch (error) {
+        console.error("rider_email_verification_send_failed", {
+          reason:String(error?.message || "unknown_error").slice(0,80)
+        });
+        return response({success:false,message:"Verification email could not be sent. Check Gmail SMTP configuration and try again."},503);
+      }
+    }
+
+    if (url.pathname === "/api/auth/rider/verify-email" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        const otp = String(body.code || "").trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+            email.length > 254 || !/^\d{6}$/.test(otp)) {
+          return response({success:false,message:"Enter the Rider email address and 6-digit verification code."},400);
+        }
+        const account = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version,email_verification_required FROM users WHERE lower(email)=? AND role='rider' LIMIT 1"
+        ).bind(email).first();
+        if (!account || account.status !== "active" ||
+            Number(account.email_verification_required || 0) !== 1) {
+          return response({success:false,message:"The verification code is invalid or expired."},400);
+        }
+        const authCode = await verifyCustomerAuthCode(env, account.id, "VERIFY_EMAIL", otp);
+        if (!authCode) {
+          return response({success:false,message:"The verification code is invalid or expired."},400);
+        }
+        const now = new Date().toISOString();
+        const results = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at IS NULL AND expires_at>? AND attempts<5"
+          ).bind(now, authCode.id, account.id, authCode.token_hash, now),
+          env.DB.prepare(
+            "UPDATE users SET email_verified_at=?,email_verification_required=0 WHERE id=? AND role='rider' AND status='active' AND email_verification_required=1 AND EXISTS (SELECT 1 FROM customer_auth_tokens WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at=?)"
+          ).bind(now, account.id, authCode.id, account.id, authCode.token_hash, now)
+        ]);
+        if (Number(results?.[0]?.meta?.changes || 0) !== 1 ||
+            Number(results?.[1]?.meta?.changes || 0) !== 1) {
+          return response({success:false,message:"The verification code is invalid or expired."},400);
+        }
+        const verifiedUser = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version FROM users WHERE id=? AND role='rider' AND status='active' LIMIT 1"
+        ).bind(account.id).first();
+        if (!verifiedUser) return response({success:false,message:"Rider account is not active."},403);
+        const token = await makeToken(verifiedUser, env.JWT_SECRET);
+        return response({
+          success:true,token,expiresIn:7200,
+          user:{id:verifiedUser.id,uid:verifiedUser.id,email:verifiedUser.email,name:verifiedUser.name,role:"rider",approved:false}
+        });
+      } catch {
+        return response({success:false,message:"Rider email verification could not be completed."},500);
+      }
+    }
 
     // CUSTOMER EMAIL VERIFICATION AND PASSWORD RESET OTP ROUTES
     if (url.pathname === "/api/auth/resend-verification" && request.method === "POST") {

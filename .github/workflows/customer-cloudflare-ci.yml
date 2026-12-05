@@ -124,7 +124,11 @@ jobs:
           for (const token of ['checkRiderOperationalAccess(a.user,env)', 'Number.isFinite(accuracy)', 'accuracy>10000', 'status IN (\'picked_up\',\'out_for_delivery\')', 'rider_order_location_history']) {
             assert.ok(orderLocationRoute.includes(token), 'Per-order GPS authorization/validation missing: '+token);
           }
-          assert.ok(emailIssue.includes('chutki_customer_auth_email_accepted_by_gmail_smtp'), 'Successful SMTP acceptance must be observable');
+          assert.ok(
+            emailIssue.includes('chutki_customer_auth_email_accepted_by_gmail_smtp') ||
+            emailIssue.includes('chutki_account_auth_email_accepted_by_gmail_smtp'),
+            'Successful SMTP acceptance must be observable'
+          );
           assert.ok(emailIssue.includes('transport: "gmail_smtp"'), 'SMTP success log must identify the transport');
           const mailStart = source.indexOf('async function sendGmailEmail');
           const mailEnd = source.indexOf('async function issueCustomerAuthCode', mailStart);

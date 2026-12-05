@@ -1,0 +1,52 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+const extract = (start, end) => {
+  const a = source.indexOf(start);
+  const b = source.indexOf(end, a + start.length);
+  assert.ok(a >= 0 && b > a, `Missing Worker section: ${start}`);
+  return source.slice(a, b);
+};
+
+test("Rider registration creates a pending-verification account and sends OTP", () => {
+  const route = extract("// RIDER REGISTRATION", "// CUSTOMER REGISTRATION");
+  assert.ok(route.includes("email_verification_required) VALUES (?,?,?,?,?,'rider','active',1)"));
+  assert.ok(route.includes('issueCustomerAuthCode(env, {id,email,name}, "VERIFY_EMAIL")'));
+  assert.ok(route.includes("requiresEmailVerification:true"));
+  assert.ok(route.includes("verificationEmailSent"));
+  assert.ok(!route.includes("makeToken("), "Registration must not create a Rider session before verification");
+});
+
+test("Rider login is blocked while email verification is pending", () => {
+  const route = extract("// CUSTOMER LOGIN", "// RIDER EMAIL VERIFICATION:");
+  assert.ok(route.includes("email_verified_at"));
+  assert.ok(route.includes("riderEmailUnverified"));
+  assert.ok(route.includes("customerEmailUnverified"));
+  assert.ok(route.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
+});
+
+test("Rider resend route is role-scoped, rate-limited and supports legacy unverified emails", () => {
+  const route = extract(
+    'if (url.pathname === "/api/auth/rider/resend-verification"',
+    'if (url.pathname === "/api/auth/rider/verify-email"'
+  );
+  assert.ok(route.includes("role='rider'"));
+  assert.ok(route.includes("email_verified_at IS NULL"));
+  assert.ok(route.includes("issueCustomerAuthCode(env, account, \"VERIFY_EMAIL\")"));
+});
+
+test("Rider OTP verification is expiring, attempt-limited, atomic and returns a Rider JWT", () => {
+  const route = extract(
+    'if (url.pathname === "/api/auth/rider/verify-email"',
+    "// CUSTOMER EMAIL VERIFICATION AND PASSWORD RESET OTP ROUTES"
+  );
+  assert.ok(route.includes("role='rider'"));
+  assert.ok(route.includes("verifyCustomerAuthCode(env, account.id, \"VERIFY_EMAIL\", otp)"));
+  assert.ok(route.includes("expires_at>? AND attempts<5"));
+  assert.ok(route.includes("env.DB.batch(["));
+  assert.ok(route.includes("email_verification_required=0"));
+  assert.ok(route.includes("makeToken(verifiedUser, env.JWT_SECRET)"));
+  assert.ok(route.includes('role:"rider"'));
+});
