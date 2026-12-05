@@ -79,6 +79,12 @@ jobs:
             assert.ok(googleRoute.includes(token), 'Google sign-in account/role guard missing '+token);
           }
           console.log('Google ID token signature, audience, account and role guards: PASS');
+          const emailIssueStart = source.indexOf('async function issueCustomerAuthCode');
+          const emailIssueEnd = source.indexOf('async function verifyCustomerAuthCode', emailIssueStart);
+          assert.ok(emailIssueStart >= 0 && emailIssueEnd > emailIssueStart, 'Customer email OTP sender is missing');
+          const emailIssue = source.slice(emailIssueStart, emailIssueEnd);
+          assert.ok(emailIssue.includes('UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL'), 'Failed email delivery must revoke its token without deleting the rate-limit record');
+          assert.ok(!emailIssue.includes('DELETE FROM customer_auth_tokens WHERE id=?'), 'Failed email delivery must not delete the rate-limit record');
           const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
           const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
           assert.ok(completionStart >= 0 && completionEnd > completionStart, 'Missing Rider multi-order completion route');
