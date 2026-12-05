@@ -2272,8 +2272,6 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
 
     const name = String(body.name || "").trim();
     const address = String(body.address || "").trim();
-    const latitude = Number(body.latitude);
-    const longitude = Number(body.longitude);
     const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
     const cuisine = String(body.cuisine || "").trim().slice(0, 120);
     const upiId = String(body.upi_id || "").trim().slice(0, 120);
@@ -2284,12 +2282,28 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     if (!name || !address || name.length > 150 || address.length > 500) {
       return response({ success: false, message: "Valid store name and address required" }, 400);
     }
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
-        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-      return response({ success: false, message: "Valid latitude and longitude required" }, 400);
-    }
     if (phone && phone.length !== 10) {
       return response({ success: false, message: "Store phone must contain 10 digits" }, 400);
+    }
+
+    const existingStore = await env.DB.prepare(
+      "SELECT id,latitude,longitude FROM stores WHERE owner_id=? LIMIT 1"
+    ).bind(authResult.user.id).first();
+    if (!existingStore) return response({success:false,message:"Store profile not found"},404);
+    const hasLatitude = Object.prototype.hasOwnProperty.call(body,"latitude") && body.latitude != null && body.latitude !== "";
+    const hasLongitude = Object.prototype.hasOwnProperty.call(body,"longitude") && body.longitude != null && body.longitude !== "";
+    if (hasLatitude !== hasLongitude) {
+      return response({success:false,message:"Provide both latitude and longitude together"},400);
+    }
+    let latitude = existingStore.latitude == null ? null : Number(existingStore.latitude);
+    let longitude = existingStore.longitude == null ? null : Number(existingStore.longitude);
+    if (hasLatitude && hasLongitude) {
+      latitude = Number(body.latitude);
+      longitude = Number(body.longitude);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+          latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+        return response({success:false,message:"Valid latitude and longitude required"},400);
+      }
     }
 
     const result = await env.DB.prepare(`
@@ -2302,13 +2316,6 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
       name, address, latitude, longitude, phone || null, cuisine, upiId,
       hours, imageUrl, locationLink, new Date().toISOString(), authResult.user.id
     ).run();
-
-    if (result.meta.changes === 0) {
-      return response({
-        success: false,
-        message: "Store profile not found"
-      }, 404);
-    }
 
     return response({
       success: true,
