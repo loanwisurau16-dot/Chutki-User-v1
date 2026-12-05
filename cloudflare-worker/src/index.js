@@ -1437,7 +1437,45 @@ export default {
           (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at);
         const customerEmailUnverified = userRole === "customer" &&
           Number(user.email_verification_required || 0) === 1;
-        if (riderEmailUnverified || customerEmailUnverified) {
+
+        if (riderEmailUnverified) {
+          // Older Rider accounts may predate mandatory verification. Their signup
+          // could not have sent an OTP, so issue one on the first password login
+          // that detects the unverified email. The helper enforces resend/hourly limits.
+          let verificationEmailSent = false;
+          let verificationRateLimited = false;
+          try {
+            const issued = await issueCustomerAuthCode(env, user, "VERIFY_EMAIL");
+            verificationEmailSent = Boolean(issued.sent);
+            verificationRateLimited = Boolean(issued.limited);
+          } catch (error) {
+            const reason = String(error?.message || "unknown_error");
+            const safeReason = /^(email_delivery_failed|email_configuration_missing|smtp_[a-z0-9_]+)$/.test(reason)
+              ? reason
+              : "smtp_transport_error";
+            console.error("rider_email_verification_send_failed", {
+              purpose: "VERIFY_EMAIL",
+              reason: safeReason
+            });
+          }
+
+          const message = verificationEmailSent
+            ? "Verify your email address before signing in. A 6-digit code was sent; check your inbox and spam folder."
+            : verificationRateLimited
+              ? "Verify your email address before signing in. A code was recently requested; check your inbox or try Resend Code after one minute."
+              : "Verify your email address before signing in. We could not send the code; check your email settings or tap Resend Code.";
+
+          return response({
+            success:false,
+            code:"EMAIL_VERIFICATION_REQUIRED",
+            message,
+            email:user.email,
+            verificationEmailSent,
+            verificationRateLimited
+          },403);
+        }
+
+        if (customerEmailUnverified) {
           return response({
             success:false,code:"EMAIL_VERIFICATION_REQUIRED",
             message:"Verify your email address before signing in.",email:user.email

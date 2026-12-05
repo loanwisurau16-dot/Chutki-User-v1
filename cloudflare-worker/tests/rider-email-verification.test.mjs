@@ -27,6 +27,22 @@ test("Rider login is blocked while email verification is pending", () => {
   assert.ok(route.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
 });
 
+test("Legacy unverified Rider login automatically issues an OTP and respects cooldown", () => {
+  const route = extract("// CUSTOMER LOGIN", "// RIDER EMAIL VERIFICATION:");
+  const riderBranchStart = route.indexOf("if (riderEmailUnverified)");
+  const customerBranchStart = route.indexOf("if (customerEmailUnverified)", riderBranchStart);
+  assert.ok(riderBranchStart >= 0 && customerBranchStart > riderBranchStart);
+  const riderBranch = route.slice(riderBranchStart, customerBranchStart);
+  const customerBranch = route.slice(customerBranchStart);
+  assert.ok(riderBranch.includes('issueCustomerAuthCode(env, user, "VERIFY_EMAIL")'));
+  assert.ok(riderBranch.includes("verificationEmailSent"));
+  assert.ok(riderBranch.includes("verificationRateLimited"));
+  assert.ok(riderBranch.includes("A 6-digit code was sent"));
+  assert.ok(riderBranch.includes("tap Resend Code"));
+  assert.ok(!customerBranch.includes('issueCustomerAuthCode(env, user, "VERIFY_EMAIL")'),
+    "Customer login behavior must not be changed by Rider auto-send");
+});
+
 test("Rider resend route is role-scoped, rate-limited and supports legacy unverified emails", () => {
   const route = extract(
     'if (url.pathname === "/api/auth/rider/resend-verification"',
