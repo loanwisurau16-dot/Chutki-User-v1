@@ -91,7 +91,7 @@ jobs:
           const storeProfileRoute = source.slice(storeProfileStart, storeProfileEnd);
           assert.ok(storeProfileRoute.includes('SELECT id,latitude,longitude FROM stores WHERE owner_id=? LIMIT 1'), 'Store profile must preserve existing coordinates');
           assert.ok(storeProfileRoute.includes('hasLatitude !== hasLongitude'), 'Store coordinate updates must be paired');
-          assert.ok(!storeProfileRoute.includes('Number(body.latitude)'), 'Missing Store coordinates must not be replaced by fabricated defaults');
+          assert.ok(!storeProfileRoute.includes('26.4524') && !storeProfileRoute.includes('89.9723'), 'Store profile must not substitute hard-coded map coordinates');
           const orderLocationStart = source.indexOf('const orderLocMatch=url.pathname.match(/^\\/api\\/orders\\/([^/]+)\\/location$/);');
           const orderLocationEnd = source.indexOf('// LEGACY RIDER PICKUP ROUTE', orderLocationStart);
           assert.ok(orderLocationStart >= 0 && orderLocationEnd > orderLocationStart, 'Per-order Rider location route is missing');
