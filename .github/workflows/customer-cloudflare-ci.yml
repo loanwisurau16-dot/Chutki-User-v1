@@ -85,6 +85,17 @@ jobs:
           const emailIssue = source.slice(emailIssueStart, emailIssueEnd);
           assert.ok(emailIssue.includes('UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL'), 'Failed email delivery must revoke its token without deleting the rate-limit record');
           assert.ok(!emailIssue.includes('DELETE FROM customer_auth_tokens WHERE id=?'), 'Failed email delivery must not delete the rate-limit record');
+          assert.ok(emailIssue.includes('chutki_customer_auth_email_accepted_by_gmail_smtp'), 'Successful SMTP acceptance must be observable');
+          assert.ok(emailIssue.includes('transport: "gmail_smtp"'), 'SMTP success log must identify the transport');
+          const mailStart = source.indexOf('async function sendGmailEmail');
+          const mailEnd = source.indexOf('async function issueCustomerAuthCode', mailStart);
+          assert.ok(mailStart >= 0 && mailEnd > mailStart, 'Gmail SMTP sender is missing');
+          const mailSender = source.slice(mailStart, mailEnd);
+          for (const token of ['From: Chutki <', 'Auto-Submitted: auto-generated', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64']) {
+            assert.ok(mailSender.includes(token), 'Transactional mail header/body missing: '+token);
+          }
+          assert.ok(!mailSender.includes('Message-ID: <'), 'Do not forge a Message-ID using the Worker hostname');
+          assert.ok(!mailSender.includes('text/html'), 'OTP email must remain plain text only');
           const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
           const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
           assert.ok(completionStart >= 0 && completionEnd > completionStart, 'Missing Rider multi-order completion route');
