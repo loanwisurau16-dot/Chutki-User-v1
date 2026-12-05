@@ -1469,7 +1469,7 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const email = String(body.email || "").trim().toLowerCase();
-        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+        if (!/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(email) || email.length > 254) {
           return response({success:false,message:"Enter a valid Rider email address."},400);
         }
         const account = await env.DB.prepare(
@@ -1503,8 +1503,8 @@ export default {
         const body = await request.json().catch(() => ({}));
         const email = String(body.email || "").trim().toLowerCase();
         const otp = String(body.code || "").trim();
-        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) ||
-            email.length > 254 || !/^\\d{6}$/.test(otp)) {
+        if (!/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(email) ||
+            email.length > 254 || !/^\d{6}$/.test(otp)) {
           return response({success:false,message:"Enter the Rider email address and 6-digit verification code."},400);
         }
         const account = await env.DB.prepare(
