@@ -206,6 +206,262 @@ async function createPaytmTransaction(env, uid, body) {
   }
 }
 
+
+function getFamGatewayApiKey(env) {
+  return String(env.FAMGATEWAY_API_KEY || "").trim();
+}
+function isFamGatewayConfigured(env) {
+  return getFamGatewayApiKey(env).length >= 16;
+}
+async function famGatewayApiRequest(env, path, init, allowedStatuses = []) {
+  const apiKey = getFamGatewayApiKey(env);
+  if (!apiKey) throw new Error("FAMGATEWAY_NOT_CONFIGURED");
+  let upstream;
+  try {
+    upstream = await fetch("https://famgateway.in" + path, {
+      ...(init || {}),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Api-Key": apiKey,
+        ...((init && init.headers) || {})
+      }
+    });
+  } catch {
+    throw new Error("FAMGATEWAY_UPSTREAM_UNAVAILABLE");
+  }
+  const raw = await upstream.text();
+  let json;
+  try { json = JSON.parse(raw); } catch { throw new Error("FAMGATEWAY_INVALID_RESPONSE"); }
+  const state = String(json.status || "").toLowerCase();
+  if (!upstream.ok || (state !== "success" && !allowedStatuses.includes(state))) {
+    throw new Error(upstream.status === 401 ? "FAMGATEWAY_AUTH_FAILED" :
+      upstream.status === 429 ? "FAMGATEWAY_RATE_LIMITED" : "FAMGATEWAY_UPSTREAM_REJECTED");
+  }
+  return json;
+}
+function validFamGatewayUrl(value, checkout) {
+  try {
+    const u = new URL(String(value || ""));
+    return u.protocol === "https:" &&
+      (u.hostname === "famgateway.in" || u.hostname === "www.famgateway.in") &&
+      (checkout ? u.pathname === "/pay.php" : u.pathname === "/api/qr-image.php");
+  } catch { return false; }
+}
+async function createFamGatewayTransaction(env, uid, body) {
+  if (!isFamGatewayConfigured(env)) return response({success:false,code:"FAMGATEWAY_NOT_CONFIGURED",message:"FamGateway API key is not configured on the secure Worker."},503);
+  const publicRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
+  let settings = {};
+  try { settings = publicRow && publicRow.value_json ? JSON.parse(publicRow.value_json) : {}; } catch {}
+  if (settings.allowFamGateway !== true) return response({success:false,message:"FamGateway is disabled by Admin."},403);
+
+  const groupId = String(body.groupId || "").trim().slice(0,100);
+  if (!groupId) return response({success:false,message:"Order group is required."},400);
+  const orders = await env.DB.prepare(
+    "SELECT id,customer_id,batch_group_id,total_paise,payment_method,payment_status,status,checkout_request_id FROM orders WHERE customer_id=? AND batch_group_id=? ORDER BY created_at ASC"
+  ).bind(uid,groupId).all();
+  if (!orders.results || !orders.results.length ||
+      orders.results.some(row => row.payment_method !== "FAMGATEWAY" ||
+        ["cancelled","rejected"].includes(String(row.status || "").toLowerCase()))) {
+    return response({success:false,message:"FamGateway payment order is invalid or unavailable."},404);
+  }
+  if (orders.results.every(row => ["verified","paid"].includes(String(row.payment_status || "").toLowerCase()))) {
+    return response({success:true,alreadyPaid:true,paymentStatus:"verified",groupId});
+  }
+  const primaryOrder = orders.results[0];
+  const totalPaise = orders.results.reduce((sum,row) => sum + Number(row.total_paise || 0),0);
+  if (!Number.isSafeInteger(totalPaise) || totalPaise < 100) return response({success:false,message:"Invalid payment amount."},400);
+
+  const activeAttempt = await env.DB.prepare(
+    "SELECT id,gateway_payment_id,status FROM payments WHERE order_id=? AND gateway='FAMGATEWAY' AND status IN ('initiating','pending','initiated') ORDER BY created_at DESC LIMIT 1"
+  ).bind(primaryOrder.id).first();
+  if (activeAttempt && activeAttempt.gateway_payment_id) {
+    const metaRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1")
+      .bind("famgateway_order/" + activeAttempt.gateway_payment_id).first();
+    let meta = {};
+    try { meta = metaRow && metaRow.value_json ? JSON.parse(metaRow.value_json) : {}; } catch {}
+    if (meta.checkoutUrl && Number(meta.expiresAtMs || 0) > Date.now()) return response({success:true,...meta,resumed:true});
+    return response({success:false,code:"FAMGATEWAY_ATTEMPT_PENDING",message:"A FamGateway payment attempt is pending. Check its status before creating another payment."},409);
+  }
+
+  const customer = await env.DB.prepare("SELECT id,email,phone,name FROM users WHERE id=? AND role='customer' AND status='active'").bind(uid).first();
+  if (!customer) return response({success:false,message:"Customer account is not active."},403);
+
+  let created;
+  try {
+    const result = await famGatewayApiRequest(env,"/api/create-order",{
+      method:"POST",
+      body:JSON.stringify({
+        amount:Number((totalPaise/100).toFixed(2)),
+        customer_name:String(customer.name || "Chutki Customer").slice(0,100),
+        customer_email:String(customer.email || "").slice(0,120),
+        customer_phone:String(customer.phone || "").replace(/\D/g,"").slice(-10),
+        webhook_url:"https://chutki-api.nurhussainpramanik15.workers.dev/api/payments/famgateway/webhook"
+      })
+    });
+    created = result.data || result;
+  } catch (error) {
+    const code = String(error && error.message || "").startsWith("FAMGATEWAY_") ? String(error.message) : "FAMGATEWAY_CREATE_FAILED";
+    return response({success:false,code,message:"FamGateway could not create a payment session. No payment was confirmed; use Manual UPI or retry after checking Orders."},502);
+  }
+
+  const gatewayOrderId = String(created.order_id || "").trim().slice(0,100);
+  const basePaise = Math.round(Number(created.amount) * 100);
+  const payableAmount = Number(created.payable_amount !== undefined ? created.payable_amount : created.amount);
+  const payablePaise = Math.round(payableAmount * 100);
+  const checkoutUrl = String(created.checkout_url || "");
+  const qrUrl = String(created.qr_url || "");
+  const upiIntent = String(created.upi_intent || "");
+  if (!/^[A-Za-z0-9_-]{5,100}$/.test(gatewayOrderId) ||
+      basePaise !== totalPaise || !Number.isSafeInteger(payablePaise) ||
+      payablePaise < totalPaise || payablePaise > totalPaise + 1 ||
+      !validFamGatewayUrl(checkoutUrl,true) || !validFamGatewayUrl(qrUrl,false) ||
+      !/^upi:\/\/pay\?/i.test(upiIntent)) {
+    return response({success:false,code:"FAMGATEWAY_RESPONSE_INVALID",message:"FamGateway returned an invalid order, amount, QR or checkout link. Chutki has not marked the order paid."},502);
+  }
+
+  const paymentId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const paymentMeta = {
+    groupId,gatewayOrderId,checkoutUrl,qrUrl,upiIntent,
+    payableAmount:payableAmount.toFixed(2),amountPaise:payablePaise,
+    expiresAt:String(created.expires_at_ist || ""),
+    expiresAtMs:Date.now()+5*60*1000,status:"pending"
+  };
+  try {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'FAMGATEWAY',?,?,'pending',?)")
+        .bind(paymentId,primaryOrder.id,gatewayOrderId,payablePaise,now),
+      env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,payment_status='pending_verification',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND payment_status!='verified'")
+        .bind(gatewayOrderId,gatewayOrderId,now,uid,groupId),
+      env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+        .bind("famgateway_order/"+gatewayOrderId,JSON.stringify({...paymentMeta,customerId:uid,paymentId}),uid,now,now)
+    ]);
+  } catch {
+    return response({success:false,code:"FAMGATEWAY_LOCAL_SAVE_FAILED",message:"FamGateway created a session but Chutki could not save it. Do not pay again; contact support before retrying."},500);
+  }
+  return response({success:true,...paymentMeta});
+}
+async function syncFamGatewayPayment(env,gatewayOrderId) {
+  const payment = await env.DB.prepare(
+    "SELECT p.id,p.order_id,p.gateway_payment_id,p.amount_paise,p.status,o.customer_id,o.batch_group_id,o.checkout_request_id FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.gateway='FAMGATEWAY' AND p.gateway_payment_id=? LIMIT 1"
+  ).bind(gatewayOrderId).first();
+  if (!payment) return {found:false,status:"NOT_FOUND"};
+  if (payment.status === "success") return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,alreadyVerified:true};
+
+  const result = await famGatewayApiRequest(env,"/api/verify-order.php?order_id="+encodeURIComponent(gatewayOrderId),{method:"GET"},["pending","expired"]);
+  const data = result.data || result;
+  const state = String(result.status || data.status || "").toLowerCase();
+  const returnedId = String(data.order_id || result.order_id || "");
+  if (returnedId && returnedId !== gatewayOrderId) throw new Error("FAMGATEWAY_ORDER_IDENTITY_MISMATCH");
+  const metaPath = "famgateway_order/" + gatewayOrderId;
+
+  if (state === "expired") {
+    const now = new Date().toISOString();
+    await env.DB.prepare("UPDATE payments SET status='expired' WHERE id=? AND status!='success'").bind(payment.id).run();
+    const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
+    let meta = {};
+    try { meta = row && row.value_json ? JSON.parse(row.value_json) : {}; } catch {}
+    await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
+      .bind(metaPath,JSON.stringify({...meta,status:"expired"}),payment.customer_id,now,now).run();
+    return {found:true,status:"EXPIRED",orderId:payment.order_id};
+  }
+  if (state !== "success") {
+    await env.DB.prepare("UPDATE payments SET status='pending' WHERE id=? AND status NOT IN ('success','amount_mismatch','utr_conflict')").bind(payment.id).run();
+    return {found:true,status:"PENDING",orderId:payment.order_id};
+  }
+
+  const amountPaise = Math.round(Number(data.amount)*100);
+  const utr = String(data.utr || "").replace(/\s/g,"");
+  const transactionId = String(data.transaction_id || "").slice(0,100);
+  if (!Number.isSafeInteger(amountPaise) || amountPaise !== Number(payment.amount_paise)) {
+    await env.DB.prepare("UPDATE payments SET status='amount_mismatch' WHERE id=? AND status!='success'").bind(payment.id).run();
+    await env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
+      .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_AMOUNT_MISMATCH","payment",payment.id,JSON.stringify({gatewayOrderId,expectedPaise:Number(payment.amount_paise),returnedPaise:Number.isFinite(amountPaise)?amountPaise:null})).run();
+    return {found:true,status:"AMOUNT_MISMATCH",orderId:payment.order_id};
+  }
+  if (!/^\d{12}$/.test(utr) || !transactionId) return {found:true,status:"PENDING",orderId:payment.order_id};
+
+  const now = new Date().toISOString();
+  const usedUtrPath = "used_utr/" + utr;
+  await env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+    .bind(usedUtrPath,JSON.stringify({customerId:payment.customer_id,createdAt:now,gateway:"FAMGATEWAY",gatewayOrderId,groupId:payment.batch_group_id,transactionId}),payment.customer_id,now,now).run();
+  const usedRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(usedUtrPath).first();
+  let used = {};
+  try { used = usedRow && usedRow.value_json ? JSON.parse(usedRow.value_json) : {}; } catch {}
+  if (used.gatewayOrderId !== gatewayOrderId) {
+    await env.DB.prepare("UPDATE payments SET status='utr_conflict' WHERE id=? AND status!='success'").bind(payment.id).run();
+    await env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
+      .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_DUPLICATE_UTR","payment",payment.id,JSON.stringify({gatewayOrderId,utr,conflictingGatewayOrderId:String(used.gatewayOrderId || "")})).run();
+    return {found:true,status:"UTR_CONFLICT",orderId:payment.order_id};
+  }
+
+  const checkout = payment.checkout_request_id
+    ? await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1").bind(payment.checkout_request_id,payment.customer_id).first()
+    : null;
+  const cashbackPaise = Math.max(0,Math.floor(Number(checkout && checkout.cashback_paise || 0)));
+  const claimId = crypto.randomUUID();
+  const claimPath = "famgateway_cashback/" + payment.batch_group_id;
+  const profilePath = "customer/" + payment.customer_id + "/profile";
+  const marker = JSON.stringify({claimId,customerId:payment.customer_id,amountPaise:cashbackPaise,createdAt:now});
+
+  await env.DB.batch([
+    env.DB.prepare("UPDATE payments SET status='success' WHERE id=? AND status!='success'").bind(payment.id),
+    env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND payment_status!='verified'")
+      .bind(transactionId,utr,now,payment.customer_id,payment.batch_group_id),
+    env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
+      .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_PAYMENT_VERIFIED","order_group",payment.batch_group_id,JSON.stringify({gatewayOrderId,transactionId,utr,amountPaise})),
+    env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+      .bind(claimPath,marker,payment.customer_id,now,now),
+    env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+      .bind(cashbackPaise,now,payment.customer_id,cashbackPaise,claimPath,claimId),
+    env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'FamGateway order cashback','CASHBACK',?,?,? WHERE ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+      .bind(crypto.randomUUID(),payment.customer_id,cashbackPaise,payment.batch_group_id,payment.customer_id,now,cashbackPaise,claimPath,claimId),
+    env.DB.prepare("UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+      .bind(cashbackPaise/100,now,profilePath,cashbackPaise,claimPath,claimId)
+  ]);
+
+  const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
+  let meta = {};
+  try { meta = latest && latest.value_json ? JSON.parse(latest.value_json) : {}; } catch {}
+  await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+    .bind(metaPath,JSON.stringify({...meta,status:"verified",transactionId,utr,senderName:String(data.sender_name || "").slice(0,100)}),payment.customer_id,now,now).run();
+  return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,transactionId,utr,amountPaise};
+}
+async function verifyFamGatewayWebhookSignature(rawBody,signature,apiKey) {
+  if (!signature || !apiKey) return false;
+  const key = await crypto.subtle.importKey("raw",encoder.encode(apiKey),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC",key,encoder.encode(rawBody)));
+  const expected = Array.from(digest).map(v=>v.toString(16).padStart(2,"0")).join("");
+  const supplied = String(signature).trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(supplied) || supplied.length !== expected.length) return false;
+  let mismatch = 0;
+  for (let i=0;i<expected.length;i++) mismatch |= expected.charCodeAt(i) ^ supplied.charCodeAt(i);
+  return mismatch === 0;
+}
+async function handleFamGatewayWebhook(request,env) {
+  const apiKey = getFamGatewayApiKey(env);
+  if (!apiKey) return response({success:false,message:"FamGateway webhook is not configured."},503);
+  const rawBody = await request.text();
+  const signature = request.headers.get("X-FamGateway-Signature") || "";
+  if (!await verifyFamGatewayWebhookSignature(rawBody,signature,apiKey)) return response({success:false,message:"Invalid FamGateway webhook signature."},401);
+  let payload;
+  try { payload = JSON.parse(rawBody); } catch { return response({success:false,message:"Invalid webhook payload."},400); }
+  if (String(payload.event || "").toLowerCase() !== "payment.success" || String(payload.status || "").toLowerCase() !== "success") {
+    return response({success:true,ignored:true});
+  }
+  const gatewayOrderId = String(payload.order_id || "").trim().slice(0,100);
+  if (!gatewayOrderId) return response({success:false,message:"FamGateway order id is missing."},400);
+  try {
+    const verified = await syncFamGatewayPayment(env,gatewayOrderId);
+    if (!verified.found || verified.status === "NOT_FOUND") return response({success:false,message:"FamGateway order is not registered in Chutki."},404);
+    if (verified.status === "PENDING") return response({success:false,message:"FamGateway server-side verification is pending."},409);
+    return response({success:true,status:verified.status});
+  } catch {
+    return response({success:false,message:"FamGateway server-side verification failed."},502);
+  }
+}
+
 function paytmCallbackPage(status) {
   const safe = String(status || "Payment status received").replace(/[<>\r\n]/g, " ").slice(0, 160);
   const html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Chutki payment</title></head><body style=\"font-family:system-ui;padding:28px;text-align:center\"><h2>Chutki payment update</h2><p>" + safe + "</p><p>Return to the Chutki app to view your order status. Do not pay again while status is pending.</p></body></html>";
@@ -1596,6 +1852,17 @@ export default {
           const result = await syncPaytmPayment(env,gatewayOrderId);
           return response({success:true,...result});
         }
+        if (action === "famgateway_init") {
+          return await createFamGatewayTransaction(env,uid,body);
+        }
+        if (action === "famgateway_verify") {
+          const gatewayOrderId = String(body.gatewayOrderId || "").trim().slice(0,100);
+          if (!gatewayOrderId) return response({success:false,message:"FamGateway order reference is required."},400);
+          const payment = await env.DB.prepare("SELECT p.order_id FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.gateway='FAMGATEWAY' AND p.gateway_payment_id=? AND o.customer_id=? LIMIT 1").bind(gatewayOrderId,uid).first();
+          if (!payment) return response({success:false,message:"FamGateway payment reference not found for this customer."},404);
+          const result = await syncFamGatewayPayment(env,gatewayOrderId);
+          return response({success:true,...result});
+        }
         if (action === "checkout") {
           actionStage = "checkout:load-customer";
           const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
@@ -1611,7 +1878,7 @@ export default {
           const mode=String(body.paymentMode||"").toUpperCase();
           if(address.length<6) return response({success:false,field:"address",message:"Delivery address is required. Enter house/road and locality."},400);
           if(!/^[6-9]\d{9}$/.test(phone)) return response({success:false,field:"phone",message:"Enter a valid 10-digit Indian mobile number."},400);
-          if(!["COD","UPI","WALLET","PAYTM"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
+          if(!["COD","UPI","WALLET","PAYTM","FAMGATEWAY"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
           if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
           const qtyByProduct=new Map();
@@ -1674,7 +1941,7 @@ export default {
               const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+priorOrders.results[0].id).first();
               priorMeta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
             } catch {}
-            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
+            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
           }
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
           const expected=Number(body.expectedTotalPaise);
@@ -1683,6 +1950,7 @@ export default {
           if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
           if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
           if(mode==="PAYTM" && (settings.allowPaytmGateway!==true || !isPaytmConfigured(env))) return response({success:false,message:"Paytm Gateway is disabled by Admin or merchant credentials are not configured."},403);
+          if(mode==="FAMGATEWAY" && (settings.allowFamGateway!==true || !isFamGatewayConfigured(env))) return response({success:false,message:"FamGateway is disabled by Admin or its API key is not configured."},403);
           if(mode==="UPI"&&!/^\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
@@ -1728,13 +1996,13 @@ export default {
           for(const [orderIndex,order] of orderRows.entries()) {
             const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
             statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
             statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
-          if(cashback>0 && mode!=="PAYTM") {
+          if(cashback>0 && mode!=="PAYTM" && mode!=="FAMGATEWAY") {
             statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
@@ -1742,13 +2010,13 @@ export default {
           actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
           actionStage = "checkout:post-commit";
-          if(cashback>0 && mode!=="PAYTM") {
+          if(cashback>0 && mode!=="PAYTM" && mode!=="FAMGATEWAY") {
             const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
             const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
@@ -5952,6 +6220,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
     if (url.pathname === "/api/payments/paytm/callback" && ["GET","POST"].includes(request.method)) {
       return handlePaytmCallback(request, env);
     }
+    if (url.pathname === "/api/payments/famgateway/webhook" && request.method === "POST") {
+      return handleFamGatewayWebhook(request, env);
+    }
 
     if (url.pathname === "/api/admin/documents" && ["GET","POST","DELETE"].includes(request.method)) {
       const authResult = await getAuthUser(request, env);
@@ -5977,7 +6248,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               // Keep the Paytm toggle locked until both merchant credentials and
               // the verified server-side gateway implementation are present.
               const paytmGatewayConfigured = isPaytmConfigured(env);
-              return response({success:true,documents,paytmGatewayConfigured});
+              const famGatewayConfigured = isFamGatewayConfigured(env);
+              return response({success:true,documents,paytmGatewayConfigured,famGatewayConfigured});
             }
             return response({success:true,documents});
           }
