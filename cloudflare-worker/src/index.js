@@ -1087,6 +1087,14 @@ async function checkRiderOperationalAccess(user, env) {
   if (Number(profile.approved) !== 1) {
     return response({ success: false, code: "RIDER_NOT_APPROVED", message: "Rider account is awaiting Admin approval." }, 403);
   }
+  if (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at) {
+    return response({
+      success:false,
+      code:"EMAIL_VERIFICATION_REQUIRED",
+      message:"Verify your Rider email address before using Rider services.",
+      email:user.email
+    },403);
+  }
   return null;
 }
 export default {
@@ -5428,9 +5436,12 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         }
 
         const now = new Date().toISOString();
-        await env.DB.prepare(
-          "UPDATE orders SET rider_id = ?, updated_at = ? WHERE id = ?"
-        ).bind(riderId, now, orderId).run();
+        const assignment = await env.DB.prepare(
+          "UPDATE orders SET rider_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
+        ).bind(riderId, now, orderId, riderId).run();
+        if (Number(assignment.meta?.changes || 0) !== 1) {
+          return response({success:false,message:"Rider approval or email verification changed. Refresh and choose an eligible Rider."},409);
+        }
 
         await env.DB.prepare(`
           INSERT INTO order_events
@@ -5515,7 +5526,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         const uid = authResult.user.id;
         const [profile, orderRows, storeRows, settingRows, payoutRows, settlementRows, ratingRows, sosRows, kycRow, agreementRow, feedbackRows, financialRow] = await Promise.all([
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.current_latitude,u.current_longitude,rp.vehicle_type,rp.vehicle_number,rp.upi_id,rp.approved,rp.online,rp.suspended,rp.admin_note,rp.rating_avg,rp.rating_count,rp.kyc_status,rp.shift_started_at,rp.last_seen,rp.gps_accuracy FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider'").bind(uid).first(),
-          env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') AND EXISTS (SELECT 1 FROM rider_profiles rp WHERE rp.rider_id=? AND rp.approved=1 AND rp.suspended=0) ORDER BY o.created_at DESC LIMIT 100").bind(uid,uid).all(),
+          env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0) ORDER BY o.created_at DESC LIMIT 100").bind(uid,uid).all(),
           env.DB.prepare("SELECT id,name,address,latitude,longitude,status FROM stores WHERE status='active' ORDER BY name LIMIT 300").all(),
           env.DB.prepare("SELECT key,value FROM app_settings").all(),
           env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,created_at,paid_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
@@ -5690,7 +5701,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const rows=[];
       for(const id of ids){const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);if(["picked_up","out_for_delivery","delivered"].includes(o.status))return response({success:false,message:"Picked-up or completed orders cannot be passed"},409);rows.push(o);}
       const lat=Number(b.fallbackLat),lng=Number(b.fallbackLng);
-      const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
+      const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
       const distance=(x,y)=>{const rad=v=>v*Math.PI/180,dl=rad(x.lat-lat),dn=rad(x.lng-lng),h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(x.lat))*Math.sin(dn/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
       let next=null;
       if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180){
@@ -5699,7 +5710,11 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       }
       if(!next)return response({success:true,reassigned:false,message:"No other approved online rider is currently available"});
       const now=new Date().toISOString();
-      for(const o of rows){await env.DB.prepare("UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=?").bind(next.id,now,o.id,a.user.id).run();await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),o.id,a.user.id,o.status,o.status,"Rider passed trip: "+String(b.reason||"").slice(0,200),now).run();}
+      for(const o of rows){
+        const assigned=await env.DB.prepare("UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)").bind(next.id,now,o.id,a.user.id,next.id).run();
+        if(Number(assigned.meta?.changes||0)!==1)return response({success:false,message:"Selected replacement Rider is no longer eligible. Refresh the trip."},409);
+        await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),o.id,a.user.id,o.status,o.status,"Rider passed trip: "+String(b.reason||"").slice(0,200),now).run();
+      }
       return response({success:true,reassigned:true,reassignedTo:next.id});
     }
     // RIDER: START THE DELIVERY LEG AFTER VERIFIED PICKUP.
