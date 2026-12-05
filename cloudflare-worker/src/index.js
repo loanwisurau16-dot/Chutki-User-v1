@@ -1731,7 +1731,7 @@ export default {
           actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
           actionStage = "checkout:post-commit";
-          if(cashback>0) {
+          if(cashback>0 && mode!=="PAYTM") {
             const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
             const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
