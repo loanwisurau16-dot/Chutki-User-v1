@@ -176,6 +176,12 @@ async function issueCustomerAuthCode(env, account, purpose) {
     : "Hello,\n\nWe received a request to reset the password for your Chutki account.\n\nYour password reset code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Never share it with anyone.\n\nIf you did not request a password reset, ignore this email. Your password will not change unless this code is entered.\n\nChutki Team";
   try {
     await sendGmailEmail(env, account.email, subject, text);
+    // SMTP 250 after DATA means Gmail accepted the message for processing;
+    // it does not prove Inbox placement or final delivery.
+    console.log("chutki_customer_auth_email_accepted_by_gmail_smtp", {
+      purpose,
+      transport: "gmail_smtp"
+    });
   } catch (error) {
     const smtpReason = String(error?.message || "unknown_error");
     const safeReason = /^(email_configuration_missing|smtp_[a-z0-9_]+)$/.test(smtpReason)
