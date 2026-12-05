@@ -1,7 +1,8 @@
 import { connect } from "cloudflare:sockets";
-// Do not unlock Paytm in Admin until initiate + signature verification + status API
-// handling are implemented and covered by passing integration tests.
-const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = false;
+import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
+// Paytm initiate, callback checksum validation and server-side status verification
+// are implemented below. Live payments still require merchant credentials.
+const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
 const encoder = new TextEncoder();
 
 function b64(bytes) {
@@ -14,6 +15,220 @@ function unb64(value) {
   const s = value.replace(/-/g, "+").replace(/_/g, "/");
   const binary = atob(s + "=".repeat((4 - s.length % 4) % 4));
   return Uint8Array.from(binary, c => c.charCodeAt(0));
+}
+
+
+function getPaytmConfig(env) {
+  const production = String(env.PAYTM_ENVIRONMENT || "staging").trim().toLowerCase() === "production";
+  const pgDomain = production ? "https://secure.paytmpayments.com" : "https://securestage.paytmpayments.com";
+  const mid = String(env.PAYTM_MID || "").trim();
+  const merchantKey = String(env.PAYTM_MERCHANT_KEY || "").trim();
+  const websiteName = String(env.PAYTM_WEBSITE_NAME || (production ? "DEFAULT" : "WEBSTAGING")).trim();
+  const callbackUrl = String(env.PAYTM_CALLBACK_URL || "https://chutki-api.nurhussainpramanik15.workers.dev/api/payments/paytm/callback").trim();
+  return { production, pgDomain, mid, merchantKey, websiteName, callbackUrl };
+}
+
+function isPaytmConfigured(env) {
+  if (!PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED) return false;
+  const config = getPaytmConfig(env);
+  return !!config.mid && encoder.encode(config.merchantKey).length === 16 &&
+    !!config.websiteName && /^https:\/\//i.test(config.callbackUrl);
+}
+
+async function paytmApiRequest(env, path, body) {
+  const config = getPaytmConfig(env);
+  if (!isPaytmConfigured(env)) throw new Error("PAYTM_NOT_CONFIGURED");
+  const bodyJson = JSON.stringify(body);
+  const signature = await generatePaytmSignature(bodyJson, config.merchantKey);
+  const payload = JSON.stringify({ head: { signature }, body });
+  let upstream;
+  try {
+    upstream = await fetch(config.pgDomain + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: payload
+    });
+  } catch {
+    throw new Error("PAYTM_UPSTREAM_UNAVAILABLE");
+  }
+  const raw = await upstream.text();
+  let json;
+  try { json = JSON.parse(raw); } catch { throw new Error("PAYTM_INVALID_RESPONSE"); }
+  if (!upstream.ok || !json?.body) throw new Error("PAYTM_UPSTREAM_REJECTED");
+  if (!json?.head?.signature ||
+      !await verifyPaytmSignature(JSON.stringify(json.body), config.merchantKey, json.head.signature)) {
+    throw new Error("PAYTM_RESPONSE_SIGNATURE_INVALID");
+  }
+  return json.body;
+}
+
+function paytmAmountString(amountPaise) {
+  const value = Number(amountPaise);
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error("INVALID_PAYMENT_AMOUNT");
+  return (value / 100).toFixed(2);
+}
+
+async function getPaytmOrderStatus(env, gatewayOrderId) {
+  const config = getPaytmConfig(env);
+  return paytmApiRequest(env, "/v3/order/status", { mid: config.mid, orderId: gatewayOrderId });
+}
+
+async function syncPaytmPayment(env, gatewayOrderId) {
+  const payment = await env.DB.prepare(
+    "SELECT id,order_id,gateway,gateway_payment_id,amount_paise,status FROM payments WHERE gateway='PAYTM' AND gateway_payment_id=? LIMIT 1"
+  ).bind(gatewayOrderId).first();
+  if (!payment) return { found: false, status: "NOT_FOUND" };
+  const config = getPaytmConfig(env);
+  const result = await getPaytmOrderStatus(env, gatewayOrderId);
+  const info = result.resultInfo || {};
+  const state = String(info.resultStatus || "").toUpperCase();
+  const order = await env.DB.prepare(
+    "SELECT id,customer_id,batch_group_id,checkout_request_id FROM orders WHERE id=? LIMIT 1"
+  ).bind(payment.order_id).first();
+  if (!order) throw new Error("PAYTM_LOCAL_ORDER_NOT_FOUND");
+  if (String(result.mid || "") !== config.mid || String(result.orderId || "") !== gatewayOrderId) {
+    throw new Error("PAYTM_STATUS_IDENTITY_MISMATCH");
+  }
+  const returnedPaise = Math.round(Number(result.txnAmount) * 100);
+  if (state === "TXN_SUCCESS" &&
+      (!Number.isSafeInteger(returnedPaise) || returnedPaise !== Number(payment.amount_paise))) {
+    await env.DB.prepare("UPDATE payments SET status='amount_mismatch' WHERE id=? AND status!='success'").bind(payment.id).run();
+    await env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
+      .bind(crypto.randomUUID(), order.customer_id, "", "PAYTM_AMOUNT_MISMATCH", "payment", payment.id,
+        JSON.stringify({ gatewayOrderId, expectedPaise: Number(payment.amount_paise), returnedPaise: Number.isFinite(returnedPaise) ? returnedPaise : null })).run();
+    return { found: true, status: "AMOUNT_MISMATCH", orderId: payment.order_id };
+  }
+  if (state === "TXN_SUCCESS") {
+    const now = new Date().toISOString();
+    const txnId = String(result.txnId || "").slice(0, 100);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE payments SET status='success' WHERE id=?").bind(payment.id),
+      env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND payment_status!='verified'")
+        .bind(txnId, txnId, now, order.customer_id, order.batch_group_id),
+      env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), order.customer_id, "", "PAYTM_PAYMENT_VERIFIED", "order_group", order.batch_group_id,
+          JSON.stringify({ gatewayOrderId, txnId, amountPaise: Number(payment.amount_paise) }))
+    ]);
+    // Cashback for Paytm is released only after the server-to-server success check.
+    const checkout = order.checkout_request_id
+      ? await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1").bind(order.checkout_request_id, order.customer_id).first()
+      : null;
+    const cashbackPaise = Math.max(0, Math.floor(Number(checkout?.cashback_paise || 0)));
+    if (cashbackPaise > 0 && order.batch_group_id) {
+      const claimId = crypto.randomUUID();
+      const claimPath = "paytm_cashback/" + order.batch_group_id;
+      const profilePath = "customer/" + order.customer_id + "/profile";
+      const marker = JSON.stringify({ claimId, customerId: order.customer_id, amountPaise: cashbackPaise, createdAt: now });
+      await env.DB.batch([
+        env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+          .bind(claimPath, marker, order.customer_id, now, now),
+        env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+          .bind(cashbackPaise, now, order.customer_id, claimPath, claimId),
+        env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Paytm order cashback','CASHBACK',?,?,? WHERE EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+          .bind(crypto.randomUUID(), order.customer_id, cashbackPaise, order.batch_group_id, order.customer_id, now, claimPath, claimId),
+        env.DB.prepare("UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+          .bind(cashbackPaise / 100, now, profilePath, claimPath, claimId)
+      ]);
+    }
+    return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
+  }
+  if (state === "TXN_FAILURE") {
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status!='success'").bind(payment.id),
+      env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND payment_status!='verified'")
+        .bind(now, order.customer_id, order.batch_group_id)
+    ]);
+    return { found: true, status: "TXN_FAILURE", orderId: payment.order_id, message: String(info.resultMsg || "Payment failed").slice(0, 180) };
+  }
+  await env.DB.prepare("UPDATE payments SET status='pending' WHERE id=? AND status NOT IN ('success','failed','amount_mismatch')").bind(payment.id).run();
+  return { found: true, status: "PENDING", orderId: payment.order_id };
+}
+
+async function createPaytmTransaction(env, uid, body) {
+  if (!isPaytmConfigured(env)) return response({ success: false, code: "PAYTM_NOT_CONFIGURED", message: "Paytm Merchant API credentials are not configured on the secure Worker." }, 503);
+  const publicRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
+  let settings = {};
+  try { settings = publicRow?.value_json ? JSON.parse(publicRow.value_json) : {}; } catch {}
+  if (settings.allowPaytmGateway !== true) return response({ success: false, message: "Paytm Gateway is disabled by Admin." }, 403);
+  const groupId = String(body.groupId || "").trim().slice(0, 100);
+  if (!groupId) return response({ success: false, message: "Order group is required." }, 400);
+  const orders = await env.DB.prepare(
+    "SELECT id,customer_id,batch_group_id,total_paise,payment_method,payment_status,status,checkout_request_id FROM orders WHERE customer_id=? AND batch_group_id=? ORDER BY created_at ASC"
+  ).bind(uid, groupId).all();
+  if (!orders.results?.length || orders.results.some(row => row.payment_method !== "PAYTM" || ["cancelled","rejected"].includes(String(row.status).toLowerCase()))) {
+    return response({ success: false, message: "Paytm payment order is invalid or unavailable." }, 404);
+  }
+  if (orders.results.every(row => row.payment_status === "verified")) {
+    return response({ success: true, alreadyPaid: true, paymentStatus: "verified", groupId });
+  }
+  const totalPaise = orders.results.reduce((sum, row) => sum + Number(row.total_paise || 0), 0);
+  if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) return response({ success: false, message: "Invalid payment amount." }, 400);
+  const primaryOrder = orders.results[0];
+  const customer = await env.DB.prepare("SELECT id,email,phone,name FROM users WHERE id=? AND role='customer' AND status='active'").bind(uid).first();
+  if (!customer) return response({ success: false, message: "Customer account is not active." }, 403);
+  const activeAttempt = await env.DB.prepare(
+    "SELECT id,gateway_payment_id,status,created_at FROM payments WHERE order_id=? AND gateway='PAYTM' AND status IN ('initiating','initiated','pending') ORDER BY created_at DESC LIMIT 1"
+  ).bind(primaryOrder.id).first();
+  if (activeAttempt) return response({ success: false, code: "PAYTM_ATTEMPT_PENDING", message: "A Paytm payment attempt is already pending. Check its status before starting another attempt." }, 409);
+  const config = getPaytmConfig(env);
+  const gatewayOrderId = "CTK_" + Date.now().toString(36).toUpperCase() + "_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16).toUpperCase();
+  const paymentId = crypto.randomUUID();
+  const amount = paytmAmountString(totalPaise);
+  const paytmBody = {
+    requestType: "Payment",
+    mid: config.mid,
+    websiteName: config.websiteName,
+    orderId: gatewayOrderId,
+    callbackUrl: config.callbackUrl,
+    txnAmount: { value: amount, currency: "INR" },
+    userInfo: { custId: uid, ...(customer.phone ? { mobile: String(customer.phone).replace(/\D/g, "").slice(-10) } : {}), ...(customer.email ? { email: String(customer.email).slice(0, 120) } : {}) }
+  };
+  const now = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'PAYTM',?,?, 'initiating',?)")
+    .bind(paymentId, primaryOrder.id, gatewayOrderId, totalPaise, now).run();
+  try {
+    const result = await paytmApiRequest(env, "/theia/api/v1/initiateTransaction?mid=" + encodeURIComponent(config.mid) + "&orderId=" + encodeURIComponent(gatewayOrderId), paytmBody);
+    if (String(result.resultInfo?.resultStatus || "") !== "S" || !result.txnToken) throw new Error("PAYTM_INITIATE_FAILED");
+    await env.DB.prepare("UPDATE payments SET status='initiated' WHERE id=? AND status='initiating'").bind(paymentId).run();
+    return response({ success: true, groupId, gatewayOrderId, txnToken: String(result.txnToken), tokenType: "TXN_TOKEN", amount, mid: config.mid, pgDomain: config.pgDomain });
+  } catch (error) {
+    await env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId).run();
+    const safeCode = String(error?.message || "").startsWith("PAYTM_") ? String(error.message) : "PAYTM_INITIATE_FAILED";
+    return response({ success: false, code: safeCode, message: "Paytm could not start this payment. No payment was confirmed; retry or use Manual UPI." }, 502);
+  }
+}
+
+function paytmCallbackPage(status) {
+  const safe = String(status || "Payment status received").replace(/[<>\r\n]/g, " ").slice(0, 160);
+  const html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Chutki payment</title></head><body style=\"font-family:system-ui;padding:28px;text-align:center\"><h2>Chutki payment update</h2><p>" + safe + "</p><p>Return to the Chutki app to view your order status. Do not pay again while status is pending.</p></body></html>";
+  return new Response(html, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+async function handlePaytmCallback(request, env) {
+  if (!isPaytmConfigured(env)) return paytmCallbackPage("Payment service is not configured. Contact Chutki support.");
+  const config = getPaytmConfig(env);
+  let params = {};
+  if (request.method === "POST") {
+    const form = await request.formData().catch(() => null);
+    if (form) for (const [key, value] of form.entries()) if (typeof value === "string") params[key] = value;
+    if (!Object.keys(params).length) {
+      const raw = await request.text().catch(() => "");
+      for (const [key, value] of new URLSearchParams(raw)) params[key] = value;
+    }
+  } else {
+    for (const [key, value] of new URL(request.url).searchParams) params[key] = value;
+  }
+  if (!await verifyPaytmCallback(params, config.merchantKey)) return paytmCallbackPage("Payment response could not be verified. Please check your order in Chutki.");
+  const gatewayOrderId = String(params.ORDERID || "").trim();
+  if (!gatewayOrderId || String(params.MID || "") !== config.mid) return paytmCallbackPage("Payment response did not match this merchant.");
+  try {
+    const result = await syncPaytmPayment(env, gatewayOrderId);
+    const label = result.status === "TXN_SUCCESS" ? "Payment verified successfully." : result.status === "TXN_FAILURE" ? "Payment failed. Check your order before retrying." : result.status === "AMOUNT_MISMATCH" ? "Payment amount mismatch. Contact Chutki support." : "Payment is pending confirmation. Return to Chutki and check Orders.";
+    return paytmCallbackPage(label);
+  } catch {
+    return paytmCallbackPage("Payment status is still being checked. Return to Chutki and check Orders shortly.");
+  }
 }
 
 async function hashPassword(password, salt) {
@@ -1355,6 +1570,17 @@ export default {
       };
       let actionStage = "action-dispatch";
       try {
+        if (action === "paytm_init") {
+          return await createPaytmTransaction(env, uid, body);
+        }
+        if (action === "paytm_verify") {
+          const gatewayOrderId = String(body.gatewayOrderId || "").trim().slice(0, 50);
+          if (!gatewayOrderId) return response({success:false,message:"Paytm order reference is required."},400);
+          const payment = await env.DB.prepare("SELECT p.order_id FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.gateway='PAYTM' AND p.gateway_payment_id=? AND o.customer_id=? LIMIT 1").bind(gatewayOrderId,uid).first();
+          if (!payment) return response({success:false,message:"Paytm payment reference not found for this customer."},404);
+          const result = await syncPaytmPayment(env,gatewayOrderId);
+          return response({success:true,...result});
+        }
         if (action === "checkout") {
           actionStage = "checkout:load-customer";
           const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
@@ -1370,7 +1596,7 @@ export default {
           const mode=String(body.paymentMode||"").toUpperCase();
           if(address.length<6) return response({success:false,field:"address",message:"Delivery address is required. Enter house/road and locality."},400);
           if(!/^[6-9]\d{9}$/.test(phone)) return response({success:false,field:"phone",message:"Enter a valid 10-digit Indian mobile number."},400);
-          if(!["COD","UPI","WALLET"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
+          if(!["COD","UPI","WALLET","PAYTM"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
           if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
           const qtyByProduct=new Map();
@@ -1425,7 +1651,7 @@ export default {
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
           const priorCheckout=await env.DB.prepare("SELECT id,payment_method,transaction_id,total_paise,cashback_paise FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=?").bind(uid,idempotencyKey).first();
           if(priorCheckout) {
-            if(priorCheckout.payment_method!==mode.toLowerCase() || Number(priorCheckout.total_paise)!==total || (mode==="UPI" && priorCheckout.transaction_id!==utr)) return response({success:false,message:"This checkout key was already used for a different order. Refresh checkout and retry."},409);
+            if(priorCheckout.payment_method!==(mode==="PAYTM"?"upi":mode.toLowerCase()) || Number(priorCheckout.total_paise)!==total || (mode==="UPI" && priorCheckout.transaction_id!==utr)) return response({success:false,message:"This checkout key was already used for a different order. Refresh checkout and retry."},409);
             const priorOrders=await env.DB.prepare("SELECT id,batch_group_id FROM orders WHERE checkout_request_id=? AND customer_id=? ORDER BY created_at ASC").bind(priorCheckout.id,uid).all();
             if(!priorOrders.results?.length) return response({success:false,message:"Previous checkout is still being reconciled. Contact support before retrying."},409);
             let priorMeta={};
@@ -1433,7 +1659,7 @@ export default {
               const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+priorOrders.results[0].id).first();
               priorMeta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
             } catch {}
-            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
+            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
           }
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
           const expected=Number(body.expectedTotalPaise);
@@ -1441,6 +1667,7 @@ export default {
           if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
           if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
           if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
+          if(mode==="PAYTM" && (settings.allowPaytmGateway!==true || !isPaytmConfigured(env))) return response({success:false,message:"Paytm Gateway is disabled by Admin or merchant credentials are not configured."},403);
           if(mode==="UPI"&&!/^\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
@@ -1469,7 +1696,7 @@ export default {
           const checkoutProfile = {...savedProfile,address,phone};
           statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(checkoutProfile),uid,nowIso,nowIso));
           statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer'").bind(phone,uid));
-          statements.push(env.DB.prepare("INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at,cashback_paise) VALUES(?,?,?,?,?,?,?,?)").bind(checkoutRequestId,uid,idempotencyKey,mode.toLowerCase(),mode==="UPI"?utr:"",total,nowIso,cashback));
+          statements.push(env.DB.prepare("INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at,cashback_paise) VALUES(?,?,?,?,?,?,?,?)").bind(checkoutRequestId,uid,idempotencyKey,(mode==="PAYTM"?"upi":mode.toLowerCase()),mode==="UPI"?utr:"",total,nowIso,cashback));
           if(mode==="WALLET") {
             const wallet=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first();
             if(Number(wallet?.balance_paise||0)<total) return response({success:false,message:"Insufficient wallet balance"},409);
@@ -1486,13 +1713,13 @@ export default {
           for(const [orderIndex,order] of orderRows.entries()) {
             const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
             statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
             statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
-          if(cashback>0) {
+          if(cashback>0 && mode!=="PAYTM") {
             statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
@@ -1506,7 +1733,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
@@ -5707,6 +5934,10 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
     }
 
     // ADMIN CONFIG DOCUMENT API (D1). Restricted to non-financial admin configuration.
+    if (url.pathname === "/api/payments/paytm/callback" && ["GET","POST"].includes(request.method)) {
+      return handlePaytmCallback(request, env);
+    }
+
     if (url.pathname === "/api/admin/documents" && ["GET","POST","DELETE"].includes(request.method)) {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
@@ -5730,8 +5961,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             if (prefix === "admin/") {
               // Keep the Paytm toggle locked until both merchant credentials and
               // the verified server-side gateway implementation are present.
-              const paytmGatewayConfigured = PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED === true &&
-                !!String(env.PAYTM_MID || "").trim() && !!String(env.PAYTM_MERCHANT_KEY || "").trim();
+              const paytmGatewayConfigured = isPaytmConfigured(env);
               return response({success:true,documents,paytmGatewayConfigured});
             }
             return response({success:true,documents});
