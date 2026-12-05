@@ -85,6 +85,13 @@ jobs:
           const emailIssue = source.slice(emailIssueStart, emailIssueEnd);
           assert.ok(emailIssue.includes('UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL'), 'Failed email delivery must revoke its token without deleting the rate-limit record');
           assert.ok(!emailIssue.includes('DELETE FROM customer_auth_tokens WHERE id=?'), 'Failed email delivery must not delete the rate-limit record');
+          const orderLocationStart = source.indexOf('const orderLocMatch=url.pathname.match(/^\\/api\\/orders\\/([^/]+)\\/location$/);');
+          const orderLocationEnd = source.indexOf('// LEGACY RIDER PICKUP ROUTE', orderLocationStart);
+          assert.ok(orderLocationStart >= 0 && orderLocationEnd > orderLocationStart, 'Per-order Rider location route is missing');
+          const orderLocationRoute = source.slice(orderLocationStart, orderLocationEnd);
+          for (const token of ['checkRiderOperationalAccess(a.user,env)', 'Number.isFinite(accuracy)', 'accuracy>10000', 'status IN (\'picked_up\',\'out_for_delivery\')', 'rider_order_location_history']) {
+            assert.ok(orderLocationRoute.includes(token), 'Per-order GPS authorization/validation missing: '+token);
+          }
           assert.ok(emailIssue.includes('chutki_customer_auth_email_accepted_by_gmail_smtp'), 'Successful SMTP acceptance must be observable');
           assert.ok(emailIssue.includes('transport: "gmail_smtp"'), 'SMTP success log must identify the transport');
           const mailStart = source.indexOf('async function sendGmailEmail');
