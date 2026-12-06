@@ -286,6 +286,7 @@ jobs:
         with:
           # Android Gradle Plugin resolves the debug keystore under this exact path
           # on the GitHub runner. Caching ~/.android alone does NOT persist the key.
+          # Keep this v2 cache key stable across all Customer APK releases.
           path: ~/.config/.android/debug.keystore
           key: chutki-customer-debug-signing-v2
 
