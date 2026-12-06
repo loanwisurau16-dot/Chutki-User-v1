@@ -96,6 +96,13 @@ jobs:
           ]) assert.ok(review.includes(token), 'UPI Admin verification cashback safeguard missing: '+token);
           assert.ok(!review.includes('wallet_accounts SET balance_paise=balance_paise+?') || review.includes('upi_cashback/'), 'UPI cashback must use the idempotent claim path');
           console.log('UPI cashback verification gate, group idempotency and order-group reconciliation: PASS');
+          const app = fs.readFileSync('src/App.tsx', 'utf8');
+          assert.ok(app.includes("paymentScreenshot: payload.paymentMode === 'UPI' ? payload.screenshotData : ''"), 'Customer must submit validated UPI screenshot proof with checkout');
+          assert.ok(source.includes('payment_proofs/') && source.includes('paymentScreenshot'), 'Worker must persist and return UPI proof images');
+          const ordersStart = source.indexOf('if (url.pathname === "/api/admin/orders" && request.method === "GET")');
+          const storesStart = source.indexOf('// ADMIN: LIST STORES', ordersStart);
+          const adminOrders = source.slice(ordersStart, storesStart);
+          assert.ok(adminOrders.includes('payment_proofs/') && adminOrders.includes('paymentScreenshot'), 'Admin order list must return the stored UPI screenshot proof');
           NODE
 
       - name: Verify Store application approval activates Store profile
