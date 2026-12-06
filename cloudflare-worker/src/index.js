@@ -5703,11 +5703,14 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     const isPickupIssue = isInitialReady || isReadyReissue;
     let pickupCode = null;
     let pickupCodeHash = existing.pickup_code_hash || null;
-    if (isPickupIssue) {
+    let pickupEnvelope = null;
+    const existingEncryptedCode = !isReadyReissue && pickupCodeHash
+      ? await getEncryptedPickupCode(env, orderId, pickupCodeHash)
+      : null;
+    if (isPickupIssue && (isReadyReissue || !pickupCodeHash || !existingEncryptedCode)) {
       pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
-      const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
-      pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
-        .map(value => value.toString(16).padStart(2, "0")).join("");
+      pickupCodeHash = await sha256Hex(pickupCode);
+      pickupEnvelope = await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode);
     }
 
     const statements = [
@@ -5747,6 +5750,12 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         "pickup_code_attempts/" + orderId
       ));
     }
+    if (pickupEnvelope) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now));
+    }
 
     try {
       await env.DB.batch(statements);
@@ -5755,12 +5764,15 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    const visiblePickupCode = isPickupIssue
+      ? (pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash))
+      : null;
     return response({
       success: true,
       autoAssignedCount: dispatchResult.assignedCount,
       order: { id: orderId, status: dbStatus },
-      ...(pickupCode ? { pickup_code: pickupCode, reissued: isReadyReissue } : {}),
-      message: pickupCode
+      ...(visiblePickupCode ? { pickup_code: visiblePickupCode, reissued: isReadyReissue } : {}),
+      message: visiblePickupCode
         ? (isReadyReissue ? "New pickup code issued; previous code is now invalid" : "Order ready for pickup; share this one-time 4-digit code with the Rider")
         : "Order status updated"
     });
