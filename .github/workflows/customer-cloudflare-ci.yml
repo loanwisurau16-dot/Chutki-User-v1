@@ -70,6 +70,8 @@ jobs:
 
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Rider KYC, SOS and Admin audit regression tests
+        run: python3 cloudflare-worker/tests/test_admin_rider_compliance.py
       - name: Test checkout quantity and multi-Store accounting helpers
         run: node --test cloudflare-worker/tests/checkout-math.test.mjs
 
