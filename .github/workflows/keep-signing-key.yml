@@ -1,0 +1,26 @@
+name: Keep Customer signing key available
+
+on:
+  schedule:
+    - cron: "35 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep-signing-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore persistent Customer signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: chutki-customer-debug-signing-v1
+      - name: Create signing key if cache is missing
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
+          fi
+          test -s ~/.android/debug.keystore
