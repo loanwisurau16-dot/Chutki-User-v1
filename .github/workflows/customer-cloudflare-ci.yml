@@ -107,7 +107,6 @@ jobs:
           assert.ok(fam.includes('if (payment.status === "success")') && fam.includes('buildFamGatewayCashbackStatements(env,payment,retryNow)'), 'Already-successful FamGateway rows must recover missed cashback');
           assert.ok(fam.includes('...cashbackStatements') && fam.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'FamGateway payment and cashback must share an atomic batch and upsert wallet account');
           assert.ok(fam.includes("$.totalCashbackEarned"), 'FamGateway lifetime cashback must be updated');
-          assert.ok(review.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'Manual UPI cashback must upsert wallet accounts');
           assert.ok(checkout.includes('checkoutRequestPaymentMethod = ["UPI","PAYTM","FAMGATEWAY"].includes(mode) ? "upi"'), 'Gateway methods must normalize to the D1 checkout request enum');
           assert.ok(checkout.includes('payment_method!==checkoutRequestPaymentMethod'), 'Gateway idempotency replay must compare normalized payment methods');
           assert.ok(checkout.includes('groupId="COMBO_"+nowMs+"_"+crypto.randomUUID()'), 'Checkout batch group IDs must not collide within the same millisecond');
@@ -116,6 +115,7 @@ jobs:
           const reviewEnd = source.indexOf('if (b.action === "feedback-resolve")', reviewStart);
           assert.ok(reviewStart >= 0 && reviewEnd > reviewStart, 'Admin UPI review route is missing');
           const review = source.slice(reviewStart, reviewEnd);
+          assert.ok(review.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'Manual UPI cashback must upsert wallet accounts');
           for (const token of [
             'upi_cashback/',
             'INSERT OR IGNORE INTO admin_documents',
