@@ -26,8 +26,13 @@ export function chooseRiderCandidate(order, candidates) {
   const storeLng = coordinate(order?.store_lng, -180, 180);
   const hasStorePin = storeLat != null && storeLng != null;
 
+  const isCodOrder = String(order?.payment_status || "").toLowerCase() === "cod";
   const ranked = candidates
-    .filter(candidate => candidate && String(candidate.id || "").trim())
+    .filter(candidate => {
+      if (!candidate || !String(candidate.id || "").trim()) return false;
+      // COD restriction applies to COD collection only; prepaid orders remain eligible.
+      return !isCodOrder || Number(candidate.cod_assignment_restricted || 0) !== 1;
+    })
     .map(candidate => {
       const lat = coordinate(candidate.latitude ?? candidate.current_latitude, -90, 90);
       const lng = coordinate(candidate.longitude ?? candidate.current_longitude, -180, 180);
