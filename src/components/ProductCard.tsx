@@ -19,7 +19,6 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   qtyInCart,
   isFavorite,
   isStoreOpen = true,
-  showStockBadge = true,
   enforceStockLimits = true,
   onToggleFavorite,
   onOpenDetail,
@@ -111,26 +110,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         style={{ cursor: 'pointer' }}
       >
         <span className="qc-store-tag">🏪 {item.storeName || 'Store'}</span>
-        <div className="qc-meta-badges">
-          {typeof item.distanceKm === 'number' && Number.isFinite(item.distanceKm) && (
+        {typeof item.distanceKm === 'number' && Number.isFinite(item.distanceKm) && (
+          <div className="qc-meta-badges">
             <span
               className={`qc-dist-pill ${item.isWithinNearbyRadius ? 'nearby' : ''}`}
               data-testid={`product-distance-${item.itemId}`}
             >
               📍 {formatDistanceKmLabel(item.distanceKm)}
             </span>
-          )}
-          {showStockBadge && stock.count !== null && (
-            <span
-              className={`qc-stock-pill ${
-                stock.isOutOfStock ? 'out' : stock.isLowStock ? 'low' : 'ok'
-              }`}
-              data-testid={`product-stock-${item.itemId}`}
-            >
-              {stock.label}
-            </span>
-          )}
-        </div>
+          </div>
+        )}
         <div className="qc-name">{item.name}</div>
         <div className="qc-unit">{displayDescription || 'Fresh Stock'}</div>
       </div>
