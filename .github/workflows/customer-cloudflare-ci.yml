@@ -169,6 +169,30 @@ jobs:
           NODE
 
 
+      - name: Verify atomic Store rejection and Store approval response truth
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const source = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          const reviewStart = source.indexOf('// ADMIN: STORE PARTNER APPLICATION REVIEW');
+          const reviewEnd = source.indexOf('// ADMIN MUTATIONS: authenticated and D1-backed.', reviewStart);
+          assert.ok(reviewStart >= 0 && reviewEnd > reviewStart, 'Store application review route missing');
+          const review = source.slice(reviewStart, reviewEnd);
+          assert.ok(review.includes('storeStatus:"active",storeApproved:true'), 'Store approval must report real D1 Store state');
+          assert.ok(!review.includes('Admin must still approve the Store profile separately'), 'Store approval response must not contradict the committed approved Store profile');
+          assert.ok(review.includes('store_email_verification_send_failed') && review.includes('resend the code from Store login'), 'Email delivery failure must preserve account activation and explain resend');
+
+          const rejectStart = source.indexOf('if (url.pathname === "/api/store/orders/reject"');
+          const rejectEnd = source.indexOf('// STORE: PRODUCT IMAGE UPLOAD', rejectStart);
+          assert.ok(rejectStart >= 0 && rejectEnd > rejectStart, 'Store order rejection route missing');
+          const reject = source.slice(rejectStart, rejectEnd);
+          assert.ok(reject.includes('env.DB.batch(['), 'Store rejection must update order, event and stock in one D1 batch');
+          assert.ok(reject.includes('STORE_REJECT_STOCK_GUARD'), 'Store rejection must roll back when any order item cannot be restored to catalog stock');
+          assert.ok(reject.includes('COUNT(DISTINCT p.id)') && reject.includes('COUNT(DISTINCT product_id)'), 'Store stock restoration guard must compare all order items to existing Store products');
+          console.log('Store application truthfulness and fail-closed inventory restoration: PASS');
+          NODE
+
       - name: Paytm checksum signature tests
         run: node --test cloudflare-worker/tests/paytm-checksum.test.mjs
 
