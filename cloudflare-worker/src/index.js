@@ -6577,10 +6577,21 @@ if (riderPickupMatch && request.method === "POST") {
       return response({ success: false, message: "4-digit Store pickup code required" }, 400);
     }
     const order = await env.DB.prepare(
-      "SELECT id,status,rider_id,pickup_code_hash FROM orders WHERE id=? AND rider_id=? LIMIT 1"
+      "SELECT o.id,o.status,o.rider_id,o.pickup_code_hash,o.rider_accepted_at," +
+      "s.latitude AS store_latitude,s.longitude AS store_longitude," +
+      "u.current_latitude AS rider_current_latitude,u.current_longitude AS rider_current_longitude," +
+      "rp.last_seen AS gps_last_seen,rp.gps_accuracy " +
+      "FROM orders o JOIN stores s ON s.id=o.store_id " +
+      "JOIN users u ON u.id=o.rider_id AND u.role='rider' " +
+      "LEFT JOIN rider_profiles rp ON rp.rider_id=u.id " +
+      "WHERE o.id=? AND o.rider_id=? LIMIT 1"
     ).bind(orderId, authResult.user.id).first();
     if (!order) return response({ success: false, message: "Order is not assigned to this Rider" }, 403);
+    if (!order.rider_accepted_at) return response({ success: false, message: "Accept this assigned order before pickup" }, 409);
     if (order.status !== "ready_for_pickup") return response({ success: false, message: "Order is not ready for pickup" }, 409);
+    if (!isRiderAtStoreForPickup(order)) {
+      return response({ success: false, code: "RIDER_NOT_AT_STORE", message: "Reach within 150 metres of the Store with a fresh GPS fix (accuracy 50m or better) before pickup verification." }, 403);
+    }
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
     const nowMs = Date.now();
