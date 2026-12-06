@@ -3794,31 +3794,67 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can update orders" },403);
-    const order = await env.DB.prepare("SELECT id, status FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    const order = await env.DB.prepare("SELECT id,status,pickup_code_hash FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
     const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
       (order.status === "confirmed" && nextStatus === "preparing");
     if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
     const now = new Date().toISOString();
     const eventId = crypto.randomUUID();
-    // Update the order and append its audit event in one atomic D1 batch.
-    const results = await env.DB.batch([
-      env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?")
-        .bind(nextStatus, now, orderId, store.id, order.status),
+    // Store acceptance issues the one-time code immediately. Only its hash is
+    // stored on the order; the encrypted envelope allows Store/Rider retrieval
+    // under their own role-specific authorization and geofence checks.
+    const issuePickupCode = nextStatus === "confirmed" && !order.pickup_code_hash;
+    const pickupCode = issuePickupCode
+      ? String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000)
+      : null;
+    const pickupCodeHash = pickupCode ? await sha256Hex(pickupCode) : null;
+    const pickupEnvelope = pickupCode
+      ? await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode)
+      : null;
+    const statements = [
+      env.DB.prepare("UPDATE orders SET status=?,pickup_code_hash=CASE WHEN ?=1 THEN ? ELSE pickup_code_hash END,updated_at=? WHERE id=? AND store_id=? AND status=?")
+        .bind(nextStatus, issuePickupCode ? 1 : 0, pickupCodeHash, now, orderId, store.id, order.status),
       env.DB.prepare(`
         INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at)
         SELECT ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (
           SELECT 1 FROM orders WHERE id = ? AND store_id = ? AND status = ? AND updated_at = ?
         )
-      `).bind(eventId, orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now,
-        orderId, store.id, nextStatus, now)
-    ]);
-    if (Number(results[0]?.meta?.changes || 0) !== 1 || Number(results[1]?.meta?.changes || 0) !== 1) {
+      `).bind(eventId, orderId, authResult.user.id, order.status, nextStatus,
+        issuePickupCode ? "Store accepted order and issued encrypted one-time pickup code" : "Store updated order status",
+        now, orderId, store.id, nextStatus, now)
+    ];
+    if (pickupEnvelope) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now));
+    }
+    const results = await env.DB.batch(statements);
+    if (Number(results[0]?.meta?.changes || 0) !== 1 ||
+        Number(results[1]?.meta?.changes || 0) !== 1 ||
+        (pickupEnvelope && Number(results[2]?.meta?.changes || 0) !== 1)) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
     const dispatchResult = await dispatchUnassignedOrders(env);
-    return response({ success: true, order_id: orderId, status: nextStatus, autoAssignedCount: dispatchResult.assignedCount });
+    const assignment = await env.DB.prepare(
+      "SELECT o.rider_id,o.rider_accepted_at,u.name AS rider_name,u.phone AS rider_phone " +
+      "FROM orders o LEFT JOIN users u ON u.id=o.rider_id WHERE o.id=? AND o.store_id=? LIMIT 1"
+    ).bind(orderId, store.id).first();
+    return response({
+      success: true,
+      order_id: orderId,
+      status: nextStatus,
+      pickup_code: pickupCode,
+      rider: assignment?.rider_id ? {
+        id: assignment.rider_id,
+        name: assignment.rider_name || "Assigned Rider",
+        phone: assignment.rider_phone || "",
+        accepted: !!assignment.rider_accepted_at
+      } : null,
+      autoAssignedCount: dispatchResult.assignedCount
+    });
   } catch {
     return response({ success: false, message: "Could not update order status; no partial change was committed" }, 500);
   }
