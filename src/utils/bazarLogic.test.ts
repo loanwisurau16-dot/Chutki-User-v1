@@ -7,6 +7,7 @@ import {
   buildOrderStatusTimeline,
   buildShareCartUrl,
   calculateCheckoutSummary,
+  calculateStoreDiscounts,
   calculateDistanceKm,
   calculateOrderCashback,
   computeDeliveryCountdown,
@@ -884,4 +885,28 @@ test('prioritizes stores and products within 5km first on Home and Search lists 
   );
 });
 
-
+test('calculates Store-wide discounts with paise precision instead of whole-rupee rounding', () => {
+  const grouped = [
+    {
+      storeId: 'store-cent-test',
+      storeName: 'Precision Store',
+      items: [],
+      subtotal: 3.09,
+      isClosed: false,
+    },
+    {
+      storeId: 'store-threshold-test',
+      storeName: 'Threshold Store',
+      items: [],
+      subtotal: 99.99,
+      isClosed: false,
+    },
+  ];
+  const stores: Record<string, Store> = {
+    'store-cent-test': { storeDiscountPercent: 5, storeDiscountMinOrder: 0 },
+    'store-threshold-test': { storeDiscountPercent: 10, storeDiscountMinOrder: 100 },
+  };
+  // ₹3.09 × 5% = 15.45 paise, rounded to ₹0.15.
+  // The second Store is under its ₹100 minimum and gets no discount.
+  assert.equal(calculateStoreDiscounts(grouped, stores), 0.15);
+});
