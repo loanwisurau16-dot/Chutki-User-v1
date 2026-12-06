@@ -795,13 +795,20 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
   }
 }
 
-async function makeToken(user, secret) {
+const ACCESS_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
+
+async function makeToken(user, secret, sessionIssuedAt = Math.floor(Date.now() / 1000)) {
+  const now = Math.floor(Date.now() / 1000);
+  const issuedAt = Number(sessionIssuedAt) || now;
   const header = b64(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
   const payload = b64(encoder.encode(JSON.stringify({
     sub: user.id,
     role: user.role,
     tv: Number(user.token_version || 0),
-    exp: Math.floor(Date.now() / 1000) + 7200
+    iat: issuedAt,
+    max_exp: issuedAt + SESSION_MAX_AGE_SECONDS,
+    exp: now + ACCESS_TOKEN_TTL_SECONDS
   })));
 
   const input = header + "." + payload;
@@ -819,7 +826,7 @@ async function makeToken(user, secret) {
   return input + "." + b64(new Uint8Array(signature));
 }
 
-async function verifyToken(token, secret) {
+async function verifyToken(token, secret, allowExpired = false) {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
@@ -843,7 +850,7 @@ async function verifyToken(token, secret) {
     const payload = JSON.parse(new TextDecoder().decode(unb64(parts[1])));
 
     if (!payload.sub || !payload.exp ||
-        payload.exp <= Math.floor(Date.now() / 1000)) {
+        (!allowExpired && payload.exp <= Math.floor(Date.now() / 1000))) {
       return null;
     }
 
@@ -1572,7 +1579,7 @@ export default {
         return response({
           success: true,
           token,
-          expiresIn: 7200,
+          expiresIn: ACCESS_TOKEN_TTL_SECONDS,\n          sessionMaxAge: SESSION_MAX_AGE_SECONDS,
           user: {
             id: user.id,
             uid: user.id,
@@ -2014,6 +2021,53 @@ export default {
   });
  }
 
+
+    // AUTHENTICATED SESSION REFRESH: accept an expired but correctly signed access token,
+    // then reissue a fresh short-lived token without prompting for credentials. Password reset,
+    // Admin revocation and logout still invalidate refresh because token_version must match.
+    if (url.pathname === "/api/auth/refresh" && request.method === "POST") {
+      const auth = request.headers.get("Authorization") || "";
+      if (!auth.startsWith("Bearer ")) {
+        return response({ success:false, code:"SESSION_REAUTH_REQUIRED", message:"Sign in again to continue." },401);
+      }
+      const payload = await verifyToken(auth.slice(7), env.JWT_SECRET, true);
+      if (!payload) {
+        return response({ success:false, code:"SESSION_REAUTH_REQUIRED", message:"This session cannot be renewed. Sign in again." },401);
+      }
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      // Legacy app tokens had a 2-hour lifetime and no iat/max_exp fields.
+      // Their original issue time is safely reconstructed from the signed expiry.
+      const issuedAt = Number(payload.iat) || (Number(payload.exp) - 7200);
+      const maxExpiry = Number(payload.max_exp) || (issuedAt + SESSION_MAX_AGE_SECONDS);
+      if (!Number.isFinite(issuedAt) || issuedAt <= 0 ||
+          !Number.isFinite(maxExpiry) || maxExpiry <= nowSeconds ||
+          issuedAt > nowSeconds + 300 || maxExpiry - issuedAt > SESSION_MAX_AGE_SECONDS + 300) {
+        return response({ success:false, code:"SESSION_REAUTH_REQUIRED", message:"Your long-term session has ended. Sign in again." },401);
+      }
+      const user = await env.DB.prepare(
+        "SELECT id,name,email,phone,role,status,token_version,email_verification_required,email_verified_at FROM users WHERE id=? LIMIT 1"
+      ).bind(payload.sub).first();
+      if (!user || user.status !== "active") {
+        return response({ success:false, code:"ACCOUNT_INACTIVE", message:"This account is not active." },403);
+      }
+      if (String(user.role || "").toLowerCase() !== String(payload.role || "").toLowerCase() ||
+          Number(payload.tv || 0) !== Number(user.token_version || 0)) {
+        return response({ success:false, code:"TOKEN_REVOKED", message:"This session was revoked. Sign in again." },401);
+      }
+      const role = String(user.role || "").toLowerCase();
+      if ((role === "rider" || role === "store") &&
+          (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at)) {
+        return response({ success:false, code:"EMAIL_VERIFICATION_REQUIRED", message:"Verify your email before continuing." },403);
+      }
+      const token = await makeToken(user, env.JWT_SECRET, issuedAt);
+      return response({
+        success:true,
+        token,
+        expiresIn:ACCESS_TOKEN_TTL_SECONDS,
+        sessionMaxAge:Math.max(0,maxExpiry-nowSeconds),
+        user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:user.role}
+      });
+    }
 
     // AUTHENTICATED LOGOUT: revoke all JWTs issued to this user by advancing token_version.
     // The current token is checked before incrementing; all existing sessions then fail closed.
