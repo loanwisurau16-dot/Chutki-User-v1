@@ -5691,7 +5691,18 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
             u.email_verification_required, u.email_verified_at,
             u.current_latitude, u.current_longitude, u.created_at,
             rp.vehicle_type, rp.vehicle_number, rp.upi_id,
-            rp.approved, rp.online, rp.suspended, rp.admin_note,
+            rp.approved, rp.suspended, rp.admin_note, rp.last_seen,
+            CASE
+              WHEN COALESCE(rp.online,0)=1
+                AND rp.last_seen IS NOT NULL
+                AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+                AND u.status='active'
+                AND u.email_verified_at IS NOT NULL
+                AND COALESCE(u.email_verification_required,0)=0
+                AND COALESCE(rp.approved,0)=1
+                AND COALESCE(rp.suspended,0)=0
+              THEN 1 ELSE 0
+            END AS online,
             rp.rating_avg, rp.rating_count, rp.kyc_status,
             rp.cod_review_flagged, rp.cod_assignment_restricted, rp.cod_limit_breaches,
             rp.last_cod_breach_at, rp.cod_restriction_reason, rp.cod_auto_cleared_at, rp.cod_settlement_verified_at,
@@ -5925,7 +5936,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         rows.push(o);
       }
       const lat=Number(b.fallbackLat),lng=Number(b.fallbackLng);
-      const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
+      const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND rp.last_seen IS NOT NULL AND datetime(rp.last_seen)>=datetime('now','-30 seconds') AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
       const distance=(x,y)=>{const rad=v=>v*Math.PI/180,dl=rad(x.lat-lat),dn=rad(x.lng-lng),h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(x.lat))*Math.sin(dn/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
       let next=null;
       if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180){
@@ -5936,7 +5947,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const now=new Date().toISOString();
       const reason=String(b.reason||"Rider passed trip").slice(0,200);
       const statements=rows.map(o=>env.DB.prepare(
-        "UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND status=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
+        "UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND status=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND rp.last_seen IS NOT NULL AND datetime(rp.last_seen)>=datetime('now','-30 seconds') AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
       ).bind(next.id,now,o.id,a.user.id,o.status,next.id));
       const idSlots=rows.map(()=>"?").join(",");
       statements.push(env.DB.prepare(
