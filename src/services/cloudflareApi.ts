@@ -175,29 +175,161 @@ export const cloudflareSession = {
   },
 };
 
+type CloudflareResponse = {
+  success?: boolean;
+  message?: string;
+  error?: string;
+  code?: string;
+  token?: string;
+};
+
+const PUBLIC_AUTH_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/verify-email",
+  "/api/auth/google",
+  "/api/auth/forgot-password",
+  "/api/auth/resend-verification",
+  "/api/auth/reset-password",
+]);
+
+let customerRefreshInFlight: {
+  token: string;
+  uid: string;
+  promise: Promise<string>;
+} | null = null;
+let lastCustomerRefresh: { from: string; to: string; uid: string } | null = null;
+
+function notifyCustomerSessionExpired(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("chutki-customer-session-expired"));
+  }
+}
+
+async function refreshCustomerSession(staleToken: string, uid: string): Promise<string> {
+  const currentToken = cloudflareSession.getToken();
+  const currentUser = cloudflareSession.getUser();
+  if (!currentToken || currentUser?.uid !== uid) {
+    throw new CloudflareApiError("Customer session changed. Please retry.", 0);
+  }
+  if (currentToken !== staleToken) {
+    if (
+      lastCustomerRefresh?.from === staleToken &&
+      lastCustomerRefresh.to === currentToken &&
+      lastCustomerRefresh.uid === uid
+    ) return currentToken;
+    throw new CloudflareApiError("Customer session changed. Please retry.", 0);
+  }
+  if (customerRefreshInFlight?.token === staleToken && customerRefreshInFlight.uid === uid) {
+    return customerRefreshInFlight.promise;
+  }
+
+  const promise = (async () => {
+    let response: Response;
+    try {
+      response = await fetch(`${apiBase()}/api/auth/refresh`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staleToken}`,
+        },
+        body: "{}",
+        cache: "no-store",
+      });
+    } catch {
+      throw new CloudflareApiError("Session renewal could not reach Cloudflare. Check your network.", 0);
+    }
+
+    const payload = await response.json().catch(() => ({})) as CloudflareResponse;
+    if (!response.ok || !payload.token) {
+      throw new CloudflareApiError(
+        payload.message || payload.error || `Session renewal failed (${response.status})`,
+        response.status,
+      );
+    }
+
+    // Do not let a late refresh overwrite a newer login or resurrect a signed-out session.
+    const latestUser = cloudflareSession.getUser();
+    if (cloudflareSession.getToken() !== staleToken || latestUser?.uid !== uid) {
+      throw new CloudflareApiError("Customer session changed during renewal. Please retry.", 0);
+    }
+    cloudflareSession.set(payload.token, latestUser);
+    lastCustomerRefresh = { from: staleToken, to: payload.token, uid };
+    return payload.token;
+  })();
+
+  customerRefreshInFlight = { token: staleToken, uid, promise };
+  try {
+    return await promise;
+  } finally {
+    if (customerRefreshInFlight?.promise === promise) customerRefreshInFlight = null;
+  }
+}
+
+async function readCloudflarePayload(response: Response): Promise<CloudflareResponse> {
+  return await response.json().catch(() => ({})) as CloudflareResponse;
+}
+
 export async function cloudflareRequest<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const isPublicAuthRequest = PUBLIC_AUTH_PATHS.has(path);
+  const token = isPublicAuthRequest ? "" : cloudflareSession.getToken();
+  const requestUser = token ? cloudflareSession.getUser() : null;
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
   if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const token = cloudflareSession.getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  let response: Response;
-  try {
-    response = await fetch(`${apiBase()}${path}`, { ...options, headers, cache: path === "/api/customer/bootstrap" ? "no-store" : options.cache });
-  } catch {
-    throw new CloudflareApiError("Cloudflare API se connection nahi ho paya. Network check karein.", 0);
-  }
-  const payload = await response.json().catch(() => ({})) as {
-    success?: boolean;
-    message?: string;
-    error?: string;
+  const send = async (accessToken: string): Promise<Response> => {
+    const requestHeaders = new Headers(headers);
+    if (accessToken) requestHeaders.set("Authorization", `Bearer ${accessToken}`);
+    else requestHeaders.delete("Authorization");
+    try {
+      return await fetch(`${apiBase()}${path}`, {
+        ...options,
+        headers: requestHeaders,
+        cache: path === "/api/customer/bootstrap" ? "no-store" : options.cache,
+      });
+    } catch {
+      throw new CloudflareApiError("Cloudflare API se connection nahi ho paya. Network check karein.", 0);
+    }
   };
+
+  let activeToken = token;
+  let response = await send(activeToken);
+  let payload = await readCloudflarePayload(response);
+
+  if (response.status === 401 && token && requestUser?.uid) {
+    try {
+      activeToken = await refreshCustomerSession(token, requestUser.uid);
+      response = await send(activeToken);
+      payload = await readCloudflarePayload(response);
+    } catch (refreshError) {
+      if (
+        refreshError instanceof CloudflareApiError &&
+        (refreshError.status === 401 || refreshError.status === 403) &&
+        cloudflareSession.getToken() === token &&
+        cloudflareSession.getUser()?.uid === requestUser.uid
+      ) {
+        cloudflareSession.clear();
+        notifyCustomerSessionExpired();
+      }
+      throw refreshError;
+    }
+  }
+
   if (!response.ok || payload.success === false) {
-    if (response.status === 401) cloudflareSession.clear();
+    if (
+      response.status === 401 &&
+      activeToken &&
+      cloudflareSession.getToken() === activeToken &&
+      cloudflareSession.getUser()?.uid === requestUser?.uid
+    ) {
+      cloudflareSession.clear();
+      notifyCustomerSessionExpired();
+    }
     throw new CloudflareApiError(payload.message || payload.error || `Request failed (${response.status})`, response.status);
   }
   return payload as T;
