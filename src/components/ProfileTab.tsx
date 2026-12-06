@@ -157,6 +157,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       {/* CHUTKI PLUS MEMBERSHIP CARD */}
       {allowChutkiPlus && (
         <div
+          id="profile-chutki-plus-card"
           className={`chutki-plus-card ${isPlusActive ? 'active' : ''}`}
           data-testid="profile-chutki-plus-card"
         >
@@ -190,7 +191,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       )}
 
       {/* PUSH NOTIFICATIONS & NATIVE APP INSTALL CARD */}
-      <div
+      <div id="profile-push-card"
         style={{
           background: '#fff',
           border: '1px solid var(--border)',
@@ -278,6 +279,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       </div>
 
       <div
+        id="profile-form-card"
         style={{
           background: '#ffffff',
           border: '1px solid var(--border)',
@@ -356,7 +358,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       </div>
 
       {/* HELPLINE & FEEDBACK CARD */}
-      <div
+      <div id="profile-help-card"
         style={{
           background: '#fff',
           border: '1px solid var(--border)',
