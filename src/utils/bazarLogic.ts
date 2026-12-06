@@ -624,7 +624,8 @@ export function calculateStoreDiscounts(
     const pct = Number(st.storeDiscountPercent || 0);
     const minOrd = Number(st.storeDiscountMinOrder || 0);
     if (pct > 0 && grp.subtotal >= minOrd) {
-      totalStoreDiscount += Math.round((grp.subtotal * pct) / 100);
+      // Store subtotals are rupees; preserve paise precision like the Worker.
+      totalStoreDiscount += Math.round(grp.subtotal * pct) / 100;
     }
   });
   return totalStoreDiscount;
