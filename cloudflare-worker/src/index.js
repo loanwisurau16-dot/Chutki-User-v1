@@ -5302,10 +5302,13 @@ if (
         const action = String(body.action || "").toLowerCase();
         if (!id || !["acknowledge", "resolve", "false_alarm"].includes(action)) return response({ success: false, message: "Invalid SOS review request" }, 400);
         const now = new Date().toISOString();
-        const status = action === "acknowledge" ? "acknowledged" : action === "resolve" ? "resolved" : "false_alarm";
-        const update = await env.DB.prepare(`UPDATE rider_sos_events SET status = ?, acknowledged_by = CASE WHEN ? = 'acknowledged' THEN ? ELSE acknowledged_by END, acknowledged_at = CASE WHEN ? = 'acknowledged' THEN ? ELSE acknowledged_at END, resolved_at = CASE WHEN ? IN ('resolved','false_alarm') THEN ? ELSE resolved_at END WHERE id = ? AND status IN ('open','acknowledged')`).bind(status, status, authResult.user.id, status, now, status, now, id).run();
+        // D1 only permits open/acknowledged/resolved/cancelled; false alarms map to cancelled.
+        const status = action === "acknowledge" ? "acknowledged" : action === "resolve" ? "resolved" : "cancelled";
+        const update = await env.DB.prepare(`UPDATE rider_sos_events SET status = ?, acknowledged_by = CASE WHEN ? = 'acknowledged' THEN ? ELSE acknowledged_by END, acknowledged_at = CASE WHEN ? = 'acknowledged' THEN ? ELSE acknowledged_at END, resolved_at = CASE WHEN ? IN ('resolved','cancelled') THEN ? ELSE resolved_at END, updated_at = ? WHERE id = ? AND status IN ('open','acknowledged')`).bind(status, status, authResult.user.id, status, now, status, now, now, id).run();
         if (update.meta.changes !== 1) return response({ success: false, message: "SOS event not found or already closed" }, 409);
-        return response({ success: true, message: `SOS marked ${status}` });
+        await env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)")
+          .bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "RIDER_SOS_" + action.toUpperCase(), "rider_sos", id, JSON.stringify({ status, action }), now).run();
+        return response({ success: true, status, action, message: action === "false_alarm" ? "SOS marked as false alarm" : `SOS marked ${status}` });
       } catch (error) {
         return response({ success: false, message: "Could not review SOS event" }, 500);
       }
@@ -5716,6 +5719,111 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         return response({ success: true, count: (result.results || []).length, riders: result.results || [] });
       } catch (error) {
         return response({ success: false, message: "Could not fetch riders" }, 500);
+      }
+    }
+
+    // ADMIN: RIDER KYC REVIEW QUEUE. Photos are returned only for a selected Rider.
+    if (url.pathname === "/api/admin/rider-kyc" && ["GET", "POST"].includes(request.method)) {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["admin"]);
+      if (roleError) return roleError;
+
+      try {
+        if (request.method === "GET") {
+          const riderId = String(url.searchParams.get("rider_id") || "").trim();
+          if (riderId) {
+            const submission = await env.DB.prepare(`
+              SELECT k.*,u.name AS rider_name,u.email AS rider_email,u.phone AS rider_phone,
+                rp.vehicle_type,rp.vehicle_number,rp.approved AS rider_approved,
+                rp.suspended AS rider_suspended,rp.kyc_status AS profile_kyc_status
+              FROM rider_kyc_submissions k
+              JOIN users u ON u.id=k.rider_id
+              LEFT JOIN rider_profiles rp ON rp.rider_id=k.rider_id
+              WHERE k.rider_id=? LIMIT 1
+            `).bind(riderId).first();
+            if (!submission) return response({ success: false, message: "KYC submission not found" }, 404);
+            return response({ success: true, submission });
+          }
+          const result = await env.DB.prepare(`
+            SELECT k.id,k.rider_id,k.license_number,k.vehicle_reg_number,k.id_last4,
+              k.emergency_contact_name,k.emergency_contact_phone,k.status,k.admin_note,
+              k.submitted_at,k.updated_at,u.name AS rider_name,u.email AS rider_email,
+              u.phone AS rider_phone,rp.vehicle_type,rp.vehicle_number,
+              rp.approved AS rider_approved,rp.suspended AS rider_suspended,
+              rp.kyc_status AS profile_kyc_status
+            FROM rider_kyc_submissions k
+            JOIN users u ON u.id=k.rider_id
+            LEFT JOIN rider_profiles rp ON rp.rider_id=k.rider_id
+            ORDER BY CASE k.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END,
+              k.submitted_at DESC LIMIT 250
+          `).all();
+          return response({ success: true, submissions: result.results || [] });
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const riderId = String(body.riderId || body.rider_id || "").trim();
+        const decision = String(body.decision || "").trim().toLowerCase();
+        const adminNote = String(body.adminNote || body.admin_note || "").trim().slice(0, 1000);
+        if (!riderId || riderId.length > 100 || !["approve", "reject"].includes(decision)) {
+          return response({ success: false, message: "Rider ID and a valid KYC decision are required" }, 400);
+        }
+        if (decision === "reject" && adminNote.length < 8) {
+          return response({ success: false, message: "Add a clear rejection reason of at least 8 characters" }, 400);
+        }
+
+        const now = new Date().toISOString();
+        const nextStatus = decision === "approve" ? "approved" : "rejected";
+        const result = await env.DB.batch([
+          env.DB.prepare(`
+            UPDATE rider_kyc_submissions SET status=?,admin_note=?,updated_at=?
+            WHERE rider_id=? AND status='pending'
+              AND EXISTS(SELECT 1 FROM rider_profiles WHERE rider_id=?)
+          `).bind(nextStatus, adminNote || null, now, riderId, riderId),
+          env.DB.prepare(`
+            UPDATE rider_profiles SET kyc_status=?,updated_at=?
+            WHERE rider_id=? AND EXISTS(
+              SELECT 1 FROM rider_kyc_submissions WHERE rider_id=? AND status=?
+            )
+          `).bind(nextStatus, now, riderId, riderId, nextStatus),
+          env.DB.prepare(`
+            INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at)
+            SELECT ?,?,?,?,?,?,?,?
+            WHERE EXISTS(
+              SELECT 1 FROM rider_kyc_submissions WHERE rider_id=? AND status=? AND updated_at=?
+            )
+          `).bind(
+            crypto.randomUUID(), authResult.user.id, authResult.user.email || "",
+            "RIDER_KYC_" + decision.toUpperCase(), "rider_kyc", riderId,
+            JSON.stringify({ decision, adminNote }), now, riderId, nextStatus, now
+          )
+        ]);
+        if (result[0]?.meta?.changes !== 1 || result[1]?.meta?.changes !== 1) {
+          return response({ success: false, message: "Pending KYC submission not found or already reviewed; refresh the queue" }, 409);
+        }
+        return response({ success: true, riderId, status: nextStatus, reviewedAt: now });
+      } catch (error) {
+        return response({ success: false, message: "Could not process Rider KYC review" }, 500);
+      }
+    }
+
+    // ADMIN: RIDER OPERATIONAL SECURITY EVENTS (read-only).
+    if (url.pathname === "/api/admin/rider-security-logs" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["admin"]);
+      if (roleError) return roleError;
+      try {
+        const result = await env.DB.prepare(`
+          SELECT l.id,l.rider_id,l.order_id,l.event_type,l.attempted_action,l.result,l.created_at,
+            u.name AS rider_name,u.phone AS rider_phone
+          FROM rider_security_logs l
+          LEFT JOIN users u ON u.id=l.rider_id
+          ORDER BY l.created_at DESC LIMIT 250
+        `).all();
+        return response({ success: true, logs: result.results || [] });
+      } catch (error) {
+        return response({ success: false, message: "Could not load Rider security events" }, 500);
       }
     }
 
