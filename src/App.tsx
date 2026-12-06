@@ -196,6 +196,7 @@ export default function App() {
   const [currentCategoryFilter, setCurrentCategoryFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
 
   // Cart & modals
   const [cartItems, setCartItems] = useState<CartItem[]>(loadSavedCart);
@@ -2392,7 +2393,7 @@ export default function App() {
         {/* HEADER */}
         <header className="app-header">
           <div className="header-top-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+            <div className="header-brand-wrap" style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
               <button
                 type="button"
                 aria-label={`${appBrandName} Home`}
@@ -2454,74 +2455,27 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-              <button
-                type="button"
-                className="header-icon-btn"
-                aria-label="My Favorites"
-                onClick={() => {
-                  triggerHaptic('tap');
-                  setCurrentCategoryFilter('FAVORITES');
-                  switchNav('home');
-                }}
-                title="My Favorites"
-              >
-                <i
-                  className="fa-solid fa-heart"
-                  style={{ color: 'var(--danger)' }}
-                />
-                {favCount > 0 && (
-                  <span className="fav-dot-count" id="header-fav-count">
-                    {favCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                className="header-icon-btn"
-                aria-label="Push Notifications"
-                onClick={() => {
-                  triggerHaptic('tap');
-                  setIsInboxOpen(true);
-                  window.history.pushState({ modal: 'inbox' }, '');
-                }}
-                title="Notifications"
-              >
-                <i
-                  className="fa-solid fa-bell"
-                  style={{
-                    color:
-                      pushPermission === 'granted'
-                        ? 'var(--brand-green)'
-                        : '#475569',
-                  }}
-                />
-                {unreadCount > 0 && (
-                  <span className="fav-dot-count">{unreadCount}</span>
-                )}
-              </button>
-              <button
-                type="button"
-                className="header-icon-btn"
-                aria-label="My Wallet"
-                onClick={() => switchNav('wallet', true, true)}
-                title="My Wallet"
-              >
-                <i
-                  className="fa-solid fa-wallet"
-                  style={{ color: 'var(--brand-green)' }}
-                />
-              </button>
-              <button
-                type="button"
-                className="header-icon-btn"
-                aria-label="My Profile"
-                onClick={() => switchNav('profile', true, true)}
-                title="My Profile"
-              >
-                <i className="fa-solid fa-user" />
-              </button>
-            </div>
+            <button
+              type="button"
+              className="header-menu-btn"
+              id="customer-main-menu-btn"
+              aria-label={isMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-haspopup="dialog"
+              aria-expanded={isMenuOpen}
+              aria-controls="customer-navigation-drawer"
+              onClick={() => {
+                triggerHaptic('tap');
+                setIsMenuOpen((open) => !open);
+              }}
+              title="Menu"
+            >
+              <i className={isMenuOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-bars'} />
+              {unreadCount > 0 && (
+                <span className="header-menu-count" aria-label={unreadCount + ' unread notifications'}>
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="quick-search-wrap">
@@ -2558,6 +2512,191 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {isMenuOpen && (
+          <div
+            className="customer-menu-backdrop"
+            role="presentation"
+            onClick={() => setIsMenuOpen(false)}
+          >
+            <aside
+              className="customer-menu-drawer"
+              id="customer-navigation-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="customer-menu-title"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="customer-menu-header">
+                <div className="customer-menu-brand">
+                  <strong id="customer-menu-title">{appBrandName} Menu</strong>
+                  <span>Hi, {customerProfile?.name || currentUser?.displayName || 'Customer'}</span>
+                </div>
+                <button
+                  type="button"
+                  className="customer-menu-close"
+                  aria-label="Close navigation menu"
+                  onClick={() => setIsMenuOpen(false)}
+                >
+                  <i className="fa-solid fa-xmark" />
+                </button>
+              </div>
+
+              <div className="customer-menu-wallet">
+                <div>
+                  <span>Wallet Balance</span>
+                  <strong>₹{Number(customerProfile?.walletBalance || 0).toFixed(0)}</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    switchNav('wallet', true, true);
+                  }}
+                >
+                  View Wallet <i className="fa-solid fa-arrow-right" />
+                </button>
+              </div>
+
+              <section className="customer-menu-section" aria-label="Browse categories">
+                <h3><i className="fa-solid fa-store" /> Browse</h3>
+                <div className="customer-menu-category-list">
+                  {categories.map((cat) => (
+                    <button
+                      type="button"
+                      key={cat.id}
+                      className={'customer-menu-item' + (currentCategoryFilter === cat.id && activeTab === 'home' ? ' active' : '')}
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        setCurrentCategoryFilter(cat.id);
+                        setIsMenuOpen(false);
+                        switchNav('home', true, true);
+                      }}
+                    >
+                      <span className="customer-menu-item-label">
+                        <span className="customer-menu-emoji">{cat.icon || '🛒'}</span>
+                        {cat.name}
+                      </span>
+                      {currentCategoryFilter === cat.id && activeTab === 'home' && (
+                        <i className="fa-solid fa-check" aria-label="Selected" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="customer-menu-section" aria-label="My activity">
+                <h3><i className="fa-solid fa-bag-shopping" /> My Activity</h3>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  if (totalCartCount > 0) {
+                    setIsCheckoutOpen(true);
+                    window.history.pushState({ modal: 'checkout' }, '');
+                  } else {
+                    switchNav('home');
+                    showToast('Your cart is empty. Add products to start shopping.', 'info');
+                  }
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-cart-shopping" /> My Cart</span>
+                  <span className="customer-menu-item-meta">{totalCartCount} items</span>
+                </button>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  switchNav('orders', true, true);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-receipt" /> My Orders & Tracking</span>
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  switchNav('wallet', true, true);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-wallet" /> Wallet & Refer Earn</span>
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  setCurrentCategoryFilter('FAVORITES');
+                  switchNav('home', true, true);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-heart" /> Favorites</span>
+                  <span className="customer-menu-item-meta">{favCount}</span>
+                </button>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  triggerHaptic('tap');
+                  setIsInboxOpen(true);
+                  window.history.pushState({ modal: 'inbox' }, '');
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-bell" /> Notifications</span>
+                  {unreadCount > 0 && <span className="customer-menu-unread">{unreadCount > 99 ? '99+' : unreadCount} new</span>}
+                </button>
+              </section>
+
+              <section className="customer-menu-section" aria-label="Account and help">
+                <h3><i className="fa-solid fa-user-circle" /> Account & Help</h3>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  switchNav('profile', true, true);
+                  window.setTimeout(() => document.getElementById('profile-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-user" /> My Profile & Delivery Address</span>
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+                {allowChutkiPlus && (
+                  <button type="button" className="customer-menu-item" onClick={() => {
+                    setIsMenuOpen(false);
+                    switchNav('profile', true, true);
+                    window.setTimeout(() => document.getElementById('profile-chutki-plus-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+                  }}>
+                    <span className="customer-menu-item-label"><span aria-hidden="true">👑</span> Chutki Plus Membership</span>
+                    <span className="customer-menu-item-meta">{isPlusActive ? 'ACTIVE' : '₹' + plusPlanPrice}</span>
+                  </button>
+                )}
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  switchNav('profile', true, true);
+                  window.setTimeout(() => document.getElementById('profile-push-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-mobile-screen-button" /> App & Notification Settings</span>
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  switchNav('profile', true, true);
+                  window.setTimeout(() => document.getElementById('profile-help-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-headset" /> Help & Support</span>
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+                <button type="button" className="customer-menu-item" onClick={() => {
+                  setIsMenuOpen(false);
+                  switchNav('profile', true, true);
+                  window.setTimeout(() => document.getElementById('profile-help-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+                  window.setTimeout(() => {
+                    setIsFeedbackOpen(true);
+                    window.history.pushState({ modal: 'feedback' }, '');
+                  }, 180);
+                }}>
+                  <span className="customer-menu-item-label"><i className="fa-solid fa-message" /> Report an Issue / Feedback</span>
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+              </section>
+
+              <button
+                type="button"
+                className="customer-menu-signout"
+                onClick={() => {
+                  setIsMenuOpen(false);
+                  handleLogout();
+                }}
+              >
+                <i className="fa-solid fa-right-from-bracket" /> Sign Out
+              </button>
+              <p className="customer-menu-footer">{appBrandName} • Fresh essentials, delivered fast</p>
+            </aside>
+          </div>
+        )}
 
         {/* DYNAMIC CATEGORY STRIP */}
         <div className="categories-circular-strip" id="categories-strip">
