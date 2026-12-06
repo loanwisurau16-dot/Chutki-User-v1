@@ -2093,12 +2093,29 @@ export default {
     // Catalog browsing is public; customer-specific profile, wallet and orders remain authenticated.
     if (url.pathname === "/api/catalog/public" && request.method === "GET") {
       try {
-        const [storesQ, productsQ] = await Promise.all([
+        const [storesQ, productsQ, storeProfileSettingsQ] = await Promise.all([
           env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
-          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved,CASE WHEN p.available=1 AND p.stock>0 THEN 1 ELSE 0 END AS in_stock FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all()
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved,CASE WHEN p.available=1 AND p.stock>0 THEN 1 ELSE 0 END AS in_stock FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
+        const storeProfileSettings = {};
+        for (const row of storeProfileSettingsQ.results || []) {
+          try {
+            const storeId = String(row.path || "").split("/")[1];
+            if (storeId) storeProfileSettings[storeId] = JSON.parse(row.value_json || "{}");
+          } catch {}
+        }
         const stores = {}, menus = {};
-        for (const s of storesQ.results || []) stores[s.id] = { storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended };
+        for (const s of storesQ.results || []) {
+          const profileSettings = storeProfileSettings[s.id] || {};
+          stores[s.id] = {
+            storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
+            phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
+            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended,
+            storeDiscountPercent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
+            storeDiscountMinOrder:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
+          };
+        }
         for (const p of productsQ.results || []) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved,inStock:!!p.in_stock}; }
         return response({success:true,stores,menus});
       } catch (error) {
@@ -2114,7 +2131,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ] = await Promise.all([
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ] = await Promise.all([
           env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
@@ -2127,14 +2144,31 @@ export default {
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first(),
           env.DB.prepare("SELECT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,r.vehicle_type,r.approved,r.online,r.suspended,r.rating_avg,r.rating_count FROM users u JOIN rider_profiles r ON r.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND r.approved=1 AND r.suspended=0").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 300").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'order_meta/%' ORDER BY updated_at DESC LIMIT 1000").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'order_meta/%' ORDER BY updated_at DESC LIMIT 1000").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
         const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+        const storeProfileSettings = {};
+        for (const row of storeProfileSettingsQ.results || []) {
+          try {
+            const storeId = String(row.path || "").split("/")[1];
+            if (storeId) storeProfileSettings[storeId] = JSON.parse(row.value_json || "{}");
+          } catch {}
+        }
         const orderMeta = {};
         for (const m of orderMetaQ.results||[]) { try { orderMeta[m.path.split("/").pop()]=JSON.parse(m.value_json); } catch {} }
         const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {};
-        for (const s of storesQ.results||[]) stores[s.id]={storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended};
+        for (const s of storesQ.results||[]) {
+          const profileSettings = storeProfileSettings[s.id] || {};
+          stores[s.id]={
+            storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
+            phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
+            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended,
+            storeDiscountPercent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
+            storeDiscountMinOrder:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
+          };
+        }
         for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved,inStock:!!p.in_stock}; }
         for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
         for (const o of ordersQ.results||[]) { const meta=orderMeta[o.id]||{}; orders[o.id]={orderId:o.id,batchGroupId:meta.batchGroupId||o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,deliverySlot:o.order_notes||"EXPRESS_15",subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,address:meta.address||profile.address||"",phone:meta.phone||user.phone||"",locationLink:meta.locationLink||"",deliveryOtp:meta.deliveryOtp||"",riderTip:Number(meta.riderTipPaise||0)/100,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""}; }
@@ -2270,6 +2304,24 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
+          const storeProfileSettingsQ = await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500").all();
+          const checkoutStoreSettings = {};
+          for (const row of storeProfileSettingsQ.results || []) {
+            try {
+              const storeId = String(row.path || "").split("/")[1];
+              if (storeId) checkoutStoreSettings[storeId] = JSON.parse(row.value_json || "{}");
+            } catch {}
+          }
+          let totalStoreDiscountPaise = 0;
+          for (const group of groups.values()) {
+            const profileSettings = checkoutStoreSettings[group.storeId] || {};
+            const percent = Math.max(0, Math.min(80, Number(profileSettings.storeDiscountPercent) || 0));
+            const minimumPaise = Math.round(Math.max(0, Math.min(10000, Number(profileSettings.storeDiscountMinOrder) || 0)) * 100);
+            group.storeDiscount = percent > 0 && group.subtotal >= minimumPaise
+              ? Math.min(group.subtotal, Math.round(group.subtotal * percent / 10000))
+              : 0;
+            totalStoreDiscountPaise += group.storeDiscount;
+          }
           actionStage = "checkout:load-settings";
           const [settingRows, publicSettings]=await Promise.all([
             env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
@@ -2294,7 +2346,7 @@ export default {
             couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
           }
           const utr=String(body.utr||"").replace(/\s/g,"");
-          const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
+          const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount-totalStoreDiscountPaise);
           const idempotencyKey=String(body.idempotencyKey||"").trim();
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
           const priorCheckout=await env.DB.prepare("SELECT id,payment_method,transaction_id,total_paise,cashback_paise FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=?").bind(uid,idempotencyKey).first();
@@ -2309,7 +2361,7 @@ export default {
             } catch {}
             return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:mode==="UPI"?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
           }
-          const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
+          const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount-totalStoreDiscountPaise)*Math.max(0,Number(settings.cashbackPercent||5))/100);
           const expected=Number(body.expectedTotalPaise);
           if(Number.isFinite(expected)&&Math.abs(expected-total)>100) return response({success:false,message:"Cart total changed after server price verification. Refresh checkout before paying.",serverTotalPaise:total},409);
           if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
@@ -2357,9 +2409,9 @@ export default {
           for(const [orderIndex,order] of orderRows.entries()) {
             const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
             statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount+order.storeDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
-            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
@@ -2379,7 +2431,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:mode==="UPI"?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:mode==="UPI"?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
@@ -3127,9 +3179,17 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
       }, 404);
     }
 
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1")
+      .bind("store/" + store.id + "/profile_settings").first();
+    let profileSettings = {};
+    try { profileSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
     return response({
       success: true,
-      store: store
+      store: {
+        ...store,
+        store_discount_percent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
+        store_discount_min_order:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
+      }
     });
 
   } catch (error) {
@@ -3187,16 +3247,38 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
       }
     }
 
-    const result = await env.DB.prepare(`
-      UPDATE stores
-      SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
-          cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
-          updated_at = ?
-      WHERE owner_id = ?
-    `).bind(
-      name, address, latitude, longitude, phone || null, cuisine, upiId,
-      hours, imageUrl, locationLink, new Date().toISOString(), authResult.user.id
-    ).run();
+    const settingsPath = "store/" + existingStore.id + "/profile_settings";
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(settingsPath).first();
+    let previousSettings = {};
+    try { previousSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const hasDiscountPercent = Object.prototype.hasOwnProperty.call(body,"store_discount_percent");
+    const hasDiscountMinimum = Object.prototype.hasOwnProperty.call(body,"store_discount_min_order");
+    const storeDiscountPercent = hasDiscountPercent ? Number(body.store_discount_percent) : Number(previousSettings.storeDiscountPercent || 0);
+    const storeDiscountMinOrder = hasDiscountMinimum ? Number(body.store_discount_min_order) : Number(previousSettings.storeDiscountMinOrder || 0);
+    if (!Number.isInteger(storeDiscountPercent) || storeDiscountPercent < 0 || storeDiscountPercent > 80 ||
+        !Number.isFinite(storeDiscountMinOrder) || storeDiscountMinOrder < 0 || storeDiscountMinOrder > 10000) {
+      return response({success:false,message:"Store discount must be 0–80% and minimum order ₹0–₹10,000"},400);
+    }
+    const now = new Date().toISOString();
+    const nextSettings = {
+      ...previousSettings,
+      storeDiscountPercent,
+      storeDiscountMinOrder
+    };
+    await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE stores
+        SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
+            cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
+            updated_at = ?
+        WHERE owner_id = ?
+      `).bind(
+        name, address, latitude, longitude, phone || null, cuisine, upiId,
+        hours, imageUrl, locationLink, now, authResult.user.id
+      ),
+      env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+        .bind(settingsPath,JSON.stringify(nextSettings),authResult.user.id,now,now)
+    ]);
 
     return response({
       success: true,
