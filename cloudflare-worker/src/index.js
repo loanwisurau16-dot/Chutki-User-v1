@@ -1,7 +1,7 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
-import { chooseRiderCandidate, haversineKm, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
+import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
@@ -6237,21 +6237,17 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
         for(const o of orderRows.results||[]){
           const items=await env.DB.prepare("SELECT product_name AS name,quantity AS qty FROM order_items WHERE order_id=?").bind(o.id).all();
           const rawStatus = String(o.status || "").toLowerCase();
-          const lastGpsAt = Date.parse(profile.last_seen || "");
-          const gpsAgeMs = Date.now() - lastGpsAt;
-          const riderLat = profile.current_latitude == null ? Number.NaN : Number(profile.current_latitude);
-          const riderLng = profile.current_longitude == null ? Number.NaN : Number(profile.current_longitude);
-          const storeLat = o.store_latitude == null ? Number.NaN : Number(o.store_latitude);
-          const storeLng = o.store_longitude == null ? Number.NaN : Number(o.store_longitude);
-          const gpsAccuracy = Number(profile.gps_accuracy);
-          const gpsIsFreshAndAccurate = Number(profile.approved) === 1 && Number(profile.online) === 1 && Number(profile.suspended) === 0 && Number.isFinite(gpsAgeMs) && gpsAgeMs >= -5000 &&
-            gpsAgeMs <= 30000 && Number.isFinite(gpsAccuracy) && gpsAccuracy > 0 && gpsAccuracy <= 50 &&
-            Number.isFinite(riderLat) && Math.abs(riderLat) <= 90 &&
-            Number.isFinite(riderLng) && Math.abs(riderLng) <= 180 &&
-            Number.isFinite(storeLat) && Math.abs(storeLat) <= 90 &&
-            Number.isFinite(storeLng) && Math.abs(storeLng) <= 180;
-          const withinStoreGeofence = gpsIsFreshAndAccurate &&
-            haversineKm(riderLat, riderLng, storeLat, storeLng) <= 0.15;
+          const withinStoreGeofence = Number(profile.approved) === 1 &&
+            Number(profile.online) === 1 &&
+            Number(profile.suspended) === 0 &&
+            isWithinStorePickupGeofence({
+              gps_last_seen: profile.last_seen,
+              gps_accuracy: profile.gps_accuracy,
+              rider_current_latitude: profile.current_latitude,
+              rider_current_longitude: profile.current_longitude,
+              store_latitude: o.store_latitude,
+              store_longitude: o.store_longitude
+            });
           const pickupCode = rawStatus === "ready_for_pickup" && !!o.rider_accepted_at &&
             !!o.pickup_code_hash && withinStoreGeofence
             ? await getEncryptedPickupCode(env, o.id, o.pickup_code_hash)
