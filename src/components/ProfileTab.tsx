@@ -467,7 +467,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       </div>
 
       {/* ACCOUNT SECURITY & ANTI-SCAM SHIELD */}
-      <section className="security-shield-card" aria-label="Security and Anti-Scam Protection">
+      <section className="security-shield-card" style={{ display: 'none' }} aria-label="Security and Anti-Scam Protection">
         <div className="security-shield-head">
           <strong>
             <i className="fa-solid fa-shield-halved" aria-hidden="true" />{' '}
@@ -502,7 +502,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         return (
           <section
             className="security-shield-card"
-            style={{ borderColor: deleteStatus.isScheduled ? '#f59e0b' : 'var(--border)' }}
+            style={{ display: 'none', borderColor: deleteStatus.isScheduled ? '#f59e0b' : 'var(--border)' }}
             aria-label="30-Day Data Retention and Privacy"
             data-testid="data-retention-card"
           >
