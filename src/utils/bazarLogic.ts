@@ -823,6 +823,10 @@ export function calculateCheckoutSummary(params: {
       : params.baseDeliveryCharge;
   const activeHandling = params.handlingFee > 0 ? params.handlingFee : 0;
   const riderTip = Math.max(0, Math.round(Number(params.riderTip || 0)));
+  const effectiveCouponDiscount = Math.min(
+    Math.max(0, Number(params.appliedDiscount || 0)),
+    Math.max(0, subtotal - storeDiscount)
+  );
   const netPayable = Math.max(
     1,
     subtotal +
@@ -830,11 +834,11 @@ export function calculateCheckoutSummary(params: {
       activeHandling +
       riderTip -
       storeDiscount -
-      params.appliedDiscount
+      effectiveCouponDiscount
   );
   const cashbackEligible = Math.max(
     0,
-    subtotal - storeDiscount - params.appliedDiscount
+    subtotal - storeDiscount - effectiveCouponDiscount
   );
   const cashbackEarned =
     params.allowCashback === false
