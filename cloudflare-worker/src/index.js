@@ -6239,12 +6239,12 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
           const rawStatus = String(o.status || "").toLowerCase();
           const lastGpsAt = Date.parse(profile.last_seen || "");
           const gpsAgeMs = Date.now() - lastGpsAt;
-          const riderLat = Number(profile.current_latitude);
-          const riderLng = Number(profile.current_longitude);
-          const storeLat = Number(o.store_latitude);
-          const storeLng = Number(o.store_longitude);
+          const riderLat = profile.current_latitude == null ? Number.NaN : Number(profile.current_latitude);
+          const riderLng = profile.current_longitude == null ? Number.NaN : Number(profile.current_longitude);
+          const storeLat = o.store_latitude == null ? Number.NaN : Number(o.store_latitude);
+          const storeLng = o.store_longitude == null ? Number.NaN : Number(o.store_longitude);
           const gpsAccuracy = Number(profile.gps_accuracy);
-          const gpsIsFreshAndAccurate = Number.isFinite(gpsAgeMs) && gpsAgeMs >= -5000 &&
+          const gpsIsFreshAndAccurate = Number(profile.approved) === 1 && Number(profile.online) === 1 && Number(profile.suspended) === 0 && Number.isFinite(gpsAgeMs) && gpsAgeMs >= -5000 &&
             gpsAgeMs <= 30000 && Number.isFinite(gpsAccuracy) && gpsAccuracy > 0 && gpsAccuracy <= 50 &&
             Number.isFinite(riderLat) && Math.abs(riderLat) <= 90 &&
             Number.isFinite(riderLng) && Math.abs(riderLng) <= 180 &&
