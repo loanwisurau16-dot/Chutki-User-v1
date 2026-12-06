@@ -52,6 +52,26 @@ test("Rider dispatch ignores missing or impossible GPS coordinates", () => {
   assert.equal(chooseRiderCandidate({}, []), null);
 });
 
+test("COD restriction blocks COD orders but not verified prepaid orders", () => {
+  const restricted = {
+    id: "cod-restricted",
+    latitude: 26.0,
+    longitude: 90.0,
+    active_order_count: 0,
+    cod_assignment_restricted: 1
+  };
+  const codEligible = chooseRiderCandidate(
+    { store_lat: 26.0, store_lng: 90.0, payment_status: "cod" },
+    [restricted]
+  );
+  const prepaidEligible = chooseRiderCandidate(
+    { store_lat: 26.0, store_lng: 90.0, payment_status: "verified" },
+    [restricted]
+  );
+  assert.equal(codEligible, null);
+  assert.equal(prepaidEligible.id, "cod-restricted");
+});
+
 test("D1 dispatcher gates paid state, Store state, online status and account restrictions", () => {
   const dispatch = section(worker, "async function dispatchUnassignedOrders", "export default {");
   for (const guard of [
@@ -64,7 +84,7 @@ test("D1 dispatcher gates paid state, Store state, online status and account res
     "datetime(rp.last_seen)>=datetime('now','-30 seconds')",
     "u.email_verified_at IS NOT NULL",
     "COALESCE(u.email_verification_required,0)=0",
-    "COALESCE(rp.cod_assignment_restricted,0)=0",
+    "LOWER(?)!='cod' OR COALESCE(rp.cod_assignment_restricted,0)=0",
     "AND rider_id IS NULL"
   ]) assert.ok(dispatch.includes(guard), "Missing dispatch safety guard: " + guard);
 });
