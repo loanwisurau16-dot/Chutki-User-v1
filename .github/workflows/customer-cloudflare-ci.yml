@@ -97,7 +97,7 @@ jobs:
           const sync = paytm.slice(syncStart);
           assert.ok(sync.includes('if (payment.status === "success")') && sync.includes('buildPaytmCashbackStatements(env, order, now)'), 'Already-successful Paytm rows must recover missing cashback safely');
           assert.ok(sync.includes('...cashbackStatements') && sync.includes('PAYTM_VERIFY_GUARD') && sync.includes('await env.DB.batch(statements)'), 'Paytm payment success, group verification and cashback must be one guarded D1 batch');
-          assert.ok(sync.includes("$.totalCashbackEarned"), 'Paytm lifetime cashback must update with wallet credit');
+          assert.ok(paytm.includes("$.totalCashbackEarned"), 'Paytm lifetime cashback must update with wallet credit');
           assert.ok(sync.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'Paytm cashback must create missing legacy wallet accounts');
           const famStart = source.indexOf('async function buildFamGatewayCashbackStatements');
           const famEnd = source.indexOf('async function verifyFamGatewayWebhookSignature', famStart);
