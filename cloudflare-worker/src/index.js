@@ -3653,7 +3653,21 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
         SET stock = stock + COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id=? AND oi.product_id=products.id),0),
             updated_at=?
         WHERE store_id=? AND EXISTS (SELECT 1 FROM order_events WHERE id=?)
-      `).bind(orderId, now, store.id, eventId)
+      `).bind(orderId, now, store.id, eventId),
+      // Fail the D1 batch if any order item cannot be mapped back to this Store's
+      // product catalog. Otherwise rejection would cancel the order but lose stock.
+      env.DB.prepare(`
+        INSERT INTO payments(id,order_id,gateway,amount_paise)
+        SELECT 'STORE_REJECT_STOCK_GUARD',NULL,NULL,NULL
+        WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)
+          AND (
+            (SELECT COUNT(DISTINCT p.id)
+             FROM products p
+             JOIN order_items oi ON oi.product_id=p.id
+             WHERE oi.order_id=? AND p.store_id=?) !=
+            (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id=?)
+          )
+      `).bind(eventId,orderId,store.id,orderId)
     ]);
     if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
@@ -6171,7 +6185,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
       requiresEmailVerification:true,verificationEmailSent,
       message:verificationEmailSent
         ? "Store application approved. Verification code sent; Store profile is activated. The owner must verify the email before Store login."
-        : "Store application approved. Email verification is required; resend the code from Store login. Admin must still approve the Store profile separately."
+        : "Store application approved and profile activated. Email verification is required; resend the code from Store login before signing in."
     });
   } catch {
     return response({ success: false, message: "Could not review Store application" }, 500);
