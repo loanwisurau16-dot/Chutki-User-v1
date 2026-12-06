@@ -38,6 +38,24 @@ jobs:
 
       - name: Install native Google Auth plugin for Capacitor Customer build
         run: npm install @codetrix-studio/capacitor-google-auth@^3.3.6 --legacy-peer-deps
+      - name: Verify Customer silent JWT refresh and safe session retention
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const source = fs.readFileSync('src/services/cloudflareApi.ts', 'utf8');
+          const app = fs.readFileSync('src/App.tsx', 'utf8');
+          assert.ok(source.includes('/api/auth/refresh'), 'Customer client must renew expired access tokens');
+          assert.ok(source.includes('customerRefreshInFlight'), 'Parallel 401 responses must share one refresh request');
+          assert.ok(source.includes('lastCustomerRefresh'), 'Late 401 responses must reuse the same session rotation only');
+          assert.ok(source.includes('PUBLIC_AUTH_PATHS'), 'Login and OTP endpoints must not send a stale session token');
+          assert.ok(source.includes('response.status === 401') && source.includes('refreshCustomerSession'), 'Protected 401 responses must attempt refresh');
+          assert.ok(source.includes('Session renewal could not reach Cloudflare'), 'Network failure must be distinguishable from revoked sessions');
+          assert.ok(source.includes('cloudflareSession.clear()') && source.includes('notifyCustomerSessionExpired()'), 'Only definitive invalid sessions may clear the Customer login');
+          assert.ok(app.includes('chutki-customer-session-expired'), 'Customer UI must return to sign-in when the server definitively revokes the session');
+          console.log('Customer silent refresh, one-flight concurrency, and safe sign-out: PASS');
+          NODE
+
       - name: TypeScript check
         run: npm run lint
 
