@@ -1579,7 +1579,8 @@ export default {
         return response({
           success: true,
           token,
-          expiresIn: ACCESS_TOKEN_TTL_SECONDS,\n          sessionMaxAge: SESSION_MAX_AGE_SECONDS,
+          expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+          sessionMaxAge: SESSION_MAX_AGE_SECONDS,
           user: {
             id: user.id,
             uid: user.id,
@@ -1668,7 +1669,7 @@ export default {
         if (!verifiedUser) return response({success:false,message:"Rider account is not active."},403);
         const token = await makeToken(verifiedUser, env.JWT_SECRET);
         return response({
-          success:true,token,expiresIn:7200,
+          success:true,token,expiresIn:ACCESS_TOKEN_TTL_SECONDS,sessionMaxAge:SESSION_MAX_AGE_SECONDS,
           user:{id:verifiedUser.id,uid:verifiedUser.id,email:verifiedUser.email,name:verifiedUser.name,role:"rider",approved:false}
         });
       } catch {
@@ -1752,7 +1753,7 @@ export default {
         ).bind(account.id).first();
         const token = await makeToken(verifiedUser, env.JWT_SECRET);
         return response({
-          success:true,token,expiresIn:7200,
+          success:true,token,expiresIn:ACCESS_TOKEN_TTL_SECONDS,sessionMaxAge:SESSION_MAX_AGE_SECONDS,
           user:{
             id:verifiedUser.id,uid:verifiedUser.id,email:verifiedUser.email,
             name:verifiedUser.name,role:"store",
@@ -1823,7 +1824,7 @@ export default {
         await applyVerifiedCustomerReferral(env, account.id, verifiedUser.name);
         const token = await makeToken(verifiedUser, env.JWT_SECRET);
         return response({
-          success:true,token,expiresIn:7200,
+          success:true,token,expiresIn:ACCESS_TOKEN_TTL_SECONDS,sessionMaxAge:SESSION_MAX_AGE_SECONDS,
           user:{id:verifiedUser.id,uid:verifiedUser.id,email:verifiedUser.email,name:verifiedUser.name,role:"customer"}
         });
       } catch {
@@ -1957,7 +1958,7 @@ export default {
         }
         const token = await makeToken(user,env.JWT_SECRET);
         return response({
-          success:true,token,expiresIn:7200,
+          success:true,token,expiresIn:ACCESS_TOKEN_TTL_SECONDS,sessionMaxAge:SESSION_MAX_AGE_SECONDS,
           user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:user.role}
         });
       } catch (error) {
