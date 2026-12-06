@@ -49,11 +49,11 @@ test("Store geofence allows only fresh accurate GPS within 150 metres", () => {
 test("Store acceptance issues encrypted code; Rider sync releases it only after accept, Ready and arrival", () => {
   const acceptStart = worker.indexOf('url.pathname === "/api/store/orders/status"');
   const readyStart = worker.indexOf('url.pathname === "/api/store/orders/ready-for-pickup"');
-  const syncStart = worker.indexOf('url.pathname === "/api/rider/sync"');
   const verifyStart = worker.indexOf('url.pathname === "/api/rider/verify-pickup"');
-  assert.ok(acceptStart >= 0 && readyStart > acceptStart && syncStart > readyStart && verifyStart > syncStart);
+  const syncStart = worker.indexOf('url.pathname === "/api/rider/sync"');
+  assert.ok(acceptStart >= 0 && readyStart > acceptStart && verifyStart > readyStart && syncStart > verifyStart);
   const accept = worker.slice(acceptStart, readyStart);
-  const sync = worker.slice(syncStart, verifyStart);
+  const sync = worker.slice(syncStart, worker.indexOf("// RIDER KYC:", syncStart));
   assert.ok(accept.includes('nextStatus === "confirmed"'));
   assert.ok(accept.includes("encryptPickupCode(env.JWT_SECRET"));
   assert.ok(accept.includes('"pickup_codes/" + orderId'));
