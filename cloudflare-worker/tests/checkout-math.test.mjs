@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { aggregateCheckoutQuantities, buildStoreOrderTotals } from "../src/checkout-math.mjs";
+
+test("aggregates duplicate cart lines and enforces the total per-product cap", () => {
+  const result = aggregateCheckoutQuantities([
+    { storeId: "store-a", itemId: "rice", qty: 2 },
+    { storeId: "store-a", productId: "rice", quantity: 3 },
+    { storeId: "store-b", itemId: "rice", qty: 1 }
+  ]);
+  assert.deepEqual([...result.entries()], [
+    ["store-a::rice", 5],
+    ["store-b::rice", 1]
+  ]);
+  assert.throws(() => aggregateCheckoutQuantities([
+    { storeId: "store-a", itemId: "rice", qty: 50 },
+    { storeId: "store-a", itemId: "rice", qty: 1 }
+  ]), /Maximum 50 units/);
+});
+
+test("rejects fractional, non-positive and unsafe quantities instead of rounding them down", () => {
+  for (const qty of [0, -1, 1.9, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => aggregateCheckoutQuantities([
+      { storeId: "store-a", itemId: "rice", qty }
+    ]), /Invalid cart item/);
+  }
+});
+
+test("allocates a coupon across multiple Stores and reconciles exactly to one checkout total", () => {
+  const rows = buildStoreOrderTotals([
+    { storeId: "store-a", items: [], subtotal: 200 },
+    { storeId: "store-b", items: [], subtotal: 500 }
+  ], {
+    deliveryFee: 2500,
+    handlingFee: 20,
+    tip: 100,
+    couponDiscount: 450,
+    checkoutTotal: 2870
+  });
+  assert.deepEqual(rows.map(row => row.total), [2620, 250]);
+  assert.deepEqual(rows.map(row => row.couponDiscount), [200, 250]);
+  assert.equal(rows.reduce((sum, row) => sum + row.total, 0), 2870);
+});
+
+test("applies the ₹1 minimum once to the whole cart, not once per Store", () => {
+  const rows = buildStoreOrderTotals([
+    { storeId: "store-a", items: [], subtotal: 30 },
+    { storeId: "store-b", items: [], subtotal: 30 }
+  ], {
+    deliveryFee: 0,
+    handlingFee: 0,
+    tip: 0,
+    couponDiscount: 0,
+    checkoutTotal: 100
+  });
+  assert.deepEqual(rows.map(row => row.total), [70, 30]);
+  assert.equal(rows.reduce((sum, row) => sum + row.total, 0), 100);
+});
+
+test("rejects a coupon larger than the subtotal and totals that cannot reconcile", () => {
+  assert.throws(() => buildStoreOrderTotals([
+    { storeId: "store-a", items: [], subtotal: 50 }
+  ], { deliveryFee: 0, handlingFee: 0, tip: 0, couponDiscount: 51, checkoutTotal: 100 }), /exceeds/);
+  assert.throws(() => buildStoreOrderTotals([
+    { storeId: "store-a", items: [], subtotal: 80 },
+    { storeId: "store-b", items: [], subtotal: 80 }
+  ], { deliveryFee: 0, handlingFee: 0, tip: 0, couponDiscount: 0, checkoutTotal: 100 }), /exceed/);
+});
