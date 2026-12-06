@@ -5490,20 +5490,28 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           }
         }
 
-        const orders = [];
-        for (const order of orderRows) {
-          const itemResult = await env.DB.prepare(`
-            SELECT product_id, product_name, quantity, unit_price_paise
-            FROM order_items
-            WHERE order_id = ?
-          `).bind(order.id).all();
-
-          orders.push({
-            ...order,
-            paymentScreenshot: proofByOrderId[order.id] || "",
-            items: itemResult.results || []
+        const itemRows = orderRows.length
+          ? await env.DB.prepare(`
+              SELECT order_id,product_id,product_name,quantity,unit_price_paise
+              FROM order_items
+              WHERE order_id IN (${orderRows.map(() => "?").join(",")})
+              ORDER BY order_id
+            `).bind(...orderRows.map(order => order.id)).all()
+          : {results:[]};
+        const itemsByOrderId = {};
+        for (const item of itemRows.results || []) {
+          (itemsByOrderId[item.order_id] ||= []).push({
+            product_id:item.product_id,
+            product_name:item.product_name,
+            quantity:item.quantity,
+            unit_price_paise:item.unit_price_paise
           });
         }
+        const orders = orderRows.map(order => ({
+          ...order,
+          paymentScreenshot: proofByOrderId[order.id] || "",
+          items: itemsByOrderId[order.id] || []
+        }));
 
         return response({ success: true, count: orders.length, orders });
       } catch (error) {
