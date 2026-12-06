@@ -80,7 +80,7 @@ jobs:
           assert.ok(checkout.includes('aggregateCheckoutQuantities(rawItems,50)'), 'Checkout must aggregate and cap duplicate product quantities');
           assert.ok(checkout.includes('buildStoreOrderTotals('), 'Store order totals must be reconciled against the single cart total');
           assert.ok(checkout.includes('mode!=="UPI" && mode!=="PAYTM" && mode!=="FAMGATEWAY"'), 'Manual UPI cashback must not be credited at checkout');
-          assert.ok(checkout.includes('cashbackPaise:mode==="UPI"?0:cashback'), 'Checkout must not report UPI cashback as already credited');
+          assert.ok(checkout.includes('cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback'), 'Checkout must not report pending manual/gateway cashback as already credited');
           assert.ok(checkout.includes('groupId="COMBO_"+nowMs+"_"+crypto.randomUUID()'), 'Checkout batch group IDs must not collide within the same millisecond');
 
           const reviewStart = source.indexOf('if (b.action === "upi-payment-review")');
