@@ -1690,7 +1690,8 @@ export default function App() {
       const pct = Number(st.storeDiscountPercent || 0);
       const minOrd = Number(st.storeDiscountMinOrder || 0);
       if (pct > 0 && batch.subtotal >= minOrd) {
-        totalStoreDiscount += Math.round((batch.subtotal * pct) / 100);
+        // Prices here are rupees; round the discount in paise so it matches Worker math.
+        totalStoreDiscount += Math.round(batch.subtotal * pct) / 100;
       }
     });
 
