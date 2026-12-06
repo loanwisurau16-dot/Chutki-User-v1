@@ -64,6 +64,40 @@ jobs:
 
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Test checkout quantity and multi-Store accounting helpers
+        run: node --test cloudflare-worker/tests/checkout-math.test.mjs
+
+      - name: Verify manual UPI cashback is held until Admin verification
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const source = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          const checkoutStart = source.indexOf('if (action === "checkout")');
+          const checkoutEnd = source.indexOf('if (action === "favorite_item"', checkoutStart);
+          assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart, 'Customer checkout route is missing');
+          const checkout = source.slice(checkoutStart, checkoutEnd);
+          assert.ok(checkout.includes('aggregateCheckoutQuantities(rawItems,50)'), 'Checkout must aggregate and cap duplicate product quantities');
+          assert.ok(checkout.includes('buildStoreOrderTotals('), 'Store order totals must be reconciled against the single cart total');
+          assert.ok(checkout.includes('mode!=="UPI" && mode!=="PAYTM" && mode!=="FAMGATEWAY"'), 'Manual UPI cashback must not be credited at checkout');
+          assert.ok(checkout.includes('cashbackPaise:mode==="UPI"?0:cashback'), 'Checkout must not report UPI cashback as already credited');
+          assert.ok(checkout.includes('groupId="COMBO_"+nowMs+"_"+crypto.randomUUID()'), 'Checkout batch group IDs must not collide within the same millisecond');
+
+          const reviewStart = source.indexOf('if (b.action === "upi-payment-review")');
+          const reviewEnd = source.indexOf('if (b.action === "feedback-resolve")', reviewStart);
+          assert.ok(reviewStart >= 0 && reviewEnd > reviewStart, 'Admin UPI review route is missing');
+          const review = source.slice(reviewStart, reviewEnd);
+          for (const token of [
+            'upi_cashback/',
+            'INSERT OR IGNORE INTO admin_documents',
+            'WHERE changes()=1',
+            'cashbackClaimStatementIndex',
+            "payment_status='paid' AND updated_at=?"
+          ]) assert.ok(review.includes(token), 'UPI Admin verification cashback safeguard missing: '+token);
+          assert.ok(!review.includes('wallet_accounts SET balance_paise=balance_paise+?') || review.includes('upi_cashback/'), 'UPI cashback must use the idempotent claim path');
+          console.log('UPI cashback verification gate, group idempotency and order-group reconciliation: PASS');
+          NODE
+
       - name: Verify Store application approval activates Store profile
         run: |
           node --input-type=commonjs <<'NODE'
