@@ -198,6 +198,20 @@ export default function App() {
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    const handleMenuKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsMenuOpen(false);
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleMenuKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleMenuKeyDown);
+    };
+  }, [isMenuOpen]);
+
   // Cart & modals
   const [cartItems, setCartItems] = useState<CartItem[]>(loadSavedCart);
   const [localUsedUtrs, setLocalUsedUtrs] = useState<string[]>(loadSavedUsedUtrs);
