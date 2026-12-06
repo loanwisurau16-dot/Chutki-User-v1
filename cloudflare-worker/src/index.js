@@ -1,7 +1,8 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
-import { chooseRiderCandidate } from "./rider-dispatch.mjs";
+import { chooseRiderCandidate, haversineKm } from "./rider-dispatch.mjs";
+import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -19,6 +20,29 @@ function unb64(value) {
   return Uint8Array.from(binary, c => c.charCodeAt(0));
 }
 
+
+async function saveEncryptedPickupCode(env, orderId, code, actorId, now) {
+  const envelope = await encryptPickupCode(env.JWT_SECRET, orderId, code);
+  await env.DB.prepare(
+    "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+    "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+  ).bind("pickup_codes/" + orderId, JSON.stringify(envelope), actorId || null, now, now).run();
+  return envelope;
+}
+
+async function getEncryptedPickupCode(env, orderId, expectedHash) {
+  if (!orderId || !expectedHash) return null;
+  const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1")
+    .bind("pickup_codes/" + orderId).first();
+  if (!row?.value_json) return null;
+  try {
+    const envelope = JSON.parse(row.value_json);
+    const code = await decryptPickupCode(env.JWT_SECRET, orderId, envelope);
+    return await sha256Hex(code) === String(expectedHash) ? code : null;
+  } catch {
+    return null;
+  }
+}
 
 function getPaytmConfig(env) {
   const production = String(env.PAYTM_ENVIRONMENT || "staging").trim().toLowerCase() === "production";
