@@ -278,3 +278,45 @@ jobs:
             '
           done
           echo "Rider payout and COD settlement routes require a valid JWT."
+
+      - name: Verify deployed Admin Rider fleet and Rider duty routes remain protected
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output admin-riders-response.json \
+            --write-out "%{http_code}" \
+            "$API_BASE_URL/api/admin/riders")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated Admin Rider list to return 401, got $status"
+            cat admin-riders-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./admin-riders-response.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected Admin Rider list auth response:", result);
+              process.exit(1);
+            }
+          '
+
+          status="$(curl --silent --show-error --max-time 20 \
+            --output rider-duty-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"online":true}' \
+            "$API_BASE_URL/api/rider/status")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated Rider duty update to return 401, got $status"
+            cat rider-duty-response.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./rider-duty-response.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected Rider duty auth response:", result);
+              process.exit(1);
+            }
+          '
+          echo "Deployed Admin fleet and Rider duty routes reject unauthenticated requests."
