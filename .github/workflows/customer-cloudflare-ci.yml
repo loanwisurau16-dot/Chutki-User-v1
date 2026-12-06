@@ -144,8 +144,15 @@ jobs:
           assert.ok(worker.includes('store_discount_percent') && worker.includes('store_discount_min_order'), 'Store profile API must return saved discount settings');
           assert.ok(worker.includes('storeDiscountPercent') && worker.includes('storeDiscountMinOrder'), 'Customer catalog must expose Store-wide offers');
           assert.ok(worker.includes('totalStoreDiscountPaise'), 'Server checkout must compute each Store discount');
+          assert.ok(worker.includes('calculateStoreDiscountPaise(group.subtotal,percent,minimumPaise)'), 'Worker must use the tested paise-based Store discount calculator');
+          assert.ok(helper.includes('Math.round(subtotalPaise * percent / 100)'), 'Store percentage must be applied to paise subtotal as a true percentage');
+          assert.ok(!helper.includes('subtotalPaise * percent / 10000'), 'Store discount must not be divided by 10000');
           assert.ok(worker.includes('order.couponDiscount+order.storeDiscount'), 'Order ledger must persist total applied discount');
           assert.ok(helper.includes('group.storeDiscount') && helper.includes('couponDiscount'), 'Per-Store totals must include both Store and coupon discounts');
+          assert.ok(worker.includes('checkoutRequestPaymentMethod = ["UPI","PAYTM","FAMGATEWAY"].includes(mode) ? "upi"'), 'Gateway payment methods must map to the D1 checkout request enum');
+          assert.ok(worker.includes('payment_method!==checkoutRequestPaymentMethod'), 'Idempotency replay must compare normalized payment method');
+          assert.ok(worker.includes('cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0'), 'Unverified UPI/gateway checkout must not report cashback as credited');
+          assert.ok(worker.includes("$.totalCashbackEarned"), 'Gateway cashback verification must update lifetime cashback totals');
           assert.ok(app.includes('Math.min(targetCouponDiscount, Math.max(0, totalItemsSubtotal - totalStoreDiscount))'), 'Customer preview must cap coupon discount after Store discount');
           assert.ok(logic.includes('effectiveCouponDiscount'), 'Shared checkout summary must use the same coupon cap');
           console.log('Store offer persistence, Customer catalog, checkout and payout ledger contract: PASS');
