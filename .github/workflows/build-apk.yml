@@ -96,8 +96,8 @@ jobs:
           path = "android/app/build.gradle"
           source = open(path, encoding="utf-8").read()
           version = int(os.environ["GITHUB_RUN_NUMBER"])
-          source, count_code = re.subn(r"versionCode\\s+\\d+", f"versionCode {version}", source, count=1)
-          source, count_name = re.subn(r"versionName\\s+[\"'][^\"']+[\"']", f'versionName "1.1.{version}"', source, count=1)
+          source, count_code = re.subn(r"versionCode\s+\d+", f"versionCode {version}", source, count=1)
+          source, count_name = re.subn(r"versionName\s+[\"'][^\"']+[\"']", f'versionName "1.1.{version}"', source, count=1)
           if count_code != 1 or count_name != 1:
               raise SystemExit("Could not set Android versionCode/versionName in generated Gradle file")
           open(path, "w", encoding="utf-8").write(source)
@@ -133,8 +133,13 @@ jobs:
                           connection.setUseCaches(false);
                           connection.setRequestProperty("Accept", "application/json");
                           if (connection.getResponseCode() < 200 || connection.getResponseCode() >= 300) return;
-                          byte[] bytes = connection.getInputStream().readAllBytes();
-                          JSONObject json = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                          StringBuilder response = new StringBuilder();
+                          try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                                  new java.io.InputStreamReader(connection.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                              String line;
+                              while ((line = reader.readLine()) != null) response.append(line);
+                          }
+                          JSONObject json = new JSONObject(response.toString());
                           String packageName = json.optString("packageName", "");
                           String downloadUrl = json.optString("downloadUrl", "");
                           if (!packageName.isEmpty() && !activity.getPackageName().equals(packageName)) return;
@@ -276,6 +281,19 @@ jobs:
             sed -i 's|</resources>|    <string name="server_client_id">396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com</string>\n</resources>|' android/app/src/main/res/values/strings.xml
           fi
 
+      - name: Restore persistent Customer signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: chutki-customer-debug-signing-v1
+
+      - name: Create Customer signing key only on first build
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
+          fi
+
       - name: Grant Execute Permission to Gradle
         run: |
           chmod +x android/gradlew
@@ -291,19 +309,6 @@ jobs:
         run: |
           cd android
           ./gradlew signingReport | grep -A 5 "Variant: debug" || true
-
-      - name: Restore persistent Customer signing key
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: chutki-customer-debug-signing-v1
-
-      - name: Create Customer signing key only on first build
-        run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
-          fi
 
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
