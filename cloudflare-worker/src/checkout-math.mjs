@@ -92,3 +92,13 @@ export function buildStoreOrderTotals(groups, {
   }
   return rows;
 }
+
+export function calculateStoreDiscountPaise(subtotalPaise, percent, minimumOrderPaise) {
+  if (!Number.isSafeInteger(subtotalPaise) || subtotalPaise < 0 ||
+      !Number.isFinite(percent) || percent < 0 || percent > 80 ||
+      !Number.isSafeInteger(minimumOrderPaise) || minimumOrderPaise < 0) {
+    throw new Error("Invalid Store discount input");
+  }
+  if (percent <= 0 || subtotalPaise < minimumOrderPaise) return 0;
+  return Math.min(subtotalPaise, Math.round(subtotalPaise * percent / 100));
+}
