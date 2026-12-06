@@ -1165,6 +1165,7 @@ async function checkRiderOperationalAccess(user, env) {
          u.current_latitude AS latitude,
          u.current_longitude AS longitude,
          rp.last_seen,
+         COALESCE(rp.cod_assignment_restricted,0) AS cod_assignment_restricted,
          COALESCE((
            SELECT COUNT(*) FROM orders active_order
            WHERE active_order.rider_id=u.id
@@ -1181,7 +1182,6 @@ async function checkRiderOperationalAccess(user, env) {
          AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
          AND u.email_verified_at IS NOT NULL
          AND COALESCE(u.email_verification_required,0)=0
-         AND COALESCE(rp.cod_assignment_restricted,0)=0
          AND u.current_latitude IS NOT NULL
          AND u.current_longitude IS NOT NULL
      `).all();
@@ -1207,6 +1207,7 @@ async function checkRiderOperationalAccess(user, env) {
              AND LOWER(status)=?
              AND LOWER(status) IN ('confirmed','preparing','ready_for_pickup')
              AND LOWER(payment_status) IN ('cod','verified','paid','completed')
+             AND LOWER(payment_status)=?
              AND EXISTS (
                SELECT 1 FROM users u
                JOIN rider_profiles rp ON rp.rider_id=u.id
@@ -1220,11 +1221,11 @@ async function checkRiderOperationalAccess(user, env) {
                  AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
                  AND u.email_verified_at IS NOT NULL
                  AND COALESCE(u.email_verification_required,0)=0
-                 AND COALESCE(rp.cod_assignment_restricted,0)=0
+                 AND (LOWER(?)!='cod' OR COALESCE(rp.cod_assignment_restricted,0)=0)
                  AND u.current_latitude IS NOT NULL
                  AND u.current_longitude IS NOT NULL
              )
-         `).bind(rider.id, now, order.id, String(order.status || "").toLowerCase(), rider.id),
+         `).bind(rider.id, now, order.id, String(order.status || "").toLowerCase(), String(order.payment_status || "").toLowerCase(), rider.id, String(order.payment_status || "").toLowerCase()),
          env.DB.prepare(`
            INSERT INTO order_events
              (id,order_id,actor_id,old_status,new_status,note,created_at)
