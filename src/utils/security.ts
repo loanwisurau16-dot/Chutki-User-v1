@@ -552,7 +552,7 @@ export function detectSpamContent(rawText: string | undefined | null): SpamConte
 
 export function validateScreenshotPayload(
   dataUrl: string | undefined | null,
-  maxBytes = 2_200_000
+  maxBytes = 800_000
 ): { valid: boolean; reason?: string } {
   const raw = String(dataUrl || '').trim();
   if (!raw) return { valid: true };
@@ -566,7 +566,7 @@ export function validateScreenshotPayload(
   if (raw.length > maxBytes) {
     return {
       valid: false,
-      reason: 'Payment screenshot exceeds security size limit. Please choose a smaller image.',
+      reason: 'Payment screenshot must be 800 KB or smaller. Please choose or compress a smaller image.',
     };
   }
   return { valid: true };
