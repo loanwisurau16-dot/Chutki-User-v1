@@ -54,8 +54,7 @@ jobs:
             /api/admin/rider-sos \
             /api/admin/rider-security-logs \
             /api/admin/rider-earnings \
-            /api/admin/riders \
-            /api/admin/orders/location; do
+            /api/admin/riders; do
             status="$(curl --silent --show-error --max-time 20 \
               --output /tmp/admin-route-response.json \
               --write-out "%{http_code}" \
@@ -67,6 +66,20 @@ jobs:
             fi
             echo "Protected Admin route verified: $route ($status)"
           done
+
+          status="$(curl --silent --show-error --max-time 20 \
+            --output /tmp/admin-order-location-response.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{}' \
+            "$API_BASE_URL/api/admin/orders/location")"
+          if [[ "$status" != "401" && "$status" != "403" ]]; then
+            echo "Expected unauthenticated Admin order GPS repair POST to return 401/403, got $status"
+            cat /tmp/admin-order-location-response.json
+            exit 1
+          fi
+          echo "Protected Admin delivery GPS repair route verified: POST ($status)"
 
       - name: Verify FamGateway webhook is live and fails closed
         shell: bash
