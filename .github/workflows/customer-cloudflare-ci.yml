@@ -56,6 +56,9 @@ jobs:
           console.log('Customer silent refresh, one-flight concurrency, and safe sign-out: PASS');
           NODE
 
+      - name: Test Customer checkout and Store discount calculation helpers
+        run: npx tsx --test src/utils/bazarLogic.test.ts
+
       - name: TypeScript check
         run: npm run lint
 
@@ -81,6 +84,17 @@ jobs:
           assert.ok(checkout.includes('buildStoreOrderTotals('), 'Store order totals must be reconciled against the single cart total');
           assert.ok(checkout.includes('mode!=="UPI" && mode!=="PAYTM" && mode!=="FAMGATEWAY"'), 'Manual UPI cashback must not be credited at checkout');
           assert.ok(checkout.includes('cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback'), 'Checkout must not report pending manual/gateway cashback as already credited');
+          const paytmStart = source.indexOf('async function buildPaytmCashbackStatements');
+          const paytmEnd = source.indexOf('async function createPaytmTransaction', paytmStart);
+          assert.ok(paytmStart >= 0 && paytmEnd > paytmStart, 'Paytm cashback builder/reconciliation is missing');
+          const paytm = source.slice(paytmStart, paytmEnd);
+          assert.ok(paytm.includes('paytm_cashback/') && paytm.includes('INSERT OR IGNORE INTO admin_documents'), 'Paytm cashback must use a unique claim document');
+          assert.ok(paytm.includes('async function buildPaytmCashbackStatements') && paytm.includes('wallet_transactions'), 'Paytm cashback must write an auditable wallet transaction');
+          const syncStart = paytm.indexOf('async function syncPaytmPayment');
+          const sync = paytm.slice(syncStart);
+          assert.ok(sync.includes('if (payment.status === "success")') && sync.includes('buildPaytmCashbackStatements(env, order, now)'), 'Already-successful Paytm rows must recover missing cashback safely');
+          assert.ok(sync.includes('...cashbackStatements') && sync.includes('PAYTM_VERIFY_GUARD') && sync.includes('await env.DB.batch(statements)'), 'Paytm payment success, group verification and cashback must be one guarded D1 batch');
+          assert.ok(sync.includes("$.totalCashbackEarned"), 'Paytm lifetime cashback must update with wallet credit');
           assert.ok(checkout.includes('groupId="COMBO_"+nowMs+"_"+crypto.randomUUID()'), 'Checkout batch group IDs must not collide within the same millisecond');
 
           const reviewStart = source.indexOf('if (b.action === "upi-payment-review")');
