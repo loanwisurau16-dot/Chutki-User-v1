@@ -31,9 +31,10 @@ test("Legacy unverified Rider login automatically issues an OTP and respects coo
   const route = extract("// CUSTOMER LOGIN", "// RIDER EMAIL VERIFICATION:");
   const riderBranchStart = route.indexOf("if (riderEmailUnverified)");
   const customerBranchStart = route.indexOf("if (customerEmailUnverified)", riderBranchStart);
-  assert.ok(riderBranchStart >= 0 && customerBranchStart > riderBranchStart);
+  const storeBranchStart = route.indexOf("if (storeEmailUnverified)", customerBranchStart);
+  assert.ok(riderBranchStart >= 0 && customerBranchStart > riderBranchStart && storeBranchStart > customerBranchStart);
   const riderBranch = route.slice(riderBranchStart, customerBranchStart);
-  const customerBranch = route.slice(customerBranchStart);
+  const customerBranch = route.slice(customerBranchStart, storeBranchStart);
   assert.ok(riderBranch.includes('issueCustomerAuthCode(env, user, "VERIFY_EMAIL")'));
   assert.ok(riderBranch.includes("verificationEmailSent"));
   assert.ok(riderBranch.includes("verificationRateLimited"));
