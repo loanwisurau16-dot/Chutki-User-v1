@@ -4532,25 +4532,32 @@ if (
 
     const result = await env.DB.prepare(`
       SELECT
-        id,
-        customer_id,
-        rider_id,
-        status,
-        subtotal_paise,
-        delivery_fee_paise,
-        total_paise,
-        payment_status,
-        payment_method,
-        customer_address,
-        customer_phone,
-        delivery_latitude,
-        delivery_longitude,
-        cancel_reason,
-        created_at,
-        updated_at
-      FROM orders
-      WHERE store_id = ?
-      ORDER BY created_at DESC
+        o.id,
+        o.customer_id,
+        o.rider_id,
+        o.rider_accepted_at,
+        ru.name AS rider_name,
+        ru.phone AS rider_phone,
+        o.pickup_code_hash,
+        o.pickup_verified_at,
+        o.cancellation_locked,
+        o.status,
+        o.subtotal_paise,
+        o.delivery_fee_paise,
+        o.total_paise,
+        o.payment_status,
+        o.payment_method,
+        o.customer_address,
+        o.customer_phone,
+        o.delivery_latitude,
+        o.delivery_longitude,
+        o.cancel_reason,
+        o.created_at,
+        o.updated_at
+      FROM orders o
+      LEFT JOIN users ru ON ru.id=o.rider_id
+      WHERE o.store_id = ?
+      ORDER BY o.created_at DESC
       LIMIT 100
     `).bind(store.id).all();
 
@@ -4567,8 +4574,15 @@ if (
         WHERE order_id = ?
       `).bind(order.id).all();
 
+      const pickupCode = order.pickup_verified_at == null &&
+        Number(order.cancellation_locked || 0) === 0 &&
+        !["picked_up", "out_for_delivery", "delivered", "cancelled"].includes(String(order.status || "").toLowerCase())
+        ? await getEncryptedPickupCode(env, order.id, order.pickup_code_hash)
+        : null;
       orders.push({
         ...order,
+        rider_accepted: !!order.rider_accepted_at,
+        pickup_code: pickupCode,
         items: itemResult.results || []
       });
     }
