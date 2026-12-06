@@ -30,6 +30,68 @@ async function saveEncryptedPickupCode(env, orderId, code, actorId, now) {
   return envelope;
 }
 
+async function ensureStorePickupCode(env, order, storeId, actorId) {
+  const orderId = String(order?.id || "").trim();
+  const status = String(order?.status || "").toLowerCase();
+  if (!orderId || !["confirmed", "preparing", "ready_for_pickup"].includes(status) ||
+      order?.pickup_verified_at != null || Number(order?.cancellation_locked || 0) === 1) {
+    return null;
+  }
+
+  // Existing one-time code is reusable only when both encrypted envelope and
+  // stored hash agree. A hash without an envelope is unrecoverable, so rotate it.
+  const existingCode = order.pickup_code_hash
+    ? await getEncryptedPickupCode(env, orderId, order.pickup_code_hash)
+    : null;
+  if (existingCode) return existingCode;
+
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
+  const codeHash = await sha256Hex(code);
+  const envelope = await encryptPickupCode(env.JWT_SECRET, orderId, code);
+  const now = new Date().toISOString();
+  const path = "pickup_codes/" + orderId;
+  const note = "Store recovered a missing encrypted one-time pickup code; previous hash invalidated";
+
+  try {
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE orders SET pickup_code_hash=?,updated_at=? " +
+        "WHERE id=? AND store_id=? AND status=? AND pickup_code_hash IS ? " +
+        "AND pickup_verified_at IS NULL AND COALESCE(cancellation_locked,0)=0"
+      ).bind(codeHash, now, orderId, storeId, status, order.pickup_code_hash ?? null),
+      env.DB.prepare(
+        "INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) " +
+        "SELECT ?,?,?,status,status,?,? FROM orders " +
+        "WHERE id=? AND store_id=? AND status=? AND pickup_code_hash=? AND updated_at=? " +
+        "AND pickup_verified_at IS NULL AND COALESCE(cancellation_locked,0)=0"
+      ).bind(crypto.randomUUID(), orderId, actorId, note, now, orderId, storeId, status, codeHash, now),
+      env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND store_id=? AND status=? AND pickup_code_hash=? AND updated_at=? " +
+        "AND pickup_verified_at IS NULL AND COALESCE(cancellation_locked,0)=0) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind(path, JSON.stringify(envelope), actorId || "", now, now, orderId, storeId, status, codeHash, now)
+    ]);
+
+    const orderChanged = Number(results?.[0]?.meta?.changes || 0) === 1;
+    const eventWritten = Number(results?.[1]?.meta?.changes || 0) === 1;
+    const envelopeWritten = Number(results?.[2]?.meta?.changes || 0) === 1;
+    if (orderChanged && eventWritten && envelopeWritten) return code;
+  } catch (error) {
+    console.warn("STORE_PICKUP_CODE_RECOVERY_FAILED", String(error?.message || error).slice(0, 160));
+  }
+
+  // Another Store poll may have won the optimistic-lock race. Return only the
+  // code currently matching the final D1 hash; never return an orphan code.
+  const latest = await env.DB.prepare(
+    "SELECT pickup_code_hash,pickup_verified_at,cancellation_locked,status FROM orders WHERE id=? AND store_id=? LIMIT 1"
+  ).bind(orderId, storeId).first();
+  if (!latest || latest.pickup_verified_at != null || Number(latest.cancellation_locked || 0) === 1 ||
+      !["confirmed", "preparing", "ready_for_pickup"].includes(String(latest.status || "").toLowerCase())) return null;
+  return await getEncryptedPickupCode(env, orderId, latest.pickup_code_hash);
+}
+
 function isRiderAtStoreForPickup(order, nowMs = Date.now()) {
   return isWithinStorePickupGeofence(order, nowMs);
 }
@@ -4617,11 +4679,7 @@ if (
         WHERE order_id = ?
       `).bind(order.id).all();
 
-      const pickupCode = order.pickup_verified_at == null &&
-        Number(order.cancellation_locked || 0) === 0 &&
-        !["picked_up", "out_for_delivery", "delivered", "cancelled"].includes(String(order.status || "").toLowerCase())
-        ? await getEncryptedPickupCode(env, order.id, order.pickup_code_hash)
-        : null;
+      const pickupCode = await ensureStorePickupCode(env, order, store.id, authResult.user.id);
       const { pickup_code_hash: _pickupCodeHash, ...storeOrder } = order;
       orders.push({
         ...storeOrder,
