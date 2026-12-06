@@ -6554,8 +6554,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(!oid) return response({success:false,message:"Order ID required"},400);
           const selected=await env.DB.prepare("SELECT id,batch_group_id,payment_method,payment_status,status,customer_id,checkout_request_id FROM orders WHERE id=?").bind(oid).first();
           if(!selected) return response({success:false,message:"Order not found"},404);
-          if(String(selected.payment_method||"").toUpperCase()!=="UPI" || String(selected.payment_status||"").toLowerCase()!=="pending_verification") {
-            return response({success:false,message:"Only pending UPI payments can be reviewed"},409);
+          if(String(selected.payment_method||"").toUpperCase()!=="UPI" || String(selected.payment_status||"").toLowerCase()!=="pending_verification" ||
+             ["delivered","cancelled"].includes(String(selected.status||"").toLowerCase())) {
+            return response({success:false,message:"Only pending, non-completed UPI payments can be reviewed"},409);
           }
           const groupId=String(selected.batch_group_id||"");
           const group=await env.DB.prepare("SELECT id,status FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')").bind(groupId).all();
@@ -6564,7 +6565,11 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const eventIds=groupRows.map(()=>crypto.randomUUID());
           const statements=[
             env.DB.prepare("UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')")
-              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId)
+              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId),
+            // If a concurrent review changed any member of the group, force the D1 batch
+            // to fail and roll back all order/payment/stock changes instead of leaving a partial group.
+            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'UPI_REVIEW_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?) != ?")
+              .bind(groupId,approve?"paid":"rejected",now,groupRows.length)
           ];
           if(!approve) {
             for(let i=0;i<groupRows.length;i++) {
