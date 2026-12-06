@@ -1,6 +1,7 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
+import { chooseRiderCandidate } from "./rider-dispatch.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -1134,6 +1135,113 @@ async function checkRiderOperationalAccess(user, env) {
   }
   return null;
 }
+
+ // AUTOMATIC RIDER DISPATCH.
+ // Only confirmed/preparing/ready orders with COD or verified payment are eligible.
+ // A Rider must be active, approved, online, email-verified, COD-clear and GPS-fresh.
+ async function dispatchUnassignedOrders(env, maxOrders = 50) {
+   try {
+     const limit = Math.min(100, Math.max(1, Number(maxOrders) || 50));
+     const pending = await env.DB.prepare(`
+       SELECT o.id,o.status,o.payment_status,o.store_id,
+         s.latitude AS store_lat,s.longitude AS store_lng
+       FROM orders o
+       LEFT JOIN stores s ON s.id=o.store_id
+       WHERE o.rider_id IS NULL
+         AND LOWER(o.status) IN ('confirmed','preparing','ready_for_pickup')
+         AND LOWER(o.payment_status) IN ('cod','verified','paid','completed')
+       ORDER BY o.created_at ASC
+       LIMIT ?
+     `).bind(limit).all();
+     const orders = pending.results || [];
+     if (!orders.length) return { assignedCount: 0, assignedOrders: [] };
+
+     const available = await env.DB.prepare(`
+       SELECT u.id,u.name,
+         u.current_latitude AS latitude,
+         u.current_longitude AS longitude,
+         rp.last_seen,
+         COALESCE((
+           SELECT COUNT(*) FROM orders active_order
+           WHERE active_order.rider_id=u.id
+             AND LOWER(active_order.status) NOT IN ('delivered','cancelled','rejected')
+         ),0) AS active_order_count
+       FROM users u
+       JOIN rider_profiles rp ON rp.rider_id=u.id
+       WHERE u.role='rider'
+         AND LOWER(u.status)='active'
+         AND COALESCE(rp.approved,0)=1
+         AND COALESCE(rp.suspended,0)=0
+         AND COALESCE(rp.online,0)=1
+         AND rp.last_seen IS NOT NULL
+         AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+         AND u.email_verified_at IS NOT NULL
+         AND COALESCE(u.email_verification_required,0)=0
+         AND COALESCE(rp.cod_assignment_restricted,0)=0
+         AND u.current_latitude IS NOT NULL
+         AND u.current_longitude IS NOT NULL
+     `).all();
+
+     const candidates = (available.results || []).map(rider => ({
+       ...rider,
+       active_order_count: Math.max(0, Number(rider.active_order_count) || 0)
+     }));
+     if (!candidates.length) return { assignedCount: 0, assignedOrders: [] };
+
+     const assignedOrders = [];
+     for (const order of orders) {
+       const rider = chooseRiderCandidate(order, candidates);
+       if (!rider) break;
+       const now = new Date().toISOString();
+       const eventNote = "Automatically assigned to Rider " + String(rider.name || rider.id).slice(0, 100);
+       const result = await env.DB.batch([
+         env.DB.prepare(`
+           UPDATE orders
+           SET rider_id=?,rider_accepted_at=NULL,updated_at=?
+           WHERE id=?
+             AND rider_id IS NULL
+             AND LOWER(status)=?
+             AND LOWER(status) IN ('confirmed','preparing','ready_for_pickup')
+             AND LOWER(payment_status) IN ('cod','verified','paid','completed')
+             AND EXISTS (
+               SELECT 1 FROM users u
+               JOIN rider_profiles rp ON rp.rider_id=u.id
+               WHERE u.id=?
+                 AND u.role='rider'
+                 AND LOWER(u.status)='active'
+                 AND COALESCE(rp.approved,0)=1
+                 AND COALESCE(rp.suspended,0)=0
+                 AND COALESCE(rp.online,0)=1
+                 AND rp.last_seen IS NOT NULL
+                 AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+                 AND u.email_verified_at IS NOT NULL
+                 AND COALESCE(u.email_verification_required,0)=0
+                 AND COALESCE(rp.cod_assignment_restricted,0)=0
+                 AND u.current_latitude IS NOT NULL
+                 AND u.current_longitude IS NOT NULL
+             )
+         `).bind(rider.id, now, order.id, String(order.status || "").toLowerCase(), rider.id),
+         env.DB.prepare(`
+           INSERT INTO order_events
+             (id,order_id,actor_id,old_status,new_status,note,created_at)
+           SELECT ?,o.id,NULL,o.status,o.status,?,?
+           FROM orders o
+           WHERE o.id=? AND o.rider_id=? AND o.updated_at=?
+         `).bind(crypto.randomUUID(), eventNote, now, order.id, rider.id, now)
+       ]);
+       if (Number(result?.[0]?.meta?.changes || 0) === 1) {
+         rider.active_order_count = Number(rider.active_order_count || 0) + 1;
+         assignedOrders.push({ orderId: order.id, riderId: rider.id, riderName: rider.name || "" });
+       }
+     }
+     return { assignedCount: assignedOrders.length, assignedOrders };
+   } catch (error) {
+     // Dispatch failure must not fail checkout, payment verification or Store updates.
+     console.warn("RIDER_AUTO_DISPATCH_FAILED", String(error?.message || error).slice(0, 180));
+     return { assignedCount: 0, assignedOrders: [], error: true };
+   }
+ }
+
 export default {
   async fetch(request, env) {
     // Compatibility adapter for the original Kotlin Rider app payload naming.
