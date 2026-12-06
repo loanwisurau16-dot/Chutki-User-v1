@@ -130,8 +130,8 @@ async function syncPaytmPayment(env, gatewayOrderId) {
           .bind(cashbackPaise, now, order.customer_id, claimPath, claimId),
         env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Paytm order cashback','CASHBACK',?,?,? WHERE EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
           .bind(crypto.randomUUID(), order.customer_id, cashbackPaise, order.batch_group_id, order.customer_id, now, claimPath, claimId),
-        env.DB.prepare("UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
-          .bind(cashbackPaise / 100, now, profilePath, claimPath, claimId)
+        env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+          .bind(cashbackPaise / 100, cashbackPaise / 100, now, profilePath, claimPath, claimId)
       ]);
     }
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
@@ -418,8 +418,8 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
       .bind(cashbackPaise,now,payment.customer_id,cashbackPaise,claimPath,claimId),
     env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'FamGateway order cashback','CASHBACK',?,?,? WHERE ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
       .bind(crypto.randomUUID(),payment.customer_id,cashbackPaise,payment.batch_group_id,payment.customer_id,now,cashbackPaise,claimPath,claimId),
-    env.DB.prepare("UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
-      .bind(cashbackPaise/100,now,profilePath,cashbackPaise,claimPath,claimId)
+    env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_at=? WHERE path=? AND ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+      .bind(cashbackPaise/100,cashbackPaise/100,now,profilePath,cashbackPaise,claimPath,claimId)
   ]);
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
@@ -2366,7 +2366,7 @@ export default {
               const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+priorOrders.results[0].id).first();
               priorMeta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
             } catch {}
-            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:mode==="UPI"?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
+            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
           }
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount-totalStoreDiscountPaise)*Math.max(0,Number(settings.cashbackPercent||5))/100);
           const expected=Number(body.expectedTotalPaise);
@@ -2445,7 +2445,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:mode==="UPI"?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
