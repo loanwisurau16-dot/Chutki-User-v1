@@ -27,6 +27,8 @@ jobs:
         run: node --check cloudflare-worker/src/index.js
       - name: Automatic Rider dispatch regression tests
         run: node --test cloudflare-worker/tests/auto-rider-dispatch.test.mjs
+      - name: Encrypted pickup code and Store arrival regression tests
+        run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-worker/tests/rider-email-verification.test.mjs
       - name: Verify Rider lifetime finance indexes

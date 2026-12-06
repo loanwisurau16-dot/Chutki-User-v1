@@ -1,7 +1,8 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
-import { chooseRiderCandidate } from "./rider-dispatch.mjs";
+import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
+import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -19,6 +20,33 @@ function unb64(value) {
   return Uint8Array.from(binary, c => c.charCodeAt(0));
 }
 
+
+async function saveEncryptedPickupCode(env, orderId, code, actorId, now) {
+  const envelope = await encryptPickupCode(env.JWT_SECRET, orderId, code);
+  await env.DB.prepare(
+    "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+    "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+  ).bind("pickup_codes/" + orderId, JSON.stringify(envelope), actorId || null, now, now).run();
+  return envelope;
+}
+
+function isRiderAtStoreForPickup(order, nowMs = Date.now()) {
+  return isWithinStorePickupGeofence(order, nowMs);
+}
+
+async function getEncryptedPickupCode(env, orderId, expectedHash) {
+  if (!orderId || !expectedHash) return null;
+  const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1")
+    .bind("pickup_codes/" + orderId).first();
+  if (!row?.value_json) return null;
+  try {
+    const envelope = JSON.parse(row.value_json);
+    const code = await decryptPickupCode(env.JWT_SECRET, orderId, envelope);
+    return await sha256Hex(code) === String(expectedHash) ? code : null;
+  } catch {
+    return null;
+  }
+}
 
 function getPaytmConfig(env) {
   const production = String(env.PAYTM_ENVIRONMENT || "staging").trim().toLowerCase() === "production";
@@ -3770,31 +3798,70 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can update orders" },403);
-    const order = await env.DB.prepare("SELECT id, status FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    const order = await env.DB.prepare("SELECT id,status,pickup_code_hash FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
     const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
       (order.status === "confirmed" && nextStatus === "preparing");
     if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
     const now = new Date().toISOString();
     const eventId = crypto.randomUUID();
-    // Update the order and append its audit event in one atomic D1 batch.
-    const results = await env.DB.batch([
-      env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?")
-        .bind(nextStatus, now, orderId, store.id, order.status),
+    // Store acceptance issues the one-time code immediately. Only its hash is
+    // stored on the order; the encrypted envelope allows Store/Rider retrieval
+    // under their own role-specific authorization and geofence checks.
+    const issuePickupCode = nextStatus === "confirmed" && !order.pickup_code_hash;
+    const pickupCode = issuePickupCode
+      ? String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000)
+      : null;
+    const pickupCodeHash = pickupCode ? await sha256Hex(pickupCode) : null;
+    const pickupEnvelope = pickupCode
+      ? await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode)
+      : null;
+    const statements = [
+      env.DB.prepare("UPDATE orders SET status=?,pickup_code_hash=CASE WHEN ?=1 THEN ? ELSE pickup_code_hash END,updated_at=? WHERE id=? AND store_id=? AND status=?")
+        .bind(nextStatus, issuePickupCode ? 1 : 0, pickupCodeHash, now, orderId, store.id, order.status),
       env.DB.prepare(`
         INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at)
         SELECT ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (
           SELECT 1 FROM orders WHERE id = ? AND store_id = ? AND status = ? AND updated_at = ?
         )
-      `).bind(eventId, orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now,
-        orderId, store.id, nextStatus, now)
-    ]);
-    if (Number(results[0]?.meta?.changes || 0) !== 1 || Number(results[1]?.meta?.changes || 0) !== 1) {
+      `).bind(eventId, orderId, authResult.user.id, order.status, nextStatus,
+        issuePickupCode ? "Store accepted order and issued encrypted one-time pickup code" : "Store updated order status",
+        now, orderId, store.id, nextStatus, now)
+    ];
+    if (pickupEnvelope) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND store_id=? AND status='confirmed' AND pickup_code_hash=? AND updated_at=?) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now,
+        orderId, store.id, pickupCodeHash, now));
+    }
+    const results = await env.DB.batch(statements);
+    if (Number(results[0]?.meta?.changes || 0) !== 1 ||
+        Number(results[1]?.meta?.changes || 0) !== 1 ||
+        (pickupEnvelope && Number(results[2]?.meta?.changes || 0) !== 1)) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
     const dispatchResult = await dispatchUnassignedOrders(env);
-    return response({ success: true, order_id: orderId, status: nextStatus, autoAssignedCount: dispatchResult.assignedCount });
+    const assignment = await env.DB.prepare(
+      "SELECT o.rider_id,o.rider_accepted_at,u.name AS rider_name,u.phone AS rider_phone " +
+      "FROM orders o LEFT JOIN users u ON u.id=o.rider_id WHERE o.id=? AND o.store_id=? LIMIT 1"
+    ).bind(orderId, store.id).first();
+    return response({
+      success: true,
+      order_id: orderId,
+      status: nextStatus,
+      pickup_code: pickupCode,
+      rider: assignment?.rider_id ? {
+        id: assignment.rider_id,
+        name: assignment.rider_name || "Assigned Rider",
+        phone: assignment.rider_phone || "",
+        accepted: !!assignment.rider_accepted_at
+      } : null,
+      autoAssignedCount: dispatchResult.assignedCount
+    });
   } catch {
     return response({ success: false, message: "Could not update order status; no partial change was committed" }, 500);
   }
@@ -4508,25 +4575,32 @@ if (
 
     const result = await env.DB.prepare(`
       SELECT
-        id,
-        customer_id,
-        rider_id,
-        status,
-        subtotal_paise,
-        delivery_fee_paise,
-        total_paise,
-        payment_status,
-        payment_method,
-        customer_address,
-        customer_phone,
-        delivery_latitude,
-        delivery_longitude,
-        cancel_reason,
-        created_at,
-        updated_at
-      FROM orders
-      WHERE store_id = ?
-      ORDER BY created_at DESC
+        o.id,
+        o.customer_id,
+        o.rider_id,
+        o.rider_accepted_at,
+        ru.name AS rider_name,
+        ru.phone AS rider_phone,
+        o.pickup_code_hash,
+        o.pickup_verified_at,
+        o.cancellation_locked,
+        o.status,
+        o.subtotal_paise,
+        o.delivery_fee_paise,
+        o.total_paise,
+        o.payment_status,
+        o.payment_method,
+        o.customer_address,
+        o.customer_phone,
+        o.delivery_latitude,
+        o.delivery_longitude,
+        o.cancel_reason,
+        o.created_at,
+        o.updated_at
+      FROM orders o
+      LEFT JOIN users ru ON ru.id=o.rider_id
+      WHERE o.store_id = ?
+      ORDER BY o.created_at DESC
       LIMIT 100
     `).bind(store.id).all();
 
@@ -4543,8 +4617,16 @@ if (
         WHERE order_id = ?
       `).bind(order.id).all();
 
+      const pickupCode = order.pickup_verified_at == null &&
+        Number(order.cancellation_locked || 0) === 0 &&
+        !["picked_up", "out_for_delivery", "delivered", "cancelled"].includes(String(order.status || "").toLowerCase())
+        ? await getEncryptedPickupCode(env, order.id, order.pickup_code_hash)
+        : null;
+      const { pickup_code_hash: _pickupCodeHash, ...storeOrder } = order;
       orders.push({
-        ...order,
+        ...storeOrder,
+        rider_accepted: !!order.rider_accepted_at,
+        pickup_code: pickupCode,
         items: itemResult.results || []
       });
     }
@@ -4603,10 +4685,17 @@ if (
     }
 
     const now = new Date().toISOString();
-    const pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
-    const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
-    const pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
-      .map(value => value.toString(16).padStart(2, "0")).join("");
+    let pickupCode = null;
+    let pickupCodeHash = order.pickup_code_hash || null;
+    let pickupEnvelope = null;
+    const existingEncryptedCode = !isReissue && pickupCodeHash
+      ? await getEncryptedPickupCode(env, orderId, pickupCodeHash)
+      : null;
+    if (isReissue || !pickupCodeHash || !existingEncryptedCode) {
+      pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
+      pickupCodeHash = await sha256Hex(pickupCode);
+      pickupEnvelope = await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode);
+    }
 
     // Update the one-time hash and audit event together. A retry after a lost response
     // issues a fresh code and invalidates the previous one; no plaintext code is stored.
@@ -4637,6 +4726,15 @@ if (
         "pickup_code_attempts/" + orderId
       )
     ];
+    if (pickupEnvelope) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND store_id=? AND status='ready_for_pickup' AND pickup_code_hash=? AND updated_at=?) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now,
+        orderId, store.id, pickupCodeHash, now));
+    }
 
     try {
       await env.DB.batch(statements);
@@ -4645,13 +4743,15 @@ if (
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    const visiblePickupCode = pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash);
+    if (!visiblePickupCode) return response({ success: false, message: "Pickup code could not be recovered securely. Reissue it and retry." }, 500);
     return response({
       success: true,
       autoAssignedCount: dispatchResult.assignedCount,
       message: isReissue ? "New pickup code issued. Previous code is now invalid." : "Order marked Ready for Pickup",
       order_id: orderId,
       status: "ready_for_pickup",
-      pickup_code: pickupCode,
+      pickup_code: visiblePickupCode,
       reissued: isReissue
     });
   } catch (error) {
@@ -4681,11 +4781,22 @@ if (
     }
 
     const order = await env.DB.prepare(
-      "SELECT id,store_id,rider_id,status,pickup_code_hash FROM orders WHERE id=? AND rider_id=? LIMIT 1"
+      "SELECT o.id,o.store_id,o.rider_id,o.status,o.pickup_code_hash,o.rider_accepted_at," +
+      "s.latitude AS store_latitude,s.longitude AS store_longitude," +
+      "u.current_latitude AS rider_current_latitude,u.current_longitude AS rider_current_longitude," +
+      "rp.last_seen AS gps_last_seen,rp.gps_accuracy " +
+      "FROM orders o JOIN stores s ON s.id=o.store_id " +
+      "JOIN users u ON u.id=o.rider_id AND u.role='rider' " +
+      "LEFT JOIN rider_profiles rp ON rp.rider_id=u.id " +
+      "WHERE o.id=? AND o.rider_id=? LIMIT 1"
     ).bind(orderId, authResult.user.id).first();
     if (!order) return response({ success: false, message: "Order is not assigned to your rider account" }, 403);
+    if (!order.rider_accepted_at) return response({ success: false, message: "Accept this assigned order before pickup" }, 409);
     if (order.status !== "ready_for_pickup") {
-      return response({ success: false, message: "Order is not ready for pickup", current_status: order.status }, 409);
+      return response({ success: false, message: "Store has not marked this order Ready for Pickup", current_status: order.status }, 409);
+    }
+    if (!isRiderAtStoreForPickup(order)) {
+      return response({ success: false, code: "RIDER_NOT_AT_STORE", message: "Reach within 150 metres of the Store with a fresh GPS fix (accuracy 50m or better) before revealing or verifying the pickup code." }, 403);
     }
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
@@ -4748,7 +4859,8 @@ if (
           crypto.randomUUID(), orderId, authResult.user.id,
           "ready_for_pickup", "picked_up", "Random Store pickup code verified by Rider", now
         ),
-        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath)
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath),
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind("pickup_codes/" + orderId)
       ]);
     } catch (error) {
       return response({ success: false, message: "Pickup verification state changed. Refresh and retry." }, 409);
@@ -5585,11 +5697,14 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     const isPickupIssue = isInitialReady || isReadyReissue;
     let pickupCode = null;
     let pickupCodeHash = existing.pickup_code_hash || null;
-    if (isPickupIssue) {
+    let pickupEnvelope = null;
+    const existingEncryptedCode = !isReadyReissue && pickupCodeHash
+      ? await getEncryptedPickupCode(env, orderId, pickupCodeHash)
+      : null;
+    if (isPickupIssue && (isReadyReissue || !pickupCodeHash || !existingEncryptedCode)) {
       pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
-      const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
-      pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
-        .map(value => value.toString(16).padStart(2, "0")).join("");
+      pickupCodeHash = await sha256Hex(pickupCode);
+      pickupEnvelope = await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode);
     }
 
     const statements = [
@@ -5629,6 +5744,15 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
         "pickup_code_attempts/" + orderId
       ));
     }
+    if (pickupEnvelope) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND status=? AND pickup_code_hash=? AND updated_at=?) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now,
+        orderId, dbStatus, pickupCodeHash, now));
+    }
 
     try {
       await env.DB.batch(statements);
@@ -5637,12 +5761,15 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    const visiblePickupCode = isPickupIssue
+      ? (pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash))
+      : null;
     return response({
       success: true,
       autoAssignedCount: dispatchResult.assignedCount,
       order: { id: orderId, status: dbStatus },
-      ...(pickupCode ? { pickup_code: pickupCode, reissued: isReadyReissue } : {}),
-      message: pickupCode
+      ...(visiblePickupCode ? { pickup_code: visiblePickupCode, reissued: isReadyReissue } : {}),
+      message: visiblePickupCode
         ? (isReadyReissue ? "New pickup code issued; previous code is now invalid" : "Order ready for pickup; share this one-time 4-digit code with the Rider")
         : "Order status updated"
     });
@@ -6067,7 +6194,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
         const uid = authResult.user.id;
         const [profile, orderRows, storeRows, settingRows, payoutRows, settlementRows, ratingRows, sosRows, kycRow, agreementRow, feedbackRows, financialRow] = await Promise.all([
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.current_latitude,u.current_longitude,rp.vehicle_type,rp.vehicle_number,rp.upi_id,rp.approved,rp.online,rp.suspended,rp.admin_note,rp.rating_avg,rp.rating_count,rp.kyc_status,rp.shift_started_at,rp.last_seen,rp.gps_accuracy FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider'").bind(uid).first(),
-          env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0) ORDER BY o.created_at DESC LIMIT 100").bind(uid,uid).all(),
+          env.DB.prepare("SELECT o.id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.pickup_code_hash,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0) ORDER BY o.created_at DESC LIMIT 100").bind(uid,uid).all(),
           env.DB.prepare("SELECT id,name,address,latitude,longitude,status FROM stores WHERE status='active' ORDER BY name LIMIT 300").all(),
           env.DB.prepare("SELECT key,value FROM app_settings").all(),
           env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,created_at,paid_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
@@ -6119,8 +6246,24 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
         const orders=[];
         for(const o of orderRows.results||[]){
           const items=await env.DB.prepare("SELECT product_name AS name,quantity AS qty FROM order_items WHERE order_id=?").bind(o.id).all();
+          const rawStatus = String(o.status || "").toLowerCase();
+          const withinStoreGeofence = Number(profile.approved) === 1 &&
+            Number(profile.online) === 1 &&
+            Number(profile.suspended) === 0 &&
+            isWithinStorePickupGeofence({
+              gps_last_seen: profile.last_seen,
+              gps_accuracy: profile.gps_accuracy,
+              rider_current_latitude: profile.current_latitude,
+              rider_current_longitude: profile.current_longitude,
+              store_latitude: o.store_latitude,
+              store_longitude: o.store_longitude
+            });
+          const pickupCode = rawStatus === "ready_for_pickup" && !!o.rider_accepted_at &&
+            !!o.pickup_code_hash && withinStoreGeofence
+            ? await getEncryptedPickupCode(env, o.id, o.pickup_code_hash)
+            : null;
           const sm={placed:"PENDING",confirmed:"ACCEPTED",preparing:"PREPARING",ready_for_pickup:"READY_FOR_PICKUP",picked_up:"PICKED_UP",out_for_delivery:"OUT_FOR_DELIVERY",delivered:"DELIVERED",cancelled:"CANCELLED"};
-          orders.push({orderId:o.id,customerUid:o.customer_id,restaurantId:o.store_id,phone:o.customer_phone||"",address:"",customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,paymentMode:String(o.payment_method||"COD").toUpperCase(),paymentStatus:String(o.payment_status||"PENDING").toUpperCase(),status:sm[String(o.status||"").toLowerCase()]||String(o.status||"PENDING").toUpperCase(),readyForPickup:String(o.status||"").toLowerCase()==="ready_for_pickup",totalAmount:Number(o.total_paise||0)/100,deliveryCharge:Number(o.delivery_fee_paise||0)/100,deliveryUid:o.rider_id,assignedRiderId:o.rider_id,riderAccepted:!!o.rider_accepted_at,riderAcceptedAt:Date.parse(o.rider_accepted_at||"")||0,readyForPickupAt:String(o.status||"").toLowerCase()==="ready_for_pickup"?(Date.parse(o.updated_at||"")||0):0,pickupVerified:["picked_up","out_for_delivery","delivered"].includes(String(o.status||"").toLowerCase()),cancellationLocked:Number(o.cancellation_locked||0)===1||["picked_up","out_for_delivery","delivered"].includes(String(o.status||"").toLowerCase()),deliveryOtpHash:o.delivery_otp_hash||"",deliveryOtpExpiresAt:Date.parse(o.delivery_otp_expires_at||"")||0,deliveryProofPhoto:o.delivery_proof_photo||"",riderLat:o.rider_latitude,riderLng:o.rider_longitude,distanceKm:o.distance_km,riderEarning:Number(o.rider_earning_paise||0)/100,createdAt:Date.parse(o.created_at||"")||0,updatedAt:Date.parse(o.updated_at||"")||0,items:items.results||[]});
+          orders.push({orderId:o.id,customerUid:o.customer_id,restaurantId:o.store_id,phone:o.customer_phone||"",address:"",customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,paymentMode:String(o.payment_method||"COD").toUpperCase(),paymentStatus:String(o.payment_status||"PENDING").toUpperCase(),status:sm[rawStatus]||String(o.status||"PENDING").toUpperCase(),readyForPickup:rawStatus==="ready_for_pickup",totalAmount:Number(o.total_paise||0)/100,deliveryCharge:Number(o.delivery_fee_paise||0)/100,deliveryUid:o.rider_id,assignedRiderId:o.rider_id,riderAccepted:!!o.rider_accepted_at,riderAcceptedAt:Date.parse(o.rider_accepted_at||"")||0,readyForPickupAt:rawStatus==="ready_for_pickup"?(Date.parse(o.updated_at||"")||0):0,pickupOtp:pickupCode,pickupVerified:["picked_up","out_for_delivery","delivered"].includes(rawStatus),cancellationLocked:Number(o.cancellation_locked||0)===1||["picked_up","out_for_delivery","delivered"].includes(rawStatus),deliveryOtpHash:o.delivery_otp_hash||"",deliveryOtpExpiresAt:Date.parse(o.delivery_otp_expires_at||"")||0,deliveryProofPhoto:o.delivery_proof_photo||"",riderLat:o.rider_latitude,riderLng:o.rider_longitude,distanceKm:o.distance_km,riderEarning:Number(o.rider_earning_paise||0)/100,createdAt:Date.parse(o.created_at||"")||0,updatedAt:Date.parse(o.updated_at||"")||0,items:items.results||[]});
         }
         const payouts=(payoutRows.results||[]).map(p=>({id:p.id,riderUid:uid,riderName:profile.name,riderPhone:profile.phone||"",riderUpiId:p.upi_id_snapshot||profile.upi_id||"",amount:Number(p.amount_paise||0)/100,status:String(p.status||"pending").toUpperCase(),createdAt:Date.parse(p.created_at||"")||0}));
         const settlements=(settlementRows.results||[]).map(s=>{
@@ -6439,10 +6582,21 @@ if (riderPickupMatch && request.method === "POST") {
       return response({ success: false, message: "4-digit Store pickup code required" }, 400);
     }
     const order = await env.DB.prepare(
-      "SELECT id,status,rider_id,pickup_code_hash FROM orders WHERE id=? AND rider_id=? LIMIT 1"
+      "SELECT o.id,o.status,o.rider_id,o.pickup_code_hash,o.rider_accepted_at," +
+      "s.latitude AS store_latitude,s.longitude AS store_longitude," +
+      "u.current_latitude AS rider_current_latitude,u.current_longitude AS rider_current_longitude," +
+      "rp.last_seen AS gps_last_seen,rp.gps_accuracy " +
+      "FROM orders o JOIN stores s ON s.id=o.store_id " +
+      "JOIN users u ON u.id=o.rider_id AND u.role='rider' " +
+      "LEFT JOIN rider_profiles rp ON rp.rider_id=u.id " +
+      "WHERE o.id=? AND o.rider_id=? LIMIT 1"
     ).bind(orderId, authResult.user.id).first();
     if (!order) return response({ success: false, message: "Order is not assigned to this Rider" }, 403);
+    if (!order.rider_accepted_at) return response({ success: false, message: "Accept this assigned order before pickup" }, 409);
     if (order.status !== "ready_for_pickup") return response({ success: false, message: "Order is not ready for pickup" }, 409);
+    if (!isRiderAtStoreForPickup(order)) {
+      return response({ success: false, code: "RIDER_NOT_AT_STORE", message: "Reach within 150 metres of the Store with a fresh GPS fix (accuracy 50m or better) before pickup verification." }, 403);
+    }
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
     const nowMs = Date.now();
@@ -6499,7 +6653,8 @@ if (riderPickupMatch && request.method === "POST") {
           crypto.randomUUID(), orderId, authResult.user.id,
           "ready_for_pickup", "picked_up", "Legacy Rider endpoint verified Store-issued random pickup code", now
         ),
-        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath)
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath),
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind("pickup_codes/" + orderId)
       ]);
     } catch (error) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);

@@ -54,3 +54,24 @@ export function chooseRiderCandidate(order, candidates) {
 
   return ranked[0]?.candidate || null;
 }
+
+/**
+ * Server-side Store arrival gate for revealing pickup credentials.
+ * GPS must be no older than 30 seconds, accuracy <= 50m and distance <= 150m.
+ */
+export function isWithinStorePickupGeofence(input, nowMs = Date.now()) {
+  const seenAt = Date.parse(String(input?.gps_last_seen || ""));
+  const ageMs = nowMs - seenAt;
+  const accuracy = Number(input?.gps_accuracy);
+  const riderLat = input?.rider_current_latitude == null ? Number.NaN : Number(input.rider_current_latitude);
+  const riderLng = input?.rider_current_longitude == null ? Number.NaN : Number(input.rider_current_longitude);
+  const storeLat = input?.store_latitude == null ? Number.NaN : Number(input.store_latitude);
+  const storeLng = input?.store_longitude == null ? Number.NaN : Number(input.store_longitude);
+  if (!Number.isFinite(ageMs) || ageMs < -5000 || ageMs > 30000 ||
+      !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 50 ||
+      !Number.isFinite(riderLat) || Math.abs(riderLat) > 90 ||
+      !Number.isFinite(riderLng) || Math.abs(riderLng) > 180 ||
+      !Number.isFinite(storeLat) || Math.abs(storeLat) > 90 ||
+      !Number.isFinite(storeLng) || Math.abs(storeLng) > 180) return false;
+  return haversineKm(riderLat, riderLng, storeLat, storeLng) <= 0.15;
+}
