@@ -1,7 +1,7 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
-import { chooseRiderCandidate, haversineKm } from "./rider-dispatch.mjs";
+import { chooseRiderCandidate, haversineKm, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
@@ -31,20 +31,7 @@ async function saveEncryptedPickupCode(env, orderId, code, actorId, now) {
 }
 
 function isRiderAtStoreForPickup(order, nowMs = Date.now()) {
-  const seenAt = Date.parse(order?.gps_last_seen || "");
-  const ageMs = nowMs - seenAt;
-  const accuracy = Number(order?.gps_accuracy);
-  const riderLat = Number(order?.rider_current_latitude);
-  const riderLng = Number(order?.rider_current_longitude);
-  const storeLat = Number(order?.store_latitude);
-  const storeLng = Number(order?.store_longitude);
-  if (!Number.isFinite(ageMs) || ageMs < -5000 || ageMs > 30000 ||
-      !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 50 ||
-      !Number.isFinite(riderLat) || Math.abs(riderLat) > 90 ||
-      !Number.isFinite(riderLng) || Math.abs(riderLng) > 180 ||
-      !Number.isFinite(storeLat) || Math.abs(storeLat) > 90 ||
-      !Number.isFinite(storeLng) || Math.abs(storeLng) > 180) return false;
-  return haversineKm(riderLat, riderLng, storeLat, storeLng) <= 0.15;
+  return isWithinStorePickupGeofence(order, nowMs);
 }
 
 async function getEncryptedPickupCode(env, orderId, expectedHash) {
