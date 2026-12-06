@@ -458,9 +458,10 @@ jobs:
           const storeStatusRouteStart = source.indexOf('url.pathname === "/api/store/orders/status"');
           const storeStatusRouteEnd = source.indexOf('// STORE: REJECT ORDER BEFORE PICKUP', storeStatusRouteStart);
           const storeStatusRoute = source.slice(storeStatusRouteStart, storeStatusRouteEnd);
-          assert.ok(storeStatusRoute.includes('env.DB.batch(['), 'Store order status and audit event must be atomic');
+          assert.ok(storeStatusRoute.includes('const statements = [') && storeStatusRoute.includes('env.DB.batch(statements)'), 'Store order status and audit event must be committed in one D1 batch');
           assert.ok(storeStatusRoute.includes('INSERT INTO order_events'), 'Store order status must write an audit event');
           assert.ok(storeStatusRoute.includes('results[0]?.meta?.changes') && storeStatusRoute.includes('results[1]?.meta?.changes'), 'Store must verify both order and event writes');
+          assert.ok(storeStatusRoute.includes('pickupEnvelope') && storeStatusRoute.includes('pickup_codes/'), 'Store acceptance must also atomically store the encrypted one-time pickup code');
           console.log('Store order status atomicity: PASS');
           const workerLines = source.split(String.fromCharCode(10));
           const slash = String.fromCharCode(92);
