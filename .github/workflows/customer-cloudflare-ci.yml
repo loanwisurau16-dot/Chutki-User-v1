@@ -59,6 +59,9 @@ jobs:
       - name: Test Customer checkout and Store discount calculation helpers
         run: npx tsx --test src/utils/bazarLogic.test.ts
 
+      - name: Test Customer utility logic and Store discount paise rounding
+        run: npx tsx --test src/utils/bazarLogic.test.ts
+
       - name: TypeScript check
         run: npm run lint
 
@@ -95,6 +98,18 @@ jobs:
           assert.ok(sync.includes('if (payment.status === "success")') && sync.includes('buildPaytmCashbackStatements(env, order, now)'), 'Already-successful Paytm rows must recover missing cashback safely');
           assert.ok(sync.includes('...cashbackStatements') && sync.includes('PAYTM_VERIFY_GUARD') && sync.includes('await env.DB.batch(statements)'), 'Paytm payment success, group verification and cashback must be one guarded D1 batch');
           assert.ok(sync.includes("$.totalCashbackEarned"), 'Paytm lifetime cashback must update with wallet credit');
+          assert.ok(sync.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'Paytm cashback must create missing legacy wallet accounts');
+          const famStart = source.indexOf('async function buildFamGatewayCashbackStatements');
+          const famEnd = source.indexOf('async function verifyFamGatewayWebhookSignature', famStart);
+          assert.ok(famStart >= 0 && famEnd > famStart, 'FamGateway cashback recovery builder missing');
+          const fam = source.slice(famStart, famEnd);
+          assert.ok(fam.includes('famgateway_cashback/') && fam.includes('INSERT OR IGNORE INTO admin_documents'), 'FamGateway cashback must use an idempotent claim');
+          assert.ok(fam.includes('if (payment.status === "success")') && fam.includes('buildFamGatewayCashbackStatements(env,payment,retryNow)'), 'Already-successful FamGateway rows must recover missed cashback');
+          assert.ok(fam.includes('...cashbackStatements') && fam.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'FamGateway payment and cashback must share an atomic batch and upsert wallet account');
+          assert.ok(fam.includes("$.totalCashbackEarned"), 'FamGateway lifetime cashback must be updated');
+          assert.ok(review.includes('INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT'), 'Manual UPI cashback must upsert wallet accounts');
+          assert.ok(checkout.includes('checkoutRequestPaymentMethod = ["UPI","PAYTM","FAMGATEWAY"].includes(mode) ? "upi"'), 'Gateway methods must normalize to the D1 checkout request enum');
+          assert.ok(checkout.includes('payment_method!==checkoutRequestPaymentMethod'), 'Gateway idempotency replay must compare normalized payment methods');
           assert.ok(checkout.includes('groupId="COMBO_"+nowMs+"_"+crypto.randomUUID()'), 'Checkout batch group IDs must not collide within the same millisecond');
 
           const reviewStart = source.indexOf('if (b.action === "upi-payment-review")');
