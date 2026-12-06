@@ -330,48 +330,7 @@ jobs:
           KEY_SHA256="$(keytool -list -v -keystore "$HOME/.config/.android/debug.keystore" -storepass android -alias AndroidDebugKey | awk -F': ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}')"
           APK_SHA256="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{gsub(/:/,"",$2); print tolower($2); exit}')"
           test -n "$KEY_SHA256" && test "$KEY_SHA256" = "$APK_SHA256" || { echo "Customer APK signing certificate does not match persistent key"; exit 1; }
-          BADGING_ALL="$("$AAPT" dump badging "$APK")"
-          BADGING="${BADGING_ALL%%
-        run: |
-          cd android
-          ./gradlew signingReport | grep -A 5 "Variant: debug" || true
-
-      - name: Upload APK as Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: chutki-customer-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
-
-      - name: Prepare direct-download Customer APK and update manifest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk Chutki-Customer.apk
-          cat > update.json <<EOF
-          {
-            "app": "customer",
-            "packageName": "com.chutki.user",
-            "versionCode": ${GITHUB_RUN_NUMBER},
-            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
-            "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/Chutki-Customer.apk",
-            "releaseNotes": "Chutki Customer app update",
-            "forceUpdate": false
-          }
-          EOF
-
-      - name: Publish Customer APK release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: customer-v${{ github.run_number }}
-          name: Chutki Customer v1.1.${{ github.run_number }}
-          make_latest: true
-          files: |
-            Chutki-Customer.apk
-            update.json
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-\n'*}"
+          BADGING="$("$AAPT" dump badging "$APK" | sed -n '1p')"
           echo "$BADGING"
           echo "$BADGING" | grep -F "name='com.chutki.user'" >/dev/null
           echo "$BADGING" | grep -F "versionCode='$GITHUB_RUN_NUMBER'" >/dev/null
