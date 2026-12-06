@@ -63,10 +63,10 @@ export function isWithinStorePickupGeofence(input, nowMs = Date.now()) {
   const seenAt = Date.parse(String(input?.gps_last_seen || ""));
   const ageMs = nowMs - seenAt;
   const accuracy = Number(input?.gps_accuracy);
-  const riderLat = Number(input?.rider_current_latitude);
-  const riderLng = Number(input?.rider_current_longitude);
-  const storeLat = Number(input?.store_latitude);
-  const storeLng = Number(input?.store_longitude);
+  const riderLat = input?.rider_current_latitude == null ? Number.NaN : Number(input.rider_current_latitude);
+  const riderLng = input?.rider_current_longitude == null ? Number.NaN : Number(input.rider_current_longitude);
+  const storeLat = input?.store_latitude == null ? Number.NaN : Number(input.store_latitude);
+  const storeLng = input?.store_longitude == null ? Number.NaN : Number(input.store_longitude);
   if (!Number.isFinite(ageMs) || ageMs < -5000 || ageMs > 30000 ||
       !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 50 ||
       !Number.isFinite(riderLat) || Math.abs(riderLat) > 90 ||
