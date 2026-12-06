@@ -153,6 +153,7 @@ jobs:
           assert.ok(worker.includes('payment_method!==checkoutRequestPaymentMethod'), 'Idempotency replay must compare normalized payment method');
           assert.ok(worker.includes('cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0'), 'Unverified UPI/gateway checkout must not report cashback as credited');
           assert.ok(worker.includes("$.totalCashbackEarned"), 'Gateway cashback verification must update lifetime cashback totals');
+          assert.ok(app.includes('Math.round(batch.subtotal * pct) / 100'), 'Customer Store discount preview must round to paise, not whole rupees');
           assert.ok(app.includes('Math.min(targetCouponDiscount, Math.max(0, totalItemsSubtotal - totalStoreDiscount))'), 'Customer preview must cap coupon discount after Store discount');
           assert.ok(logic.includes('effectiveCouponDiscount'), 'Shared checkout summary must use the same coupon cap');
           console.log('Store offer persistence, Customer catalog, checkout and payout ledger contract: PASS');
