@@ -2313,6 +2313,43 @@ export default {
           const checkoutRequestPaymentMethod = ["UPI","PAYTM","FAMGATEWAY"].includes(mode) ? "upi" : mode.toLowerCase();
           if(address.length<6) return response({success:false,field:"address",message:"Delivery address is required. Enter house/road and locality."},400);
           if(!/^[6-9]\d{9}$/.test(phone)) return response({success:false,field:"phone",message:"Enter a valid 10-digit Indian mobile number."},400);
+
+          // Resolve the order's drop pin before accepting payment/stock. A saved
+          // profile pin is reusable only when the checkout address is exactly the
+          // same normalized address; never substitute the Rider's live GPS.
+          const normalizeAddress = value => String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
+          const rawLat = body.lat ?? body.latitude;
+          const rawLng = body.lng ?? body.longitude;
+          let deliveryLatitude = rawLat == null || rawLat === "" ? null : Number(rawLat);
+          let deliveryLongitude = rawLng == null || rawLng === "" ? null : Number(rawLng);
+          if ((deliveryLatitude == null) !== (deliveryLongitude == null)) {
+            return response({success:false,field:"location",message:"Select a complete delivery map pin (latitude and longitude)."},400);
+          }
+          if (deliveryLatitude == null && deliveryLongitude == null) {
+            const sameSavedAddress = normalizeAddress(address) === normalizeAddress(savedProfile.address);
+            if (sameSavedAddress && savedProfile.lat != null && savedProfile.lng != null) {
+              deliveryLatitude = Number(savedProfile.lat);
+              deliveryLongitude = Number(savedProfile.lng);
+            }
+          }
+          if (deliveryLatitude == null && deliveryLongitude == null) {
+            const locationLink = String(body.locationLink || "").trim();
+            const coordinateMatch =
+              locationLink.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/) ||
+              locationLink.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/) ||
+              locationLink.match(/[?&](?:q|query|destination)=(-?\d+(?:\.\d+)?)(?:%2C|,)\s*(-?\d+(?:\.\d+)?)/i);
+            if (coordinateMatch) {
+              deliveryLatitude = Number(coordinateMatch[1]);
+              deliveryLongitude = Number(coordinateMatch[2]);
+            }
+          }
+          if (deliveryLatitude == null || deliveryLongitude == null ||
+              !Number.isFinite(deliveryLatitude) || !Number.isFinite(deliveryLongitude) ||
+              deliveryLatitude < -90 || deliveryLatitude > 90 ||
+              deliveryLongitude < -180 || deliveryLongitude > 180) {
+            return response({success:false,field:"location",message:"Delivery map pin is missing. Select the customer's exact delivery location on the map before placing this order."},400);
+          }
+
           if(!["COD","UPI","WALLET","PAYTM","FAMGATEWAY"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
           if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
@@ -2425,7 +2462,7 @@ export default {
           const statements=[];
           const checkoutRequestId=crypto.randomUUID();
           // Persist verified checkout contact details for the customer's next order.
-          const checkoutProfile = {...savedProfile,address,phone};
+          const checkoutProfile = {...savedProfile,address,phone,lat:deliveryLatitude,lng:deliveryLongitude};
           statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(checkoutProfile),uid,nowIso,nowIso));
           statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer'").bind(phone,uid));
           statements.push(env.DB.prepare("INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at,cashback_paise) VALUES(?,?,?,?,?,?,?,?)").bind(checkoutRequestId,uid,idempotencyKey,checkoutRequestPaymentMethod,mode==="UPI"?utr:"",total,nowIso,cashback));
@@ -2445,9 +2482,9 @@ export default {
           for(const [orderIndex,order] of orderRows.entries()) {
             const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
             statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount+order.storeDiscount,order.handling,order.tip,submittedCoupon));
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,deliveryLatitude,deliveryLongitude,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount+order.storeDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
-            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),lat:deliveryLatitude,lng:deliveryLongitude,deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
@@ -5491,6 +5528,56 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     });
   } catch (error) {
     return response({ success: false, message: "Could not update order status" }, 500);
+  }
+}
+
+// ADMIN: CORRECT CUSTOMER DELIVERY PIN. Only Admin can repair an active order.
+if (url.pathname === "/api/admin/orders/location" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+
+  try {
+    const body = await request.json().catch(() => ({}));
+    const orderId = String(body.orderId || body.order_id || "").trim();
+    const latitude = body.latitude == null || body.latitude === "" ? NaN : Number(body.latitude);
+    const longitude = body.longitude == null || body.longitude === "" ? NaN : Number(body.longitude);
+    if (!orderId || orderId.length > 100 ||
+        !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return response({success:false,message:"Order ID and valid latitude/longitude are required."},400);
+    }
+
+    const existing = await env.DB.prepare(
+      "SELECT id,status,delivery_latitude,delivery_longitude FROM orders WHERE id=? LIMIT 1"
+    ).bind(orderId).first();
+    if (!existing) return response({success:false,message:"Order not found"},404);
+    if (["delivered","cancelled","rejected"].includes(String(existing.status || "").toLowerCase())) {
+      return response({success:false,message:"Delivery coordinates cannot be changed after an order is closed."},409);
+    }
+
+    const now = new Date().toISOString();
+    const actorId = String(authResult.user.id || "");
+    const actorEmail = String(authResult.user.email || "");
+    const details = JSON.stringify({
+      oldLatitude: existing.delivery_latitude == null ? null : Number(existing.delivery_latitude),
+      oldLongitude: existing.delivery_longitude == null ? null : Number(existing.delivery_longitude),
+      newLatitude: latitude,
+      newLongitude: longitude
+    });
+    await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET delivery_latitude=?,delivery_longitude=?,updated_at=? WHERE id=? AND LOWER(status) NOT IN ('delivered','cancelled','rejected')")
+        .bind(latitude,longitude,now,orderId),
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) SELECT 'ORDER_COORDINATE_GUARD',NULL,NULL,NULL,NULL WHERE changes()!=1"),
+      env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),orderId,actorId,existing.status,existing.status,"Admin corrected the customer delivery GPS pin",now),
+      env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),actorId,actorEmail,"ORDER_DELIVERY_COORDINATES_UPDATED","order",orderId,details,now)
+    ]);
+    return response({success:true,orderId,latitude,longitude,message:"Customer delivery GPS pin saved. Rider can refresh the trip and retry delivery."});
+  } catch (error) {
+    return response({success:false,message:"Could not save the order delivery GPS pin"},500);
   }
 }
 
