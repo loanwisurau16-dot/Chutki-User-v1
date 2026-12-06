@@ -6466,7 +6466,11 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             const checkout=await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1")
               .bind(selected.checkout_request_id,selected.customer_id).first();
             const cashbackPaise=Math.max(0,Math.floor(Number(checkout?.cashback_paise||0)));
-            if(Number.isSafeInteger(cashbackPaise) && cashbackPaise>0) {
+            const legacyCashback=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE customer_id=? AND reference_type='CASHBACK' AND reference_id=? AND note='Order cashback' LIMIT 1")
+              .bind(selected.customer_id,groupId).first();
+            // Pre-fix UPI orders may already have received cashback at checkout.
+            // Never credit those historical groups a second time.
+            if(!legacyCashback && Number.isSafeInteger(cashbackPaise) && cashbackPaise>0) {
               const claimId=crypto.randomUUID();
               const claimPath="upi_cashback/"+groupId;
               const profilePath="customer/"+selected.customer_id+"/profile";
