@@ -3993,11 +3993,11 @@ body {
   text-overflow: ellipsis;
 }
 
-/* Four products per line on phones — cards become compact, scannable tiles */
+/* Three products per line on phones — square product-image tiles */
 @media (max-width: 700px) {
   #products-feed-section .product-grid-quick-view {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     align-items: stretch;
     gap: 7px;
     row-gap: 9px;
@@ -4074,7 +4074,8 @@ body {
 
   #products-feed-section .qc-img-wrap {
     width: 100%;
-    height: clamp(48px, 15vw, 66px);
+    height: auto;
+    aspect-ratio: 1 / 1;
     flex: 0 0 auto;
     margin: 27px 0 6px;
     border: 1px solid #e6f2e9;
@@ -4346,7 +4347,9 @@ body {
   }
 
   #products-feed-section .qc-img-wrap {
-    height: 48px;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1 / 1;
   }
 
   #products-feed-section .qc-price {
