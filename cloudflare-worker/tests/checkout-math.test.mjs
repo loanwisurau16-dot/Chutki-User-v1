@@ -66,3 +66,26 @@ test("rejects a coupon larger than the subtotal and totals that cannot reconcile
     { storeId: "store-b", items: [], subtotal: 80 }
   ], { deliveryFee: 0, handlingFee: 0, tip: 0, couponDiscount: 0, checkoutTotal: 100 }), /exceed/);
 });
+
+test("applies each Store discount to that Store and keeps the group sum exact", () => {
+  const rows = buildStoreOrderTotals([
+    { storeId: "store-a", items: [], subtotal: 10000, storeDiscount: 1000 },
+    { storeId: "store-b", items: [], subtotal: 5000, storeDiscount: 500 }
+  ], {
+    deliveryFee: 2500,
+    handlingFee: 0,
+    tip: 0,
+    couponDiscount: 1000,
+    checkoutTotal: 15000
+  });
+  assert.deepEqual(rows.map(row => row.storeDiscount), [1000, 500]);
+  assert.deepEqual(rows.map(row => row.couponDiscount), [1000, 0]);
+  assert.deepEqual(rows.map(row => row.total), [10500, 4500]);
+  assert.equal(rows.reduce((sum, row) => sum + row.total, 0), 15000);
+});
+
+test("rejects Store discounts larger than the Store's subtotal", () => {
+  assert.throws(() => buildStoreOrderTotals([
+    { storeId: "store-a", items: [], subtotal: 500, storeDiscount: 501 }
+  ], { deliveryFee: 0, handlingFee: 0, tip: 0, couponDiscount: 0, checkoutTotal: 100 }), /Store discount is invalid/);
+});
