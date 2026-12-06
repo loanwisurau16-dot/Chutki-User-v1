@@ -4073,11 +4073,11 @@ body {
   }
 
   #products-feed-section .qc-img-wrap {
-    width: 100%;
+    width: min(100%, clamp(82px, 18vw, 112px));
     height: auto;
     aspect-ratio: 1 / 1;
     flex: 0 0 auto;
-    margin: 27px 0 6px;
+    margin: 23px auto 5px;
     border: 1px solid #e6f2e9;
     border-radius: 10px;
     background: radial-gradient(circle at 50% 42%, #ffffff 0%, #f3fbf4 72%, #edf8ef 100%);
@@ -4104,7 +4104,7 @@ body {
     flex: 1 1 auto;
     flex-direction: column;
     min-width: 0;
-    gap: 4px;
+    gap: 3px;
   }
 
   #products-feed-section .qc-store-tag {
@@ -4139,10 +4139,10 @@ body {
   #products-feed-section .qc-dist-pill {
     display: inline-flex;
     max-width: 100%;
-    min-height: 16px;
+    min-height: 14px;
     align-items: center;
     gap: 2px;
-    padding: 2px 4px;
+    padding: 1px 4px;
     border-radius: 5px;
     font-size: 7px;
     font-weight: 850;
@@ -4347,7 +4347,7 @@ body {
   }
 
   #products-feed-section .qc-img-wrap {
-    width: 100%;
+    width: min(100%, 82px);
     height: auto;
     aspect-ratio: 1 / 1;
   }
