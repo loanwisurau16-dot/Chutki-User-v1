@@ -106,6 +106,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </div>
 
       <div
+        className="qc-product-info"
         onClick={() => onOpenDetail(item.storeId, item.itemId)}
         style={{ cursor: 'pointer' }}
       >
