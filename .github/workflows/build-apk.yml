@@ -96,8 +96,8 @@ jobs:
           path = "android/app/build.gradle"
           source = open(path, encoding="utf-8").read()
           version = int(os.environ["GITHUB_RUN_NUMBER"])
-          source, count_code = re.subn(r"versionCode\s+\d+", f"versionCode {version}", source, count=1)
-          source, count_name = re.subn(r"versionName\s+[\"'][^\"']+[\"']", f'versionName "1.1.{version}"', source, count=1)
+          source, count_code = re.subn(r"versionCode\s*=?\s*\d+", f"versionCode {version}", source, count=1)
+          source, count_name = re.subn(r"versionName\s*=?\s*[\"'][^\"']+[\"']", f'versionName "1.1.{version}"', source, count=1)
           if count_code != 1 or count_name != 1:
               raise SystemExit("Could not set Android versionCode/versionName in generated Gradle file")
           open(path, "w", encoding="utf-8").write(source)
