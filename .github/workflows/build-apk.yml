@@ -8,6 +8,9 @@ on:
       - feature/cloudflare-d1-customer-migration
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build React App and Android APK
@@ -86,6 +89,101 @@ jobs:
           EOF
           npx cap add android
           npx cap sync android
+
+          # Monotonic versioning lets the Android app compare itself with the published manifest.
+          python3 - <<'PY'
+          import os, re
+          path = "android/app/build.gradle"
+          source = open(path, encoding="utf-8").read()
+          version = int(os.environ["GITHUB_RUN_NUMBER"])
+          source, count_code = re.subn(r"versionCode\\s+\\d+", f"versionCode {version}", source, count=1)
+          source, count_name = re.subn(r"versionName\\s+[\"'][^\"']+[\"']", f'versionName "1.1.{version}"', source, count=1)
+          if count_code != 1 or count_name != 1:
+              raise SystemExit("Could not set Android versionCode/versionName in generated Gradle file")
+          open(path, "w", encoding="utf-8").write(source)
+          PY
+
+          # Native checker is called before the Capacitor WebView starts.
+          mkdir -p android/app/src/main/java/com/chutki/user
+          cat > android/app/src/main/java/com/chutki/user/AppUpdateChecker.java <<'JAVA'
+          package com.chutki.user;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.util.Log;
+          import org.json.JSONObject;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          final class AppUpdateChecker {
+              private static final String TAG = "ChutkiAppUpdate";
+              static void checkForUpdate(Activity activity) {
+                  new Thread(() -> {
+                      HttpURLConnection connection = null;
+                      try {
+                          String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";
+                          connection = (HttpURLConnection) new URL(manifestUrl + "?ts=" + System.currentTimeMillis()).openConnection();
+                          connection.setRequestMethod("GET");
+                          connection.setConnectTimeout(5000);
+                          connection.setReadTimeout(5000);
+                          connection.setInstanceFollowRedirects(true);
+                          connection.setUseCaches(false);
+                          connection.setRequestProperty("Accept", "application/json");
+                          if (connection.getResponseCode() < 200 || connection.getResponseCode() >= 300) return;
+                          byte[] bytes = connection.getInputStream().readAllBytes();
+                          JSONObject json = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                          String packageName = json.optString("packageName", "");
+                          String downloadUrl = json.optString("downloadUrl", "");
+                          if (!packageName.isEmpty() && !activity.getPackageName().equals(packageName)) return;
+                          if (!downloadUrl.startsWith("https://")) return;
+                          android.content.pm.PackageInfo info = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
+                          long currentCode = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+                          long latestCode = json.optLong("versionCode", 0);
+                          if (latestCode <= currentCode) return;
+                          String versionName = json.optString("versionName", "Latest version");
+                          String notes = json.optString("releaseNotes", "");
+                          boolean force = json.optBoolean("forceUpdate", false);
+                          String message = "A new version (" + versionName + ") is available."
+                                  + (notes.isEmpty() ? "" : "\n\n" + notes)
+                                  + "\n\nDownload and install the update to continue using the latest app.";
+                          activity.runOnUiThread(() -> {
+                              if (activity.isFinishing() || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed())) return;
+                              AlertDialog.Builder dialog = new AlertDialog.Builder(activity)
+                                      .setTitle(force ? "Update required" : "Update available")
+                                      .setMessage(message)
+                                      .setPositiveButton("Download update", (d, which) -> {
+                                          try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))); }
+                                          catch (Exception e) { Log.e(TAG, "Could not open APK download", e); }
+                                      });
+                              if (!force) dialog.setNegativeButton("Later", null);
+                              dialog.setCancelable(!force);
+                              dialog.show();
+                          });
+                      } catch (Exception e) {
+                          Log.w(TAG, "Update check skipped; app startup continues", e);
+                      } finally {
+                          if (connection != null) connection.disconnect();
+                      }
+                  }).start();
+              }
+          }
+          JAVA
+
+          cat > android/app/src/main/java/com/chutki/user/MainActivity.java <<'JAVA'
+          package com.chutki.user;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  AppUpdateChecker.checkForUpdate(this);
+              }
+          }
+          JAVA
 
       # =========================================================================
       # 1. APP HOME-SCREEN ICON GENERATION (Safe-Zone Centered)
@@ -194,9 +292,51 @@ jobs:
           cd android
           ./gradlew signingReport | grep -A 5 "Variant: debug" || true
 
+      - name: Restore persistent Customer signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: chutki-customer-debug-signing-v1
+
+      - name: Create Customer signing key only on first build
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
+          fi
+
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
         with:
           name: chutki-customer-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+      - name: Prepare direct-download Customer APK and update manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Chutki-Customer.apk
+          cat > update.json <<EOF
+          {
+            "app": "customer",
+            "packageName": "com.chutki.user",
+            "versionCode": ${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
+            "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/Chutki-Customer.apk",
+            "releaseNotes": "Chutki Customer app update",
+            "forceUpdate": false
+          }
+          EOF
+
+      - name: Publish Customer APK release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: customer-v${{ github.run_number }}
+          name: Chutki Customer v1.1.${{ github.run_number }}
+          make_latest: true
+          files: |
+            Chutki-Customer.apk
+            update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
