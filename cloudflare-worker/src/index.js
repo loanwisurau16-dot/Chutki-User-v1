@@ -1,5 +1,6 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
+import { aggregateCheckoutQuantities, buildStoreOrderTotals } from "./checkout-math.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -2249,14 +2250,11 @@ export default {
           if(!["COD","UPI","WALLET","PAYTM","FAMGATEWAY"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
           if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
-          const qtyByProduct=new Map();
-          for(const item of rawItems) {
-            const productId=String(item.itemId||item.productId||"");
-            const storeId=String(item.storeId||"");
-            const qty=Math.floor(Number(item.qty||item.quantity||0));
-            if(!productId||!storeId||!Number.isInteger(qty)||qty<1||qty>50) return response({success:false,message:"Invalid cart item"},400);
-            const key=storeId+"::"+productId;
-            qtyByProduct.set(key,(qtyByProduct.get(key)||0)+qty);
+          let qtyByProduct;
+          try {
+            qtyByProduct=aggregateCheckoutQuantities(rawItems,50);
+          } catch(error) {
+            return response({success:false,message:String(error?.message||"Invalid cart item")},400);
           }
           actionStage = "checkout:validate-products";
           const products=[];
@@ -2309,7 +2307,7 @@ export default {
               const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+priorOrders.results[0].id).first();
               priorMeta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
             } catch {}
-            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
+            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:mode==="UPI"?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
           }
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
           const expected=Number(body.expectedTotalPaise);
@@ -2331,15 +2329,10 @@ export default {
           const otpDigest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
           const deliveryOtpHash=Array.from(new Uint8Array(otpDigest)).map(v=>v.toString(16).padStart(2,"0")).join("");
           const deliveryOtpExpires=new Date(nowMs+24*60*60*1000).toISOString();
-          const orderRows=[];
-          let first=true, remainingCoupon=couponDiscount;
-          for(const group of groups.values()) {
-            const fee=first?deliveryFee:0, handling=first?handlingFee:0, groupTip=first?tip:0;
-            const discount=first?remainingCoupon:0; remainingCoupon-=discount; first=false;
-            const groupTotal=Math.max(100,group.subtotal+fee+handling+groupTip-discount);
-            const orderId=crypto.randomUUID();
-            orderRows.push({id:orderId,storeId:group.storeId,items:group.items,subtotal:group.subtotal,delivery:fee,total:groupTotal,tip:groupTip,handling,couponDiscount:discount});
-          }
+          const allocatedOrderRows=buildStoreOrderTotals(Array.from(groups.values()),{
+            deliveryFee,handlingFee,tip,couponDiscount,checkoutTotal:total
+          });
+          const orderRows=allocatedOrderRows.map(row=>({id:crypto.randomUUID(),...row}));
           actionStage = "checkout:build-order-batch";
           const statements=[];
           const checkoutRequestId=crypto.randomUUID();
@@ -2370,7 +2363,9 @@ export default {
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
-          if(cashback>0 && mode!=="PAYTM" && mode!=="FAMGATEWAY") {
+          // Manual UPI is not trusted until Admin verifies the UTR. Its cashback is
+          // released by the Admin review transaction, not at checkout time.
+          if(cashback>0 && mode!=="UPI" && mode!=="PAYTM" && mode!=="FAMGATEWAY") {
             statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
@@ -2378,13 +2373,13 @@ export default {
           actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
           actionStage = "checkout:post-commit";
-          if(cashback>0 && mode!=="PAYTM" && mode!=="FAMGATEWAY") {
+          if(cashback>0 && mode!=="UPI" && mode!=="PAYTM" && mode!=="FAMGATEWAY") {
             const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
             const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:mode==="UPI"?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
@@ -6437,7 +6432,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         if (b.action === "upi-payment-review") {
           const oid=id(b.orderId),approve=b.approve===true,reason=note(b.reason)||"UPI proof rejected by Admin";
           if(!oid) return response({success:false,message:"Order ID required"},400);
-          const selected=await env.DB.prepare("SELECT id,batch_group_id,payment_method,payment_status,status FROM orders WHERE id=?").bind(oid).first();
+          const selected=await env.DB.prepare("SELECT id,batch_group_id,payment_method,payment_status,status,customer_id,checkout_request_id FROM orders WHERE id=?").bind(oid).first();
           if(!selected) return response({success:false,message:"Order not found"},404);
           if(String(selected.payment_method||"").toUpperCase()!=="UPI" || String(selected.payment_status||"").toLowerCase()!=="pending_verification") {
             return response({success:false,message:"Only pending UPI payments can be reviewed"},409);
@@ -6462,10 +6457,34 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           }
           statements.push(env.DB.prepare("UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?)")
             .bind(approve?"paid":"rejected",groupId,approve?"paid":"rejected",now));
-          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve}));
+
+          // Release the cashback only after every UPI order in the checkout group
+          // has been marked paid. A unique claim path makes retries/double-clicks safe.
+          let cashbackCreditedPaise=0;
+          if(approve && selected.checkout_request_id && selected.customer_id) {
+            const checkout=await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1")
+              .bind(selected.checkout_request_id,selected.customer_id).first();
+            const cashbackPaise=Math.max(0,Math.floor(Number(checkout?.cashback_paise||0)));
+            if(Number.isSafeInteger(cashbackPaise) && cashbackPaise>0) {
+              const claimId=crypto.randomUUID();
+              const claimPath="upi_cashback/"+groupId;
+              const profilePath="customer/"+selected.customer_id+"/profile";
+              const marker=JSON.stringify({claimId,customerId:selected.customer_id,batchGroupId:groupId,amountPaise:cashbackPaise,createdAt:now});
+              statements.push(env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='paid' AND updated_at=?)=?")
+                .bind(claimPath,marker,actor.id,now,now,groupId,now,groupRows.length));
+              statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Verified manual UPI order cashback','CASHBACK',?,?,? WHERE changes()=1")
+                .bind(claimId,selected.customer_id,cashbackPaise,groupId,actor.id,now));
+              statements.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at")
+                .bind(selected.customer_id,cashbackPaise,now,claimId));
+              statements.push(env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_by=?,updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?)")
+                .bind(cashbackPaise/100,cashbackPaise/100,actor.id,now,profilePath,claimId));
+              cashbackCreditedPaise=cashbackPaise;
+            }
+          }
+          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve,cashbackCreditedPaise}));
           const out=await env.DB.batch(statements);
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
-          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected"});
+          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise});
         }
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
