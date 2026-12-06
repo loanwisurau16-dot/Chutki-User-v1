@@ -327,9 +327,17 @@ jobs:
           AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -x "$APKSIGNER" && test -x "$AAPT"
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          KEY_SHA256="$(keytool -list -v -keystore "$HOME/.config/.android/debug.keystore" -storepass android -alias AndroidDebugKey | awk -F': ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}')"
-          APK_SHA256="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{gsub(/:/,"",$2); print tolower($2); exit}')"
-          test -n "$KEY_SHA256" && test "$KEY_SHA256" = "$APK_SHA256" || { echo "Customer APK signing certificate does not match persistent key"; exit 1; }
+          KEY_DER_SHA256="$(keytool -exportcert -keystore "$HOME/.config/.android/debug.keystore" -storepass android -alias AndroidDebugKey | sha256sum | awk '{print tolower($1)}')"
+          APK_CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
+          APK_SHA256="$(printf '%s\n' "$APK_CERTS" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {gsub(/:/,"",$NF); print tolower($NF); exit}')"
+          echo "Customer key certificate SHA-256: $KEY_DER_SHA256"
+          echo "Customer APK certificate SHA-256:  $APK_SHA256"
+          if [ -z "$APK_SHA256" ]; then
+            echo "Could not parse APK certificate fingerprint:"
+            printf '%s\n' "$APK_CERTS"
+            exit 1
+          fi
+          test "$KEY_DER_SHA256" = "$APK_SHA256" || { echo "Customer APK signing certificate does not match persistent key"; exit 1; }
           BADGING="$("$AAPT" dump badging "$APK" | sed -n '1p')"
           echo "$BADGING"
           echo "$BADGING" | grep -F "name='com.chutki.user'" >/dev/null
