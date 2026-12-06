@@ -3831,9 +3831,12 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     ];
     if (pickupEnvelope) {
       statements.push(env.DB.prepare(
-        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND store_id=? AND status='confirmed' AND pickup_code_hash=? AND updated_at=?) " +
         "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
-      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now));
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now,
+        orderId, store.id, pickupCodeHash, now));
     }
     const results = await env.DB.batch(statements);
     if (Number(results[0]?.meta?.changes || 0) !== 1 ||
@@ -4619,8 +4622,9 @@ if (
         !["picked_up", "out_for_delivery", "delivered", "cancelled"].includes(String(order.status || "").toLowerCase())
         ? await getEncryptedPickupCode(env, order.id, order.pickup_code_hash)
         : null;
+      const { pickup_code_hash: _pickupCodeHash, ...storeOrder } = order;
       orders.push({
-        ...order,
+        ...storeOrder,
         rider_accepted: !!order.rider_accepted_at,
         pickup_code: pickupCode,
         items: itemResult.results || []
@@ -4724,9 +4728,12 @@ if (
     ];
     if (pickupEnvelope) {
       statements.push(env.DB.prepare(
-        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND store_id=? AND status='ready_for_pickup' AND pickup_code_hash=? AND updated_at=?) " +
         "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
-      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now));
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now,
+        orderId, store.id, pickupCodeHash, now));
     }
 
     try {
@@ -5739,9 +5746,12 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     }
     if (pickupEnvelope) {
       statements.push(env.DB.prepare(
-        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) " +
+        "SELECT ?,?,?,?,? WHERE EXISTS (" +
+        "SELECT 1 FROM orders WHERE id=? AND status=? AND pickup_code_hash=? AND updated_at=?) " +
         "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
-      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now));
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now,
+        orderId, dbStatus, pickupCodeHash, now));
     }
 
     try {
