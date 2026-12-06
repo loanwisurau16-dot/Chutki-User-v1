@@ -64,6 +64,35 @@ test("Store acceptance issues encrypted code; Rider sync releases it only after 
   assert.ok(sync.includes("pickupOtp:pickupCode"));
 });
 
+test("Store order refresh repairs legacy hashes without encrypted envelopes", () => {
+  const helperStart = worker.indexOf("async function ensureStorePickupCode");
+  const helperEnd = worker.indexOf("function isRiderAtStoreForPickup", helperStart);
+  const storeStart = worker.indexOf("// STORE: VIEW OWN ORDERS");
+  const storeEnd = worker.indexOf("// STORE: MARK ORDER READY FOR PICKUP", storeStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart, "Store pickup recovery helper missing");
+  assert.ok(storeStart >= 0 && storeEnd > storeStart, "Store order list route missing");
+  const helper = worker.slice(helperStart, helperEnd);
+  const storeRoute = worker.slice(storeStart, storeEnd);
+  for (const token of [
+    '"confirmed", "preparing", "ready_for_pickup"',
+    "order?.pickup_verified_at != null",
+    "cancellation_locked",
+    "await getEncryptedPickupCode(env, orderId, order.pickup_code_hash)",
+    "crypto.getRandomValues",
+    "await sha256Hex(code)",
+    "await encryptPickupCode(env.JWT_SECRET, orderId, code)",
+    "UPDATE orders SET pickup_code_hash=?",
+    "pickup_code_hash IS ?",
+    "pickup_verified_at IS NULL",
+    "COALESCE(cancellation_locked,0)=0",
+    '"pickup_codes/" + orderId',
+    "await env.DB.batch([",
+    "orderChanged && eventWritten && envelopeWritten"
+  ]) assert.ok(helper.includes(token), "Missing safe pickup recovery guard: "+token);
+  assert.ok(storeRoute.includes("ensureStorePickupCode(env, order, store.id, authResult.user.id)"),
+    "Store order refresh must automatically repair missing legacy encrypted codes");
+});
+
 test("Pickup verification repeats assignment, acceptance, Ready and Store arrival checks", () => {
   const start = worker.indexOf('url.pathname === "/api/rider/verify-pickup"');
   const end = worker.indexOf("// LEGACY RIDER: SINGLE-ORDER DELIVERY COMPLETION.", start);
