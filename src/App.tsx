@@ -587,6 +587,13 @@ export default function App() {
     setAuthReady(true);
   }, []);
 
+  // Only a definitive refresh rejection ends a Customer session; temporary network failures do not.
+  useEffect(() => {
+    const handleSessionExpired = () => setCurrentUser(null);
+    window.addEventListener('chutki-customer-session-expired', handleSessionExpired);
+    return () => window.removeEventListener('chutki-customer-session-expired', handleSessionExpired);
+  }, []);
+
   useEffect(() => {
     if (!currentUser?.uid) return;
     let cancelled = false;
