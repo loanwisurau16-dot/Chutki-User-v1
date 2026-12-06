@@ -3696,3 +3696,205 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .customer-menu-backdrop, .customer-menu-drawer { animation: none; }
 }
+
+
+/* Chutki customer catalog: scan four products quickly without shrinking mobile controls */
+.product-grid-quick-view {
+  align-items: stretch;
+}
+
+.product-grid-quick-view .qc-product-card {
+  min-width: 0;
+  height: 100%;
+}
+
+@media (max-width: 600px) {
+  #products-feed-section .product-grid-quick-view {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+    row-gap: 10px;
+    margin-bottom: 1.1rem;
+  }
+
+  #products-feed-section .qc-product-card {
+    padding: 0.58rem;
+    border: 1px solid #e3e9e5;
+    border-radius: 15px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.045);
+    justify-content: flex-start;
+  }
+
+  #products-feed-section .qc-img-wrap {
+    height: 78px;
+    margin: 13px 0 6px;
+    border-radius: 10px;
+    background: #f8faf9;
+    overflow: hidden;
+  }
+
+  #products-feed-section .qc-img {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    padding: 4px;
+    box-sizing: border-box;
+  }
+
+  #products-feed-section .qc-fav-btn {
+    width: 36px;
+    height: 36px;
+    top: 7px;
+    right: 7px;
+    font-size: 0.8rem;
+  }
+
+  #products-feed-section .qc-sale-badge,
+  #products-feed-section .qc-timer-badge {
+    top: 8px;
+    left: 7px;
+    max-width: calc(100% - 52px);
+    padding: 3px 5px;
+    font-size: 0.56rem;
+    line-height: 1.2;
+  }
+
+  #products-feed-section .qc-store-tag {
+    max-width: 100%;
+    margin-bottom: 4px;
+    padding: 2px 5px;
+    border-radius: 6px;
+    font-size: 0.58rem;
+    line-height: 1.25;
+  }
+
+  #products-feed-section .qc-meta-badges {
+    gap: 3px;
+    margin-bottom: 4px;
+  }
+
+  #products-feed-section .qc-stock-pill,
+  #products-feed-section .qc-dist-pill,
+  #products-feed-section .store-distance-pill {
+    max-width: 100%;
+    padding: 2px 5px;
+    border-radius: 6px;
+    font-size: 0.57rem;
+    line-height: 1.25;
+  }
+
+  #products-feed-section .qc-name {
+    min-height: 2.05em;
+    margin-bottom: 3px;
+    font-size: 0.78rem;
+    line-height: 1.28;
+    font-weight: 850;
+    overflow-wrap: anywhere;
+  }
+
+  #products-feed-section .qc-unit {
+    min-height: 1.35em;
+    max-height: 1.35em;
+    margin-bottom: 7px;
+    font-size: 0.64rem;
+    line-height: 1.35;
+    -webkit-line-clamp: 1;
+  }
+
+  #products-feed-section .qc-footer {
+    min-height: 40px;
+    gap: 5px;
+    margin-top: auto;
+    padding-top: 6px;
+  }
+
+  #products-feed-section .qc-price {
+    font-size: 0.9rem;
+    line-height: 1.2;
+  }
+
+  #products-feed-section .qc-mrp {
+    display: block;
+    margin-left: 0;
+    font-size: 0.61rem;
+    line-height: 1.2;
+  }
+
+  #products-feed-section .qc-add-btn {
+    min-width: 56px;
+    min-height: 40px;
+    padding: 6px 9px;
+    border-radius: 10px;
+    font-size: 0.69rem;
+  }
+
+  #products-feed-section .qc-counter {
+    min-height: 40px;
+    border-radius: 10px;
+  }
+
+  #products-feed-section .qc-counter-btn {
+    min-width: 30px;
+    min-height: 40px;
+    padding: 0 7px;
+  }
+
+  #products-feed-section .qc-counter-val {
+    min-width: 16px;
+    font-size: 0.75rem;
+  }
+
+  #products-feed-section .qc-product-card.is-out-of-stock {
+    opacity: 1;
+    background: #f8faf9;
+  }
+
+  #products-feed-section .qc-product-card.is-out-of-stock .qc-add-btn {
+    background: #f1f5f9;
+  }
+}
+
+/* Compact handsets: keep labels readable and avoid horizontal overflow */
+@media (max-width: 360px) {
+  #products-feed-section .product-grid-quick-view {
+    gap: 7px;
+    row-gap: 8px;
+  }
+
+  #products-feed-section .qc-product-card {
+    padding: 0.5rem;
+  }
+
+  #products-feed-section .qc-img-wrap {
+    height: 70px;
+  }
+
+  #products-feed-section .qc-name {
+    font-size: 0.74rem;
+  }
+
+  #products-feed-section .qc-add-btn {
+    min-width: 52px;
+    padding-right: 7px;
+    padding-left: 7px;
+  }
+
+  #products-feed-section .qc-counter-btn {
+    min-width: 27px;
+  }
+}
+
+/* Wider catalogs adapt to the available space; phones retain two readable columns */
+@media (min-width: 700px) {
+  #products-feed-section .product-grid-quick-view {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+
+@media (min-width: 1024px) {
+  #products-feed-section .product-grid-quick-view {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
