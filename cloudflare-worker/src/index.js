@@ -5852,28 +5852,32 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const b=await request.json().catch(()=>({})), ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String).filter(x=>x.length&&x.length<100))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
       const now=new Date().toISOString();
-      const accepted=[];
+      const acceptableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
       for(const id of ids){
         const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider: "+id},403);
-        // A rider may accept an Admin-assigned order as soon as checkout places it.
-        // Store readiness is a separate gate enforced by /api/rider/verify-pickup.
-        const acceptableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
         if(!acceptableStatuses.includes(String(o.status||"").toLowerCase())) {
           return response({success:false,message:"Order cannot be accepted in current status",current_status:o.status},409);
         }
-        // Recheck status and assignment atomically so a cancellation/reassignment
-        // between the read and write cannot be accepted.
-        const update=await env.DB.prepare(
-          "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')"
-        ).bind(now,now,id,a.user.id).run();
-        if(update.meta.changes!==1) {
-          const latest=await env.DB.prepare("SELECT status,rider_id FROM orders WHERE id=?").bind(id).first();
-          return response({success:false,message:"Order status or assignment changed. Refresh assigned trips.",current_status:latest?.status||"missing"},409);
-        }
-        accepted.push(id);
       }
-      return response({success:true,acceptedOrderIds:accepted,acceptedAt:now});
+      // All requested orders are prevalidated first; the D1 guard below rolls
+      // back the entire batch if any assignment/status changes before its write.
+      const statements=ids.map(id=>env.DB.prepare(
+        "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')"
+      ).bind(now,now,id,a.user.id));
+      const idSlots=ids.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_ACCEPT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at=? AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?"
+      ).bind(...ids,a.user.id,now,now,ids.length));
+      try {
+        const results=await env.DB.batch(statements);
+        if(results.slice(0,ids.length).some(result=>Number(result?.meta?.changes||0)!==1)) {
+          return response({success:false,message:"One or more orders changed. No orders were accepted; refresh and retry."},409);
+        }
+      } catch {
+        return response({success:false,message:"Orders changed while accepting. No orders were accepted; refresh and retry."},409);
+      }
+      return response({success:true,acceptedOrderIds:ids,acceptedAt:now});
     }
     // RIDER: PASS A PRE-PICKUP TRIP TO THE NEXT AVAILABLE APPROVED RIDER.
     if(url.pathname==="/api/rider/pass-orders" && request.method==="POST"){
@@ -5883,7 +5887,13 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const b=await request.json().catch(()=>({})), ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
       const rows=[];
-      for(const id of ids){const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);if(["picked_up","out_for_delivery","delivered"].includes(o.status))return response({success:false,message:"Picked-up or completed orders cannot be passed"},409);rows.push(o);}
+      const passableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
+      for(const id of ids){
+        const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
+        if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
+        if(!passableStatuses.includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Only pre-pickup active orders can be passed; cancelled, picked-up or completed orders cannot be reassigned"},409);
+        rows.push(o);
+      }
       const lat=Number(b.fallbackLat),lng=Number(b.fallbackLng);
       const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
       const distance=(x,y)=>{const rad=v=>v*Math.PI/180,dl=rad(x.lat-lat),dn=rad(x.lng-lng),h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(x.lat))*Math.sin(dn/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
@@ -5894,12 +5904,27 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       }
       if(!next)return response({success:true,reassigned:false,message:"No other approved online rider is currently available"});
       const now=new Date().toISOString();
+      const reason=String(b.reason||"Rider passed trip").slice(0,200);
+      const statements=rows.map(o=>env.DB.prepare(
+        "UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND status=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
+      ).bind(next.id,now,o.id,a.user.id,o.status,next.id));
+      const idSlots=rows.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_PASS_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at IS NULL AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?"
+      ).bind(...ids,next.id,now,rows.length));
       for(const o of rows){
-        const assigned=await env.DB.prepare("UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)").bind(next.id,now,o.id,a.user.id,next.id).run();
-        if(Number(assigned.meta?.changes||0)!==1)return response({success:false,message:"Selected replacement Rider is no longer eligible. Refresh the trip."},409);
-        await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),o.id,a.user.id,o.status,o.status,"Rider passed trip: "+String(b.reason||"").slice(0,200),now).run();
+        statements.push(env.DB.prepare(
+          "INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,?, ?,? FROM orders WHERE id=? AND rider_id=? AND updated_at=?"
+        ).bind(crypto.randomUUID(),a.user.id,o.status,o.status,"Rider passed trip: "+reason,now,o.id,next.id,now));
       }
-      return response({success:true,reassigned:true,reassignedTo:next.id});
+      try {
+        const result=await env.DB.batch(statements);
+        if(result.slice(0,rows.length).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Selected replacement Rider or order changed. No orders were reassigned; refresh and retry."},409);
+        if(result.slice(rows.length+1).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Order audit could not be saved. No orders were reassigned; refresh and retry."},409);
+      } catch {
+        return response({success:false,message:"Rider reassignment failed atomically. No orders were reassigned; refresh and retry."},409);
+      }
+      return response({success:true,reassigned:true,reassignedTo:next.id,reassignedOrderIds:ids});
     }
     // RIDER: START THE DELIVERY LEG AFTER VERIFIED PICKUP.
     if(url.pathname==="/api/rider/start-transit" && request.method==="POST"){
@@ -5908,14 +5933,35 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
       const b=await request.json().catch(()=>({})),ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
-      const now=new Date().toISOString();
+      const orders=[];
       for(const id of ids){
         const o=await env.DB.prepare("SELECT id,status,rider_id FROM orders WHERE id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
         if(o.status!=="picked_up"&&o.status!=="out_for_delivery")return response({success:false,message:"Pickup must be verified before starting transit"},409);
-        if(o.status==="picked_up"){await env.DB.prepare("UPDATE orders SET status='out_for_delivery',updated_at=? WHERE id=? AND rider_id=? AND status='picked_up'").bind(now,id,a.user.id).run();await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,"picked_up","out_for_delivery","Rider started delivery transit",now).run();}
+        orders.push(o);
       }
-      return response({success:true,status:"out_for_delivery"});
+      const now=new Date().toISOString();
+      const pickedUp=orders.filter(o=>o.status==="picked_up");
+      const statements=pickedUp.map(o=>env.DB.prepare(
+        "UPDATE orders SET status='out_for_delivery',updated_at=? WHERE id=? AND rider_id=? AND status='picked_up'"
+      ).bind(now,o.id,a.user.id));
+      const idSlots=ids.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_TRANSIT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND status='out_for_delivery') != ?"
+      ).bind(...ids,a.user.id,orders.length));
+      for(const o of pickedUp){
+        statements.push(env.DB.prepare(
+          "INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,'picked_up','out_for_delivery',?,? FROM orders WHERE id=? AND rider_id=? AND status='out_for_delivery' AND updated_at=?"
+        ).bind(crypto.randomUUID(),a.user.id,"Rider started delivery transit",now,o.id,a.user.id,now));
+      }
+      try {
+        const result=await env.DB.batch(statements);
+        if(result.slice(0,pickedUp.length).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Order status changed. No trip was moved to transit; refresh and retry."},409);
+        if(result.slice(pickedUp.length+1).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Transit audit could not be saved. No trip was moved to transit; refresh and retry."},409);
+      } catch {
+        return response({success:false,message:"Transit update failed atomically. Refresh and retry."},409);
+      }
+      return response({success:true,status:"out_for_delivery",orderIds:ids});
     }
 
 
