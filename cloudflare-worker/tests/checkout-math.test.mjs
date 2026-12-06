@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateCheckoutQuantities, buildStoreOrderTotals } from "../src/checkout-math.mjs";
+import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "../src/checkout-math.mjs";
 
 test("aggregates duplicate cart lines and enforces the total per-product cap", () => {
   const result = aggregateCheckoutQuantities([
@@ -88,4 +88,13 @@ test("rejects Store discounts larger than the Store's subtotal", () => {
   assert.throws(() => buildStoreOrderTotals([
     { storeId: "store-a", items: [], subtotal: 500, storeDiscount: 501 }
   ], { deliveryFee: 0, handlingFee: 0, tip: 0, couponDiscount: 0, checkoutTotal: 100 }), /Store discount is invalid/);
+});
+
+test("calculates Store-wide discounts as a true percentage of paise subtotal", () => {
+  assert.equal(calculateStoreDiscountPaise(10000, 5, 0), 500); // ₹100 at 5% = ₹5
+  assert.equal(calculateStoreDiscountPaise(10000, 10, 10000), 1000); // minimum met exactly
+  assert.equal(calculateStoreDiscountPaise(9999, 10, 10000), 0); // minimum not met
+  assert.equal(calculateStoreDiscountPaise(10000, 80, 0), 8000);
+  assert.equal(calculateStoreDiscountPaise(0, 80, 0), 0);
+  assert.throws(() => calculateStoreDiscountPaise(10000, 81, 0), /Invalid Store discount input/);
 });
