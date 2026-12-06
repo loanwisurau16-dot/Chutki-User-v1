@@ -113,6 +113,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     const now = new Date().toISOString();
     const cashbackStatements = await buildPaytmCashbackStatements(env, order, now);
     if (cashbackStatements.length) await env.DB.batch(cashbackStatements);
+    await dispatchUnassignedOrders(env);
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, alreadyVerified: true };
   }
   const config = getPaytmConfig(env);
@@ -150,6 +151,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
       ...cashbackStatements
     ];
     await env.DB.batch(statements);
+    await dispatchUnassignedOrders(env);
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
   }
   if (state === "TXN_FAILURE") {
@@ -392,6 +394,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     const retryNow = new Date().toISOString();
     const retryStatements = await buildFamGatewayCashbackStatements(env,payment,retryNow);
     if (retryStatements.length) await env.DB.batch(retryStatements);
+    await dispatchUnassignedOrders(env);
     return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,alreadyVerified:true};
   }
 
@@ -451,6 +454,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
       .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_PAYMENT_VERIFIED","order_group",payment.batch_group_id,JSON.stringify({gatewayOrderId,transactionId,utr,amountPaise})),
     ...cashbackStatements
   ]);
+  await dispatchUnassignedOrders(env);
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
   let meta = {};
@@ -3788,7 +3792,8 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     if (Number(results[0]?.meta?.changes || 0) !== 1 || Number(results[1]?.meta?.changes || 0) !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
-    return response({ success: true, order_id: orderId, status: nextStatus });
+    const dispatchResult = await dispatchUnassignedOrders(env);
+    return response({ success: true, order_id: orderId, status: nextStatus, autoAssignedCount: dispatchResult.assignedCount });
   } catch {
     return response({ success: false, message: "Could not update order status; no partial change was committed" }, 500);
   }
@@ -4638,8 +4643,10 @@ if (
       return response({ success: false, message: "Order changed during pickup-code issue. Refresh and retry." }, 409);
     }
 
+    const dispatchResult = await dispatchUnassignedOrders(env);
     return response({
       success: true,
+      autoAssignedCount: dispatchResult.assignedCount,
       message: isReissue ? "New pickup code issued. Previous code is now invalid." : "Order marked Ready for Pickup",
       order_id: orderId,
       status: "ready_for_pickup",
@@ -5042,6 +5049,7 @@ if (
     ).run();
     const seenAt = new Date().toISOString();
     await env.DB.prepare("UPDATE rider_profiles SET last_seen = ?, gps_accuracy = ?, updated_at = ? WHERE rider_id = ?").bind(seenAt, body.accuracy == null ? null : Number(body.accuracy), seenAt, authResult.user.id).run();
+    await dispatchUnassignedOrders(env);
 
     return response({
       success: true,
@@ -5306,6 +5314,7 @@ if (
           env.DB.prepare("UPDATE rider_profiles SET online = ?, shift_started_at = ?, updated_at = ? WHERE rider_id = ?").bind(body.online ? 1 : 0, body.online ? Number(body.shiftStartedAt || Date.now()) : 0, now, authResult.user.id),
           env.DB.prepare("INSERT INTO rider_status_events (id, rider_id, old_status, new_status, reason, changed_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), authResult.user.id, body.online ? "offline" : "online", body.online ? "online" : "offline", "Rider app duty toggle", authResult.user.id, now)
         ]);
+        if (body.online) await dispatchUnassignedOrders(env);
         return response({ success: true, online: body.online, message: body.online ? "You are online" : "You are offline" });
       } catch (error) {
         return response({ success: false, message: "Could not update rider status" }, 500);
@@ -5626,8 +5635,10 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       return response({ success: false, message: "Order changed during Admin update; refresh and retry" }, 409);
     }
 
+    const dispatchResult = await dispatchUnassignedOrders(env);
     return response({
       success: true,
+      autoAssignedCount: dispatchResult.assignedCount,
       order: { id: orderId, status: dbStatus },
       ...(pickupCode ? { pickup_code: pickupCode, reissued: isReadyReissue } : {}),
       message: pickupCode
@@ -7021,7 +7032,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const out=await env.DB.batch(statements);
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
           const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
-          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise});
+          const dispatchResult = approve ? await dispatchUnassignedOrders(env) : { assignedCount: 0 };
+          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
         }
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
