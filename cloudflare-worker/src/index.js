@@ -1,6 +1,7 @@
 import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
+import { chooseRiderCandidate } from "./rider-dispatch.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -112,6 +113,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     const now = new Date().toISOString();
     const cashbackStatements = await buildPaytmCashbackStatements(env, order, now);
     if (cashbackStatements.length) await env.DB.batch(cashbackStatements);
+    await dispatchUnassignedOrders(env);
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, alreadyVerified: true };
   }
   const config = getPaytmConfig(env);
@@ -149,6 +151,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
       ...cashbackStatements
     ];
     await env.DB.batch(statements);
+    await dispatchUnassignedOrders(env);
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
   }
   if (state === "TXN_FAILURE") {
@@ -391,6 +394,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     const retryNow = new Date().toISOString();
     const retryStatements = await buildFamGatewayCashbackStatements(env,payment,retryNow);
     if (retryStatements.length) await env.DB.batch(retryStatements);
+    await dispatchUnassignedOrders(env);
     return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,alreadyVerified:true};
   }
 
@@ -450,6 +454,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
       .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_PAYMENT_VERIFIED","order_group",payment.batch_group_id,JSON.stringify({gatewayOrderId,transactionId,utr,amountPaise})),
     ...cashbackStatements
   ]);
+  await dispatchUnassignedOrders(env);
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
   let meta = {};
@@ -1134,6 +1139,113 @@ async function checkRiderOperationalAccess(user, env) {
   }
   return null;
 }
+
+ // AUTOMATIC RIDER DISPATCH.
+ // Only confirmed/preparing/ready orders with COD or verified payment are eligible.
+ // A Rider must be active, approved, online, email-verified, COD-clear and GPS-fresh.
+ async function dispatchUnassignedOrders(env, maxOrders = 50) {
+   try {
+     const limit = Math.min(100, Math.max(1, Number(maxOrders) || 50));
+     const pending = await env.DB.prepare(`
+       SELECT o.id,o.status,o.payment_status,o.store_id,
+         s.latitude AS store_lat,s.longitude AS store_lng
+       FROM orders o
+       LEFT JOIN stores s ON s.id=o.store_id
+       WHERE o.rider_id IS NULL
+         AND LOWER(o.status) IN ('confirmed','preparing','ready_for_pickup')
+         AND LOWER(o.payment_status) IN ('cod','verified','paid','completed')
+       ORDER BY o.created_at ASC
+       LIMIT ?
+     `).bind(limit).all();
+     const orders = pending.results || [];
+     if (!orders.length) return { assignedCount: 0, assignedOrders: [] };
+
+     const available = await env.DB.prepare(`
+       SELECT u.id,u.name,
+         u.current_latitude AS latitude,
+         u.current_longitude AS longitude,
+         rp.last_seen,
+         COALESCE((
+           SELECT COUNT(*) FROM orders active_order
+           WHERE active_order.rider_id=u.id
+             AND LOWER(active_order.status) NOT IN ('delivered','cancelled','rejected')
+         ),0) AS active_order_count
+       FROM users u
+       JOIN rider_profiles rp ON rp.rider_id=u.id
+       WHERE u.role='rider'
+         AND LOWER(u.status)='active'
+         AND COALESCE(rp.approved,0)=1
+         AND COALESCE(rp.suspended,0)=0
+         AND COALESCE(rp.online,0)=1
+         AND rp.last_seen IS NOT NULL
+         AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+         AND u.email_verified_at IS NOT NULL
+         AND COALESCE(u.email_verification_required,0)=0
+         AND COALESCE(rp.cod_assignment_restricted,0)=0
+         AND u.current_latitude IS NOT NULL
+         AND u.current_longitude IS NOT NULL
+     `).all();
+
+     const candidates = (available.results || []).map(rider => ({
+       ...rider,
+       active_order_count: Math.max(0, Number(rider.active_order_count) || 0)
+     }));
+     if (!candidates.length) return { assignedCount: 0, assignedOrders: [] };
+
+     const assignedOrders = [];
+     for (const order of orders) {
+       const rider = chooseRiderCandidate(order, candidates);
+       if (!rider) break;
+       const now = new Date().toISOString();
+       const eventNote = "Automatically assigned to Rider " + String(rider.name || rider.id).slice(0, 100);
+       const result = await env.DB.batch([
+         env.DB.prepare(`
+           UPDATE orders
+           SET rider_id=?,rider_accepted_at=NULL,updated_at=?
+           WHERE id=?
+             AND rider_id IS NULL
+             AND LOWER(status)=?
+             AND LOWER(status) IN ('confirmed','preparing','ready_for_pickup')
+             AND LOWER(payment_status) IN ('cod','verified','paid','completed')
+             AND EXISTS (
+               SELECT 1 FROM users u
+               JOIN rider_profiles rp ON rp.rider_id=u.id
+               WHERE u.id=?
+                 AND u.role='rider'
+                 AND LOWER(u.status)='active'
+                 AND COALESCE(rp.approved,0)=1
+                 AND COALESCE(rp.suspended,0)=0
+                 AND COALESCE(rp.online,0)=1
+                 AND rp.last_seen IS NOT NULL
+                 AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+                 AND u.email_verified_at IS NOT NULL
+                 AND COALESCE(u.email_verification_required,0)=0
+                 AND COALESCE(rp.cod_assignment_restricted,0)=0
+                 AND u.current_latitude IS NOT NULL
+                 AND u.current_longitude IS NOT NULL
+             )
+         `).bind(rider.id, now, order.id, String(order.status || "").toLowerCase(), rider.id),
+         env.DB.prepare(`
+           INSERT INTO order_events
+             (id,order_id,actor_id,old_status,new_status,note,created_at)
+           SELECT ?,o.id,NULL,o.status,o.status,?,?
+           FROM orders o
+           WHERE o.id=? AND o.rider_id=? AND o.updated_at=?
+         `).bind(crypto.randomUUID(), eventNote, now, order.id, rider.id, now)
+       ]);
+       if (Number(result?.[0]?.meta?.changes || 0) === 1) {
+         rider.active_order_count = Number(rider.active_order_count || 0) + 1;
+         assignedOrders.push({ orderId: order.id, riderId: rider.id, riderName: rider.name || "" });
+       }
+     }
+     return { assignedCount: assignedOrders.length, assignedOrders };
+   } catch (error) {
+     // Dispatch failure must not fail checkout, payment verification or Store updates.
+     console.warn("RIDER_AUTO_DISPATCH_FAILED", String(error?.message || error).slice(0, 180));
+     return { assignedCount: 0, assignedOrders: [], error: true };
+   }
+ }
+
 export default {
   async fetch(request, env) {
     // Compatibility adapter for the original Kotlin Rider app payload naming.
@@ -3680,7 +3792,8 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     if (Number(results[0]?.meta?.changes || 0) !== 1 || Number(results[1]?.meta?.changes || 0) !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
-    return response({ success: true, order_id: orderId, status: nextStatus });
+    const dispatchResult = await dispatchUnassignedOrders(env);
+    return response({ success: true, order_id: orderId, status: nextStatus, autoAssignedCount: dispatchResult.assignedCount });
   } catch {
     return response({ success: false, message: "Could not update order status; no partial change was committed" }, 500);
   }
@@ -4530,8 +4643,10 @@ if (
       return response({ success: false, message: "Order changed during pickup-code issue. Refresh and retry." }, 409);
     }
 
+    const dispatchResult = await dispatchUnassignedOrders(env);
     return response({
       success: true,
+      autoAssignedCount: dispatchResult.assignedCount,
       message: isReissue ? "New pickup code issued. Previous code is now invalid." : "Order marked Ready for Pickup",
       order_id: orderId,
       status: "ready_for_pickup",
@@ -4934,6 +5049,7 @@ if (
     ).run();
     const seenAt = new Date().toISOString();
     await env.DB.prepare("UPDATE rider_profiles SET last_seen = ?, gps_accuracy = ?, updated_at = ? WHERE rider_id = ?").bind(seenAt, body.accuracy == null ? null : Number(body.accuracy), seenAt, authResult.user.id).run();
+    await dispatchUnassignedOrders(env);
 
     return response({
       success: true,
@@ -5198,6 +5314,7 @@ if (
           env.DB.prepare("UPDATE rider_profiles SET online = ?, shift_started_at = ?, updated_at = ? WHERE rider_id = ?").bind(body.online ? 1 : 0, body.online ? Number(body.shiftStartedAt || Date.now()) : 0, now, authResult.user.id),
           env.DB.prepare("INSERT INTO rider_status_events (id, rider_id, old_status, new_status, reason, changed_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), authResult.user.id, body.online ? "offline" : "online", body.online ? "online" : "offline", "Rider app duty toggle", authResult.user.id, now)
         ]);
+        if (body.online) await dispatchUnassignedOrders(env);
         return response({ success: true, online: body.online, message: body.online ? "You are online" : "You are offline" });
       } catch (error) {
         return response({ success: false, message: "Could not update rider status" }, 500);
@@ -5518,8 +5635,10 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       return response({ success: false, message: "Order changed during Admin update; refresh and retry" }, 409);
     }
 
+    const dispatchResult = await dispatchUnassignedOrders(env);
     return response({
       success: true,
+      autoAssignedCount: dispatchResult.assignedCount,
       order: { id: orderId, status: dbStatus },
       ...(pickupCode ? { pickup_code: pickupCode, reissued: isReadyReissue } : {}),
       message: pickupCode
@@ -6913,7 +7032,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const out=await env.DB.batch(statements);
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
           const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
-          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise});
+          const dispatchResult = approve ? await dispatchUnassignedOrders(env) : { assignedCount: 0 };
+          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
         }
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
