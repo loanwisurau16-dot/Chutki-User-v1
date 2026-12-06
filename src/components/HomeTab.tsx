@@ -263,74 +263,64 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
       {currentCategoryFilter !== 'ALL_STORES' && (
         <div id="products-feed-section">
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: '0.65rem',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
-              <span
-                style={{ fontSize: '0.95rem', fontWeight: 900, color: '#111' }}
-                id="active-category-title"
-              >
-                {cleanSearch
-                  ? `Results for "${cleanSearch}"`
-                  : currentCategoryFilter === 'ALL'
-                    ? 'Trending Daily Essentials'
-                    : activeCat?.name || 'Category Items'}
-              </span>
-              {showNearbyBannerTag ? (
-                onDetectLiveGps ? (
-                  <button
-                    type="button"
-                    className="nearby-priority-pill nearby-priority-btn"
-                    data-testid="nearby-products-pill"
-                    onClick={onDetectLiveGps}
-                    disabled={isDetectingGps}
-                    title="Refresh live GPS location"
-                  >
-                    {isDetectingGps
-                      ? '📍 Updating GPS...'
-                      : isLiveGpsTracking
-                        ? `🟢 Live GPS • Within ${nearbyRadiusKm} km first`
-                        : `📍 Within ${nearbyRadiusKm} km first`}
-                  </button>
+          <div className="products-feed-heading">
+            <div className="products-feed-heading-main">
+              <div className="products-feed-title-line">
+                <span className="products-feed-eyebrow">FRESH FROM LOCAL STORES</span>
+                <span className="products-feed-count">{filteredProducts.length} items</span>
+              </div>
+              <div className="products-feed-title-row">
+                <span className="products-feed-title" id="active-category-title">
+                  {cleanSearch
+                    ? `Results for "${cleanSearch}"`
+                    : currentCategoryFilter === 'ALL'
+                      ? 'Trending Daily Essentials'
+                      : activeCat?.name || 'Category Items'}
+                </span>
+                <span className="products-feed-eta" id="home-eta-tag">
+                  {settings.expressEtaText || '⚡ 15 Mins'}
+                </span>
+              </div>
+              <div className="products-feed-tools">
+                {showNearbyBannerTag ? (
+                  onDetectLiveGps ? (
+                    <button
+                      type="button"
+                      className="nearby-priority-pill nearby-priority-btn"
+                      data-testid="nearby-products-pill"
+                      onClick={onDetectLiveGps}
+                      disabled={isDetectingGps}
+                      title="Refresh live GPS location"
+                    >
+                      {isDetectingGps
+                        ? '📍 Updating GPS...'
+                        : isLiveGpsTracking
+                          ? `🟢 Live GPS • Within ${nearbyRadiusKm} km first`
+                          : `📍 Within ${nearbyRadiusKm} km first`}
+                    </button>
+                  ) : (
+                    <span className="nearby-priority-pill" data-testid="nearby-products-pill">
+                      📍 Within {nearbyRadiusKm} km first
+                    </span>
+                  )
                 ) : (
-                  <span className="nearby-priority-pill" data-testid="nearby-products-pill">
-                    📍 Within {nearbyRadiusKm} km first
-                  </span>
-                )
-              ) : (
-                prioritizeNearbyStores &&
-                onDetectLiveGps && (
-                  <button
-                    type="button"
-                    className="nearby-priority-pill nearby-priority-btn idle"
-                    data-testid="home-detect-gps-btn"
-                    onClick={onDetectLiveGps}
-                    disabled={isDetectingGps}
-                  >
-                    {isDetectingGps
-                      ? '📍 Detecting GPS...'
-                      : `📍 Detect GPS for ${nearbyRadiusKm} km priority`}
-                  </button>
-                )
-              )}
+                  prioritizeNearbyStores &&
+                  onDetectLiveGps && (
+                    <button
+                      type="button"
+                      className="nearby-priority-pill nearby-priority-btn idle"
+                      data-testid="home-detect-gps-btn"
+                      onClick={onDetectLiveGps}
+                      disabled={isDetectingGps}
+                    >
+                      {isDetectingGps
+                        ? '📍 Detecting GPS...'
+                        : `📍 Detect GPS for ${nearbyRadiusKm} km priority`}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
-            <span
-              style={{
-                fontSize: '0.75rem',
-                color: 'var(--brand-green)',
-                fontWeight: 800,
-                flexShrink: 0,
-              }}
-              id="home-eta-tag"
-            >
-              {settings.expressEtaText || '⚡ 15 Mins'}
-            </span>
           </div>
 
           <div className="product-grid-2col product-grid-quick-view" id="instant-products-grid" role="list" aria-label="Grocery products">
