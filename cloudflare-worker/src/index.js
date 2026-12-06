@@ -30,6 +30,23 @@ async function saveEncryptedPickupCode(env, orderId, code, actorId, now) {
   return envelope;
 }
 
+function isRiderAtStoreForPickup(order, nowMs = Date.now()) {
+  const seenAt = Date.parse(order?.gps_last_seen || "");
+  const ageMs = nowMs - seenAt;
+  const accuracy = Number(order?.gps_accuracy);
+  const riderLat = Number(order?.rider_current_latitude);
+  const riderLng = Number(order?.rider_current_longitude);
+  const storeLat = Number(order?.store_latitude);
+  const storeLng = Number(order?.store_longitude);
+  if (!Number.isFinite(ageMs) || ageMs < -5000 || ageMs > 30000 ||
+      !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 50 ||
+      !Number.isFinite(riderLat) || Math.abs(riderLat) > 90 ||
+      !Number.isFinite(riderLng) || Math.abs(riderLng) > 180 ||
+      !Number.isFinite(storeLat) || Math.abs(storeLat) > 90 ||
+      !Number.isFinite(storeLng) || Math.abs(storeLng) > 180) return false;
+  return haversineKm(riderLat, riderLng, storeLat, storeLng) <= 0.15;
+}
+
 async function getEncryptedPickupCode(env, orderId, expectedHash) {
   if (!orderId || !expectedHash) return null;
   const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1")
@@ -4770,11 +4787,22 @@ if (
     }
 
     const order = await env.DB.prepare(
-      "SELECT id,store_id,rider_id,status,pickup_code_hash FROM orders WHERE id=? AND rider_id=? LIMIT 1"
+      "SELECT o.id,o.store_id,o.rider_id,o.status,o.pickup_code_hash,o.rider_accepted_at," +
+      "s.latitude AS store_latitude,s.longitude AS store_longitude," +
+      "u.current_latitude AS rider_current_latitude,u.current_longitude AS rider_current_longitude," +
+      "rp.last_seen AS gps_last_seen,rp.gps_accuracy " +
+      "FROM orders o JOIN stores s ON s.id=o.store_id " +
+      "JOIN users u ON u.id=o.rider_id AND u.role='rider' " +
+      "LEFT JOIN rider_profiles rp ON rp.rider_id=u.id " +
+      "WHERE o.id=? AND o.rider_id=? LIMIT 1"
     ).bind(orderId, authResult.user.id).first();
     if (!order) return response({ success: false, message: "Order is not assigned to your rider account" }, 403);
+    if (!order.rider_accepted_at) return response({ success: false, message: "Accept this assigned order before pickup" }, 409);
     if (order.status !== "ready_for_pickup") {
-      return response({ success: false, message: "Order is not ready for pickup", current_status: order.status }, 409);
+      return response({ success: false, message: "Store has not marked this order Ready for Pickup", current_status: order.status }, 409);
+    }
+    if (!isRiderAtStoreForPickup(order)) {
+      return response({ success: false, code: "RIDER_NOT_AT_STORE", message: "Reach within 150 metres of the Store with a fresh GPS fix (accuracy 50m or better) before revealing or verifying the pickup code." }, 403);
     }
     if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
