@@ -88,8 +88,8 @@ async function buildPaytmCashbackStatements(env, order, now) {
   return [
     env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
       .bind(claimPath, marker, order.customer_id, now, now),
-    env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
-      .bind(cashbackPaise, now, order.customer_id, claimPath, claimId),
+    env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at")
+      .bind(order.customer_id,cashbackPaise,now,claimPath,claimId),
     env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Paytm order cashback','CASHBACK',?,?,? WHERE EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
       .bind(crypto.randomUUID(), order.customer_id, cashbackPaise, order.batch_group_id, order.customer_id, now, claimPath, claimId),
     env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
@@ -358,12 +358,41 @@ async function createFamGatewayTransaction(env, uid, body) {
   }
   return response({success:true,...paymentMeta});
 }
+async function buildFamGatewayCashbackStatements(env,payment,now) {
+  const checkout = payment.checkout_request_id
+    ? await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1")
+        .bind(payment.checkout_request_id,payment.customer_id).first()
+    : null;
+  const cashbackPaise = Math.max(0,Math.floor(Number(checkout && checkout.cashback_paise || 0)));
+  if (cashbackPaise <= 0 || !payment.batch_group_id) return [];
+  const claimId = crypto.randomUUID();
+  const claimPath = "famgateway_cashback/" + payment.batch_group_id;
+  const profilePath = "customer/" + payment.customer_id + "/profile";
+  const marker = JSON.stringify({claimId,customerId:payment.customer_id,amountPaise:cashbackPaise,createdAt:now});
+  return [
+    env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+      .bind(claimPath,marker,payment.customer_id,now,now),
+    env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at")
+      .bind(payment.customer_id,cashbackPaise,now,claimPath,claimId),
+    env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'FamGateway order cashback','CASHBACK',?,?,? WHERE EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+      .bind(crypto.randomUUID(),payment.customer_id,cashbackPaise,payment.batch_group_id,payment.customer_id,now,claimPath,claimId),
+    env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_at=? WHERE path=? AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
+      .bind(cashbackPaise/100,cashbackPaise/100,now,profilePath,claimPath,claimId)
+  ];
+}
+
 async function syncFamGatewayPayment(env,gatewayOrderId) {
   const payment = await env.DB.prepare(
     "SELECT p.id,p.order_id,p.gateway_payment_id,p.amount_paise,p.status,o.customer_id,o.batch_group_id,o.checkout_request_id FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.gateway='FAMGATEWAY' AND p.gateway_payment_id=? LIMIT 1"
   ).bind(gatewayOrderId).first();
   if (!payment) return {found:false,status:"NOT_FOUND"};
-  if (payment.status === "success") return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,alreadyVerified:true};
+  if (payment.status === "success") {
+    // Recover any legacy successful payment where cashback had not yet been credited.
+    const retryNow = new Date().toISOString();
+    const retryStatements = await buildFamGatewayCashbackStatements(env,payment,retryNow);
+    if (retryStatements.length) await env.DB.batch(retryStatements);
+    return {found:true,status:"TXN_SUCCESS",orderId:payment.order_id,alreadyVerified:true};
+  }
 
   const result = await famGatewayApiRequest(env,"/api/verify-order.php?order_id="+encodeURIComponent(gatewayOrderId),{method:"GET"},["pending","expired"]);
   const data = result.data || result;
@@ -412,29 +441,14 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     return {found:true,status:"UTR_CONFLICT",orderId:payment.order_id};
   }
 
-  const checkout = payment.checkout_request_id
-    ? await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1").bind(payment.checkout_request_id,payment.customer_id).first()
-    : null;
-  const cashbackPaise = Math.max(0,Math.floor(Number(checkout && checkout.cashback_paise || 0)));
-  const claimId = crypto.randomUUID();
-  const claimPath = "famgateway_cashback/" + payment.batch_group_id;
-  const profilePath = "customer/" + payment.customer_id + "/profile";
-  const marker = JSON.stringify({claimId,customerId:payment.customer_id,amountPaise:cashbackPaise,createdAt:now});
-
+  const cashbackStatements = await buildFamGatewayCashbackStatements(env,payment,now);
   await env.DB.batch([
     env.DB.prepare("UPDATE payments SET status='success' WHERE id=? AND status!='success'").bind(payment.id),
     env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND payment_status!='verified'")
       .bind(transactionId,utr,now,payment.customer_id,payment.batch_group_id),
     env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
       .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_PAYMENT_VERIFIED","order_group",payment.batch_group_id,JSON.stringify({gatewayOrderId,transactionId,utr,amountPaise})),
-    env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
-      .bind(claimPath,marker,payment.customer_id,now,now),
-    env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
-      .bind(cashbackPaise,now,payment.customer_id,cashbackPaise,claimPath,claimId),
-    env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'FamGateway order cashback','CASHBACK',?,?,? WHERE ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
-      .bind(crypto.randomUUID(),payment.customer_id,cashbackPaise,payment.batch_group_id,payment.customer_id,now,cashbackPaise,claimPath,claimId),
-    env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_at=? WHERE path=? AND ? > 0 AND EXISTS(SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.claimId')=?)")
-      .bind(cashbackPaise/100,cashbackPaise/100,now,profilePath,cashbackPaise,claimPath,claimId)
+    ...cashbackStatements
   ]);
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
