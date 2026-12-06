@@ -4677,10 +4677,17 @@ if (
     }
 
     const now = new Date().toISOString();
-    const pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
-    const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
-    const pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
-      .map(value => value.toString(16).padStart(2, "0")).join("");
+    let pickupCode = null;
+    let pickupCodeHash = order.pickup_code_hash || null;
+    let pickupEnvelope = null;
+    const existingEncryptedCode = !isReissue && pickupCodeHash
+      ? await getEncryptedPickupCode(env, orderId, pickupCodeHash)
+      : null;
+    if (isReissue || !pickupCodeHash || !existingEncryptedCode) {
+      pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
+      pickupCodeHash = await sha256Hex(pickupCode);
+      pickupEnvelope = await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode);
+    }
 
     // Update the one-time hash and audit event together. A retry after a lost response
     // issues a fresh code and invalidates the previous one; no plaintext code is stored.
@@ -4711,6 +4718,12 @@ if (
         "pickup_code_attempts/" + orderId
       )
     ];
+    if (pickupEnvelope) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("pickup_codes/" + orderId, JSON.stringify(pickupEnvelope), authResult.user.id, now, now));
+    }
 
     try {
       await env.DB.batch(statements);
@@ -4719,13 +4732,15 @@ if (
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    const visiblePickupCode = pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash);
+    if (!visiblePickupCode) return response({ success: false, message: "Pickup code could not be recovered securely. Reissue it and retry." }, 500);
     return response({
       success: true,
       autoAssignedCount: dispatchResult.assignedCount,
       message: isReissue ? "New pickup code issued. Previous code is now invalid." : "Order marked Ready for Pickup",
       order_id: orderId,
       status: "ready_for_pickup",
-      pickup_code: pickupCode,
+      pickup_code: visiblePickupCode,
       reissued: isReissue
     });
   } catch (error) {
