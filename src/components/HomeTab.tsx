@@ -333,7 +333,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             </span>
           </div>
 
-          <div className="product-grid-2col" id="instant-products-grid">
+          <div className="product-grid-2col product-grid-quick-view" id="instant-products-grid" role="list" aria-label="Grocery products">
             {filteredProducts.length === 0 ? (
               <div
                 style={{
