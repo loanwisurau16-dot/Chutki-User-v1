@@ -3,7 +3,7 @@ const encoder = new TextEncoder();
 function toBase64Url(bytes) {
   let binary = "";
   for (const value of bytes) binary += String.fromCharCode(value);
-  return btoa(binary).replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
+  return btoa(binary).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
 
 function fromBase64Url(value) {
@@ -36,7 +36,7 @@ async function derivePickupCodeKey(secret, orderId) {
 
 export async function encryptPickupCode(secret, orderId, code) {
   if (!String(secret || "").trim()) throw new Error("PICKUP_CODE_ENCRYPTION_SECRET_MISSING");
-  if (!String(orderId || "").trim() || !/^\\d{4}$/.test(String(code || ""))) {
+  if (!String(orderId || "").trim() || !/^\d{4}$/.test(String(code || ""))) {
     throw new Error("INVALID_PICKUP_CODE_ENVELOPE_INPUT");
   }
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -66,7 +66,7 @@ export async function decryptPickupCode(secret, orderId, envelope) {
     fromBase64Url(envelope.ciphertext)
   );
   const code = new TextDecoder().decode(plaintext);
-  if (!/^\\d{4}$/.test(code)) throw new Error("INVALID_PICKUP_CODE_PLAINTEXT");
+  if (!/^\d{4}$/.test(code)) throw new Error("INVALID_PICKUP_CODE_PLAINTEXT");
   return code;
 }
 
