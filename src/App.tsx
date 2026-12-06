@@ -1713,7 +1713,9 @@ export default function App() {
       Number(payload.appliedDiscount || 0) > 0 &&
       submittedCouponCode === targetCouponCode &&
       totalItemsSubtotal >= targetCouponMinOrder;
-    const effectiveCouponDiscount = isCouponValid ? targetCouponDiscount : 0;
+    const effectiveCouponDiscount = isCouponValid
+      ? Math.min(targetCouponDiscount, Math.max(0, totalItemsSubtotal - totalStoreDiscount))
+      : 0;
     const effectiveCouponCode = isCouponValid ? submittedCouponCode : '';
     const netPayableTotal = Math.max(
       1,
