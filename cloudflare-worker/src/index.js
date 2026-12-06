@@ -2371,8 +2371,8 @@ export default {
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
           const submittedCoupon=String(body.couponCode||"").trim().toUpperCase();
           let couponDiscount=0;
-          const activeCouponCode=String(settings.activeCouponCode||"GOSSAIGAON20").trim().toUpperCase();
-          if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
+          const activeCouponCode=String(settings.activeCouponCode??"GOSSAIGAON20").trim().toUpperCase();
+          if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder??100)*100)) {
             couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
           }
           // Coupon and Store-level offers must never discount more than the item subtotal.
@@ -2397,7 +2397,7 @@ export default {
             } catch {}
             return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
           }
-          const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount-totalStoreDiscountPaise)*Math.max(0,Number(settings.cashbackPercent||5))/100);
+          const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount-totalStoreDiscountPaise)*Math.max(0,Number(settings.cashbackPercent??5))/100);
           const expected=Number(body.expectedTotalPaise);
           if(Number.isFinite(expected)&&Math.abs(expected-total)>100) return response({success:false,message:"Cart total changed after server price verification. Refresh checkout before paying.",serverTotalPaise:total},409);
           if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
@@ -2409,8 +2409,8 @@ export default {
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
           if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
-          if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount||3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
-          if(mode==="COD" && settings.blockCodForFlaggedUsers!==false && Number(customerProfile.spamScore||0)>=Number(settings.spamAutoBlockThreshold||3)) return response({success:false,message:"COD is restricted for this account. Choose prepaid payment."},403);
+          if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount??3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
+          if(mode==="COD" && settings.blockCodForFlaggedUsers!==false && Number(customerProfile.spamScore||0)>=Number(settings.spamAutoBlockThreshold??3)) return response({success:false,message:"COD is restricted for this account. Choose prepaid payment."},403);
           const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs+"_"+crypto.randomUUID();
           const otpBytes=crypto.getRandomValues(new Uint32Array(1));
           const deliveryOtp=String(1000+(otpBytes[0]%9000));
