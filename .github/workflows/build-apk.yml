@@ -281,18 +281,22 @@ jobs:
             sed -i 's|</resources>|    <string name="server_client_id">396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com</string>\n</resources>|' android/app/src/main/res/values/strings.xml
           fi
 
-      - name: Restore persistent Customer signing key
+      - name: Restore persistent Customer signing key (Gradle user home)
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: chutki-customer-debug-signing-v1
+          # Android Gradle Plugin resolves the debug keystore under this exact path
+          # on the GitHub runner. Caching ~/.android alone does NOT persist the key.
+          path: ~/.config/.android/debug.keystore
+          key: chutki-customer-debug-signing-v2
 
-      - name: Create Customer signing key only on first build
+      - name: Create Customer signing key only on first build (Gradle path)
         run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
+          mkdir -p ~/.config/.android
+          if [ ! -f ~/.config/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.config/.android/debug.keystore -storepass android -alias AndroidDebugKey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
           fi
+          echo "Customer Gradle signing certificate:"
+          keytool -list -v -keystore ~/.config/.android/debug.keystore -storepass android -alias AndroidDebugKey | grep -E "SHA1:|SHA256:"
 
       - name: Grant Execute Permission to Gradle
         run: |
