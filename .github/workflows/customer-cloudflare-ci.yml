@@ -64,6 +64,23 @@ jobs:
 
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Verify Store application approval activates Store profile
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const source = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          const start = source.indexOf('url.pathname === "/api/admin/store-applications/review"');
+          const end = source.indexOf('// ADMIN MUTATIONS', start);
+          assert.ok(start >= 0 && end > start, 'Store application review route is missing');
+          const review = source.slice(start, end);
+          assert.ok(review.includes("upi_id,'active',1,0,0"), 'A successful application approval must create an active, approved, initially closed Store profile');
+          assert.ok(review.includes('storeStatus:"active",storeApproved:true'), 'Approval response must report the actual active Store state');
+          assert.ok(review.includes('requiresEmailVerification:true'), 'Email verification must remain required before Store login');
+          assert.ok(review.includes('env.DB.batch([update, createUser, createStore, audit])'), 'Application status, owner, Store profile and audit log must commit atomically');
+          console.log('Store application single-step D1 activation + email verification gate: PASS');
+          NODE
+
 
       - name: Paytm checksum signature tests
         run: node --test cloudflare-worker/tests/paytm-checksum.test.mjs
