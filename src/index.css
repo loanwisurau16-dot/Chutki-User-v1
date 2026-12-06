@@ -3601,3 +3601,98 @@ body {
     display: none !important;
   }
 }
+
+
+/* Customer header: replace cramped shortcut row with a responsive menu button */
+.header-top-row { align-items: center; gap: 10px; }
+.header-brand-wrap { flex: 1 1 auto; min-width: 0; }
+.header-brand-wrap > div { min-width: 0; max-width: 100%; }
+.header-brand-wrap .express-delivery-badge { max-width: 100%; min-width: 0; overflow: hidden; }
+.header-brand-wrap #header-eta-text { overflow: hidden; text-overflow: ellipsis; }
+.delivery-location-pill { max-width: min(220px, 100%); }
+
+.header-menu-btn {
+  position: relative; width: 44px; height: 44px; flex: 0 0 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid #dbe3eb; border-radius: 13px; background: #f1f5f9;
+  color: #263445; font-size: 1.2rem; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.header-menu-btn:active { transform: scale(0.96); background: var(--brand-green-light); color: var(--brand-green); }
+.header-menu-count {
+  position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px;
+  padding: 0 4px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; background: var(--danger); color: #fff;
+  border: 2px solid #fff; font-size: 0.6rem; font-weight: 900; line-height: 1;
+}
+
+.customer-menu-backdrop {
+  position: fixed; inset: 0; z-index: 10000; display: flex; justify-content: flex-end;
+  background: rgba(15, 23, 42, 0.48); -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px); animation: customerMenuFadeIn 140ms ease-out;
+}
+.customer-menu-drawer {
+  width: min(88vw, 380px); max-width: 100%; height: 100%; height: 100dvh;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
+  background: #fff; color: #0f172a; box-shadow: -12px 0 36px rgba(15, 23, 42, 0.2);
+  animation: customerMenuSlideIn 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.customer-menu-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #e2e8f0; }
+.customer-menu-brand { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
+.customer-menu-brand strong { font-size: 1.08rem; font-weight: 900; color: #0f172a; }
+.customer-menu-brand span { font-size: 0.76rem; font-weight: 600; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.customer-menu-close {
+  width: 38px; height: 38px; flex: 0 0 38px; border: 1px solid #e2e8f0;
+  border-radius: 11px; background: #f8fafc; color: #334155;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 1rem; cursor: pointer;
+}
+.customer-menu-wallet {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 14px 0 18px; padding: 13px 14px; border: 1px solid #b7e2c0;
+  border-radius: 14px; background: linear-gradient(120deg, #f0fdf4, #fff);
+}
+.customer-menu-wallet > div { display: flex; flex-direction: column; gap: 3px; }
+.customer-menu-wallet span { color: #64748b; font-size: 0.7rem; font-weight: 700; }
+.customer-menu-wallet strong { color: #0c831f; font-size: 1.2rem; font-weight: 900; font-variant-numeric: tabular-nums; }
+.customer-menu-wallet button { border: 0; background: #0c831f; color: #fff; border-radius: 9px; padding: 9px 11px; font-size: 0.72rem; font-weight: 800; white-space: nowrap; cursor: pointer; }
+.customer-menu-section { margin: 18px 0 20px; }
+.customer-menu-section h3 {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px;
+  color: #64748b; font-size: 0.69rem; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
+}
+.customer-menu-section h3 i { color: var(--brand-green); font-size: 0.82rem; }
+.customer-menu-category-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.customer-menu-item {
+  width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 9px 10px; border: 1px solid #e2e8f0; border-radius: 11px;
+  background: #fff; color: #263445; text-align: left; font-size: 0.78rem; font-weight: 750;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.customer-menu-item:active { background: #f0fdf4; border-color: #86c995; }
+.customer-menu-item.active { background: #effaf1; border-color: #0c831f; color: #0c831f; }
+.customer-menu-item-label { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.customer-menu-item-label > i { width: 16px; flex: 0 0 16px; color: #0c831f; text-align: center; }
+.customer-menu-emoji { width: 21px; flex: 0 0 21px; font-size: 1rem; text-align: center; }
+.customer-menu-item-meta { color: #64748b; font-size: 0.67rem; font-weight: 850; white-space: nowrap; }
+.customer-menu-unread { padding: 3px 7px; border-radius: 7px; background: #fef2f2; color: #b91c1c; font-size: 0.65rem; font-weight: 900; white-space: nowrap; }
+.customer-menu-signout {
+  width: 100%; min-height: 45px; margin-top: 8px; display: flex; align-items: center;
+  justify-content: center; gap: 8px; border: 1px solid #fecaca; border-radius: 12px;
+  background: #fff7f7; color: #b91c1c; font-size: 0.82rem; font-weight: 900; cursor: pointer;
+}
+.customer-menu-footer { margin: 13px 0 0; color: #94a3b8; font-size: 0.65rem; font-weight: 600; text-align: center; }
+#profile-chutki-plus-card, #profile-push-card, #profile-form-card, #profile-help-card { scroll-margin-top: 90px; }
+
+@keyframes customerMenuFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes customerMenuSlideIn { from { transform: translateX(18px); opacity: 0.8; } to { transform: translateX(0); opacity: 1; } }
+
+@media (max-width: 360px) {
+  .app-header { padding-left: 0.7rem; padding-right: 0.7rem; }
+  .header-brand-wrap .express-delivery-badge { font-size: 0.66rem; }
+  .delivery-location-pill strong { max-width: 170px; }
+  .customer-menu-drawer { width: min(92vw, 380px); padding-left: 12px; padding-right: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .customer-menu-backdrop, .customer-menu-drawer { animation: none; }
+}
