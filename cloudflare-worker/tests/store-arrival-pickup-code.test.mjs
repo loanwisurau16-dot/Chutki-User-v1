@@ -72,7 +72,7 @@ test("Pickup verification repeats assignment, acceptance, Ready and Store arriva
   for (const token of [
     "o.rider_id=?",
     "if (!order.rider_accepted_at)",
-    "order.status !== \\"ready_for_pickup\\"",
+    'order.status !== "ready_for_pickup"',
     "isRiderAtStoreForPickup(order)",
     '"pickup_codes/" + orderId'
   ]) assert.ok(verify.includes(token), "Missing pickup guard: " + token);
