@@ -46,7 +46,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     enforceStockLimits && stock.count !== null && qtyInCart >= stock.count;
 
   return (
-    <div className={`qc-product-card ${blockOutOfStock ? 'is-out-of-stock' : ''}`}>
+    <div className={`qc-product-card ${blockOutOfStock ? 'is-out-of-stock' : ''}`} role="listitem">
       {showSale ? (
         <div className="qc-sale-badge">
           {item.saleBadgeText
