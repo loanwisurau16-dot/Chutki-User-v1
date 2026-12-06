@@ -2345,6 +2345,8 @@ export default {
           if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
             couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
           }
+          // Coupon and Store-level offers must never discount more than the item subtotal.
+          couponDiscount=Math.min(couponDiscount,Math.max(0,subtotal-totalStoreDiscountPaise));
           const utr=String(body.utr||"").replace(/\s/g,"");
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount-totalStoreDiscountPaise);
           const idempotencyKey=String(body.idempotencyKey||"").trim();
