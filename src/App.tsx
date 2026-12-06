@@ -1816,6 +1816,7 @@ export default function App() {
         phone,
         paymentMode: payload.paymentMode,
         utr,
+        paymentScreenshot: payload.paymentMode === 'UPI' ? payload.screenshotData : '',
         idempotencyKey: checkoutAttempt.key,
         lat: detectedLat,
         lng: detectedLng,
