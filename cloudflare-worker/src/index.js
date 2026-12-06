@@ -2323,7 +2323,7 @@ export default {
           if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
           if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount||3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
           if(mode==="COD" && settings.blockCodForFlaggedUsers!==false && Number(customerProfile.spamScore||0)>=Number(settings.spamAutoBlockThreshold||3)) return response({success:false,message:"COD is restricted for this account. Choose prepaid payment."},403);
-          const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs;
+          const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs+"_"+crypto.randomUUID();
           const otpBytes=crypto.getRandomValues(new Uint32Array(1));
           const deliveryOtp=String(1000+(otpBytes[0]%9000));
           const otpDigest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
@@ -6460,7 +6460,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
 
           // Release the cashback only after every UPI order in the checkout group
           // has been marked paid. A unique claim path makes retries/double-clicks safe.
-          let cashbackCreditedPaise=0;
+          let cashbackEligiblePaise=0;
+          let cashbackClaimStatementIndex=-1;
           if(approve && selected.checkout_request_id && selected.customer_id) {
             const checkout=await env.DB.prepare("SELECT cashback_paise FROM customer_checkout_requests WHERE id=? AND customer_id=? LIMIT 1")
               .bind(selected.checkout_request_id,selected.customer_id).first();
@@ -6470,6 +6471,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               const claimPath="upi_cashback/"+groupId;
               const profilePath="customer/"+selected.customer_id+"/profile";
               const marker=JSON.stringify({claimId,customerId:selected.customer_id,batchGroupId:groupId,amountPaise:cashbackPaise,createdAt:now});
+              cashbackClaimStatementIndex=statements.length;
               statements.push(env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='paid' AND updated_at=?)=?")
                 .bind(claimPath,marker,actor.id,now,now,groupId,now,groupRows.length));
               statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Verified manual UPI order cashback','CASHBACK',?,?,? WHERE changes()=1")
@@ -6478,12 +6480,13 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 .bind(selected.customer_id,cashbackPaise,now,claimId));
               statements.push(env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_by=?,updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?)")
                 .bind(cashbackPaise/100,cashbackPaise/100,actor.id,now,profilePath,claimId));
-              cashbackCreditedPaise=cashbackPaise;
+              cashbackEligiblePaise=cashbackPaise;
             }
           }
-          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve,cashbackCreditedPaise}));
+          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve,cashbackEligiblePaise}));
           const out=await env.DB.batch(statements);
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
+          const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
           return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise});
         }
         if (b.action === "feedback-resolve") {
