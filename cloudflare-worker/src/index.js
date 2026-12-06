@@ -4865,7 +4865,8 @@ if (
           crypto.randomUUID(), orderId, authResult.user.id,
           "ready_for_pickup", "picked_up", "Random Store pickup code verified by Rider", now
         ),
-        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath)
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath),
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind("pickup_codes/" + orderId)
       ]);
     } catch (error) {
       return response({ success: false, message: "Pickup verification state changed. Refresh and retry." }, 409);
@@ -6636,7 +6637,8 @@ if (riderPickupMatch && request.method === "POST") {
           crypto.randomUUID(), orderId, authResult.user.id,
           "ready_for_pickup", "picked_up", "Legacy Rider endpoint verified Store-issued random pickup code", now
         ),
-        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath)
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind(attemptPath),
+        env.DB.prepare("DELETE FROM admin_documents WHERE path=?").bind("pickup_codes/" + orderId)
       ]);
     } catch (error) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
