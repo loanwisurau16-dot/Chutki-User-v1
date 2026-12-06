@@ -105,6 +105,32 @@ jobs:
           assert.ok(adminOrders.includes('payment_proofs/') && adminOrders.includes('paymentScreenshot'), 'Admin order list must return the stored UPI screenshot proof');
           NODE
 
+      - name: Verify UPI proof persistence, size limits and batched Admin order reads
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const app = fs.readFileSync('src/App.tsx', 'utf8');
+          const security = fs.readFileSync('src/utils/security.ts', 'utf8');
+          const worker = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          assert.ok(app.includes("paymentScreenshot: payload.paymentMode === 'UPI' ? payload.screenshotData : ''"), 'Customer must forward the validated UPI screenshot');
+          assert.ok(security.includes('maxBytes = 800_000'), 'Customer screenshot validator must stop oversized uploads before checkout');
+          const checkoutStart = worker.indexOf('if (action === "checkout")');
+          const checkoutEnd = worker.indexOf('if (action === "favorite_item"', checkoutStart);
+          const checkout = worker.slice(checkoutStart, checkoutEnd);
+          assert.ok(checkout.includes('paymentScreenshot=String(body.paymentScreenshot||"")'), 'Worker must accept the UPI proof field');
+          assert.ok(checkout.includes('paymentScreenshot.length>900000'), 'Worker must enforce the D1 proof size ceiling');
+          assert.ok(checkout.includes('payment_proofs/'), 'Worker must persist proof in D1 with the order batch');
+          assert.ok(checkout.includes('mode!=="UPI"'), 'Worker must reject screenshot payloads for non-UPI checkout');
+          const ordersStart = worker.indexOf('if (url.pathname === "/api/admin/orders" && request.method === "GET")');
+          const storesStart = worker.indexOf('// ADMIN: LIST STORES', ordersStart);
+          const orders = worker.slice(ordersStart, storesStart);
+          assert.ok(orders.includes('payment_proofs/') && orders.includes('paymentScreenshot'), 'Admin order API must return proof image');
+          assert.ok(orders.includes('WHERE order_id IN ('), 'Admin order items must be loaded in one batched query');
+          assert.ok(orders.includes('itemsByOrderId'), 'Admin order items must be grouped per order');
+          console.log('UPI proof save/retrieval, aligned size limits and Admin batched reads: PASS');
+          NODE
+
       - name: Verify Store application approval activates Store profile
         run: |
           node --input-type=commonjs <<'NODE'
