@@ -45,6 +45,27 @@ jobs:
             console.log("Worker health and D1 connectivity verified.");
           '
 
+      - name: Verify Rider compliance Admin endpoints are deployed and protected
+        shell: bash
+        run: |
+          set -euo pipefail
+          for route in \
+            /api/admin/rider-kyc \
+            /api/admin/rider-sos \
+            /api/admin/rider-security-logs \
+            /api/admin/rider-earnings; do
+            status="$(curl --silent --show-error --max-time 20 \
+              --output /tmp/admin-route-response.json \
+              --write-out "%{http_code}" \
+              "$API_BASE_URL$route")"
+            if [[ "$status" != "401" && "$status" != "403" ]]; then
+              echo "Expected unauthenticated Admin route $route to return 401/403, got $status"
+              cat /tmp/admin-route-response.json
+              exit 1
+            fi
+            echo "Protected Admin route verified: $route ($status)"
+          done
+
       - name: Verify FamGateway webhook is live and fails closed
         shell: bash
         run: |
