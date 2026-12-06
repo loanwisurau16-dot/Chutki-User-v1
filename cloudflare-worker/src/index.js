@@ -2348,6 +2348,10 @@ export default {
           // Coupon and Store-level offers must never discount more than the item subtotal.
           couponDiscount=Math.min(couponDiscount,Math.max(0,subtotal-totalStoreDiscountPaise));
           const utr=String(body.utr||"").replace(/\s/g,"");
+          const paymentScreenshot=String(body.paymentScreenshot||"");
+          if(paymentScreenshot.length>900000) return response({success:false,message:"Payment proof image is too large. Upload an image under 900 KB."},413);
+          if(paymentScreenshot && !/^data:image\/(?:png|jpe?g|webp);base64,/i.test(paymentScreenshot)) return response({success:false,message:"Payment proof must be a PNG, JPEG or WebP image."},400);
+          if(paymentScreenshot && mode!=="UPI") return response({success:false,message:"Payment screenshot is only accepted for manual UPI orders."},400);
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount-totalStoreDiscountPaise);
           const idempotencyKey=String(body.idempotencyKey||"").trim();
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
@@ -2423,7 +2427,14 @@ export default {
             statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
-          if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+          if(mode==="UPI") {
+            statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+            if(paymentScreenshot) {
+              const proof={customerId:uid,orderId:orderRows[0].id,batchGroupId:groupId,utr,amountPaise:total,image:paymentScreenshot,createdAt:nowIso};
+              statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+                .bind("payment_proofs/"+orderRows[0].id,JSON.stringify(proof),uid,nowIso,nowIso));
+            }
+          }
           actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
           actionStage = "checkout:post-commit";
@@ -5463,8 +5474,24 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           LIMIT ?
         `).bind(limit).all();
 
+        const orderRows = result.results || [];
+        const proofByOrderId = {};
+        if (orderRows.length) {
+          const placeholders = orderRows.map(() => "?").join(",");
+          const proofRows = await env.DB.prepare(
+            `SELECT path,value_json FROM admin_documents WHERE path IN (${placeholders})`
+          ).bind(...orderRows.map(order => "payment_proofs/" + order.id)).all();
+          for (const row of proofRows.results || []) {
+            try {
+              const proof = JSON.parse(row.value_json || "{}");
+              const orderId = String(row.path || "").split("/").pop();
+              if (orderId && typeof proof.image === "string") proofByOrderId[orderId] = proof.image;
+            } catch {}
+          }
+        }
+
         const orders = [];
-        for (const order of (result.results || [])) {
+        for (const order of orderRows) {
           const itemResult = await env.DB.prepare(`
             SELECT product_id, product_name, quantity, unit_price_paise
             FROM order_items
@@ -5473,6 +5500,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
 
           orders.push({
             ...order,
+            paymentScreenshot: proofByOrderId[order.id] || "",
             items: itemResult.results || []
           });
         }
