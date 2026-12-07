@@ -24,6 +24,7 @@ test("automatic dispatch pins every child Store order in a checkout group to one
     'console.warn("RIDER_DISPATCH_GROUP_CONFLICT"',
     "candidates.find(candidate => String(candidate.id) === pinnedIds[0])",
     "COALESCE(NULLIF(batch_group_id,''),id)=?",
+    "rider_id IS NOT NULL AND rider_id<>'',",
     "AND rider_id IS NULL",
     "COUNT(DISTINCT COALESCE(NULLIF(active_order.batch_group_id,''),active_order.id))",
     "RIDER_GROUP_ASSIGN_GUARD",
