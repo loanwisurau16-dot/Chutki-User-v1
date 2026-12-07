@@ -1,5 +1,5 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v173 and later.
+# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v174 and later.
 # Includes Admin full-ledger Store payout, checkout-group and protected-route checks.
 
 on:
@@ -56,6 +56,7 @@ jobs:
             /api/admin/rider-earnings \
             /api/admin/riders \
             /api/admin/rider-payout-requests \
+            /api/admin/rider-cod-settlements \
             /api/admin/orders?limit=1 \
             /api/admin/financial-summary; do
             status="$(curl --silent --show-error --max-time 20 \
@@ -366,6 +367,31 @@ jobs:
               process.exit(1);
             }
             console.log("Store payout ledger is live and JWT protected.");
+          '
+
+      - name: Verify Admin financial write actions require authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output /tmp/admin-write-protected.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"action":"rider-earnings-reconcile","orderId":"smoke-probe","amountPaise":2000,"reason":"unauthenticated smoke probe"}' \
+            "$API_BASE_URL/api/admin/actions")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated Admin write action to return 401, got $status"
+            cat /tmp/admin-write-protected.json
+            exit 1
+          fi
+          node -e '
+            const result = require("/tmp/admin-write-protected.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected Admin write authentication response:", result);
+              process.exit(1);
+            }
+            console.log("Admin financial write endpoint is protected by JWT.");
           '
 
       - name: Verify Rider payout and COD routes require authentication
