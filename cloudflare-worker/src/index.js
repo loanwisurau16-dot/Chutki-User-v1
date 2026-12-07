@@ -8074,7 +8074,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const duplicate=await env.DB.prepare("SELECT id FROM rider_cod_settlements WHERE payment_reference=? LIMIT 1").bind(ref).first();
           if(duplicate) return response({success:false,message:"This COD settlement reference has already been recorded"},409);
           try {
-            const results=await env.DB.batch([
+            const statements=[
               env.DB.prepare(`
                 INSERT INTO rider_cod_settlements(
                   id,rider_id,amount_paise,payment_reference,rider_note,status,admin_note,
@@ -8100,13 +8100,19 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_SETTLEMENT_GUARD',NULL,NULL,NULL WHERE changes()!=1"),
               env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
               audit("COD_SETTLEMENT_RECORDED","rider_cod_settlement",rid,{riderId,amount_paise:amount,reference:ref})
-            ]);
+            ];
+            await appendCodSettlementAllocationStatements(env,statements,rid,riderId,amount,now);
+            const results=await env.DB.batch(statements);
             if(Number(results?.[0]?.meta?.changes||0)!==1) {
               return response({success:false,message:"Recorded COD amount exceeds the Rider's remaining delivered COD cash or Rider is unavailable"},409);
             }
           } catch(error) {
-            if(String(error?.message||error).toLowerCase().includes("unique")) {
+            const message=String(error?.message||error).toLowerCase();
+            if(message.includes("rider_cod_settlements.payment_reference")) {
               return response({success:false,message:"This COD settlement reference has already been recorded"},409);
+            }
+            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+              return response({success:false,message:"COD handover could not be reconciled to outstanding delivered COD orders. Refresh the Rider cash ledger and retry."},409);
             }
             throw error;
           }
