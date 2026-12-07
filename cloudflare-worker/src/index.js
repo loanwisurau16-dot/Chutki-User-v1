@@ -269,7 +269,7 @@ async function createPaytmTransaction(env, uid, body) {
   const orders = await env.DB.prepare(
     "SELECT id,customer_id,batch_group_id,total_paise,payment_method,payment_status,status,checkout_request_id FROM orders WHERE customer_id=? AND batch_group_id=? ORDER BY created_at ASC"
   ).bind(uid, groupId).all();
-  if (!orders.results?.length || orders.results.some(row => row.payment_method !== "PAYTM" || ["cancelled","rejected"].includes(String(row.status).toLowerCase()))) {
+  if (!orders.results?.length || orders.results.some(row => row.payment_method !== "PAYTM" || ["cancelled","rejected","delivered"].includes(String(row.status).toLowerCase()))) {
     return response({ success: false, message: "Paytm payment order is invalid or unavailable." }, 404);
   }
   if (orders.results.every(row => ["verified","paid"].includes(String(row.payment_status || "").toLowerCase()))) {
@@ -319,7 +319,8 @@ async function createPaytmTransaction(env, uid, body) {
     if(String(error?.message||error).toLowerCase().includes("unique")) {
       return response({success:false,code:"PAYTM_ATTEMPT_PENDING",message:"A Paytm payment attempt is already active for this checkout. Check its status before retrying."},409);
     }
-    if(String(error?.message||error).toLowerCase().includes("payments.id")) {
+    const dbError = String(error?.message||error).toLowerCase();
+    if(dbError.includes("payments.") || dbError.includes("not null constraint failed")) {
       return response({success:false,code:"PAYTM_ORDER_CHANGED",message:"Checkout changed while payment was starting. Refresh Orders and retry only after checking payment status."},409);
     }
     throw error;
@@ -330,7 +331,12 @@ async function createPaytmTransaction(env, uid, body) {
     await env.DB.prepare("UPDATE payments SET status='initiated' WHERE id=? AND status='initiating'").bind(paymentId).run();
     return response({ success: true, groupId, gatewayOrderId, txnToken: String(result.txnToken), tokenType: "TXN_TOKEN", amount, mid: config.mid, pgDomain: config.pgDomain });
   } catch (error) {
-    await env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId).run();
+    const failedAt = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId),
+      env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND transaction_id=? AND payment_status='pending_verification'")
+        .bind(failedAt,uid,groupId,gatewayOrderId)
+    ]);
     const safeCode = String(error?.message || "").startsWith("PAYTM_") ? String(error.message) : "PAYTM_INITIATE_FAILED";
     return response({ success: false, code: safeCode, message: "Paytm could not start this payment. No payment was confirmed; retry or use Manual UPI." }, 502);
   }
@@ -392,7 +398,7 @@ async function createFamGatewayTransaction(env, uid, body) {
   ).bind(uid,groupId).all();
   if (!orders.results || !orders.results.length ||
       orders.results.some(row => row.payment_method !== "FAMGATEWAY" ||
-        ["cancelled","rejected"].includes(String(row.status || "").toLowerCase()))) {
+        ["cancelled","rejected","delivered"].includes(String(row.status || "").toLowerCase()))) {
     return response({success:false,message:"FamGateway payment order is invalid or unavailable."},404);
   }
   if (orders.results.every(row => ["verified","paid"].includes(String(row.payment_status || "").toLowerCase()))) {
@@ -493,8 +499,12 @@ async function createFamGatewayTransaction(env, uid, body) {
       env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
         .bind("famgateway_order/"+gatewayOrderId,JSON.stringify({...paymentMeta,customerId:uid,paymentId}),uid,now,now)
     ]);
-  } catch {
+  } catch(error) {
     await env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId).run().catch(()=>{});
+    const detail=String(error?.message||error).toLowerCase();
+    if(detail.includes("payments.") || detail.includes("not null constraint failed")) {
+      return response({success:false,code:"FAMGATEWAY_ORDER_CHANGED",message:"The checkout changed while payment was starting. The payment attempt was closed; refresh Orders before retrying."},409);
+    }
     return response({success:false,code:"FAMGATEWAY_LOCAL_SAVE_FAILED",message:"FamGateway created a session but Chutki could not save it. Do not pay again; contact support before retrying."},500);
   }
   return response({success:true,...paymentMeta});
