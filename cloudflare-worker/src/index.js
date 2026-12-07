@@ -4087,7 +4087,7 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       }
       return rate;
     };
-    const [ordersResult, payoutsResult] = await Promise.all([
+    const [ordersResult, payoutsResult, lifetimeTotalsResult, payoutTotalsResult] = await Promise.all([
       env.DB.prepare(`
         SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
         FROM orders WHERE store_id=? ORDER BY created_at DESC LIMIT 500
@@ -4095,7 +4095,38 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       env.DB.prepare(`
         SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_at,updated_at,paid_at
         FROM store_payouts WHERE store_id=? ORDER BY created_at DESC LIMIT 200
-      `).bind(store.id).all()
+      `).bind(store.id).all(),
+      env.DB.prepare(`
+        SELECT
+          COUNT(CASE WHEN LOWER(o.status)='delivered'
+            AND LOWER(o.payment_status) IN ('paid','verified','completed') THEN 1 END) AS delivered_order_count,
+          COALESCE(SUM(CASE WHEN LOWER(o.status)='delivered'
+            AND LOWER(o.payment_status) IN ('paid','verified','completed')
+            THEN MAX(0,COALESCE(o.subtotal_paise,0)-COALESCE(o.discount_paise,0)) ELSE 0 END),0) AS gross_amount_paise,
+          COALESCE(SUM(CASE WHEN LOWER(o.status)='delivered'
+            AND LOWER(o.payment_status) IN ('paid','verified','completed')
+            THEN ROUND(
+              MAX(0,COALESCE(o.subtotal_paise,0)-COALESCE(o.discount_paise,0)) *
+              COALESCE((
+                SELECT CAST(json_extract(history.value,'$.commissionPercent') AS REAL)
+                FROM admin_documents cfg, json_each(json_extract(cfg.value_json,'$.commissionHistory')) history
+                WHERE cfg.path='admin/settings'
+                  AND CAST(json_extract(history.value,'$.effectiveAt') AS REAL) <=
+                    (julianday(o.created_at)-2440587.5)*86400000
+                  AND CAST(json_extract(history.value,'$.commissionPercent') AS REAL) BETWEEN 0 AND 100
+                ORDER BY CAST(json_extract(history.value,'$.effectiveAt') AS REAL) DESC LIMIT 1
+              ),?)
+              / 100.0,0
+            ) ELSE 0 END),0) AS commission_amount_paise
+        FROM orders o WHERE o.store_id=?
+      `).bind(commissionPercent,store.id).first(),
+      env.DB.prepare(`
+        SELECT
+          COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')
+            THEN amount_paise ELSE 0 END),0) AS payout_reserved_paise,
+          COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS payout_paid_paise
+        FROM store_payouts WHERE store_id=?
+      `).bind(store.id).first()
     ]);
     const ledger = (ordersResult.results || []).map(order => {
       const delivered = String(order.status).toLowerCase() === "delivered";
@@ -4116,13 +4147,28 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       };
     });
     const payouts = payoutsResult.results || [];
-    const gross = ledger.reduce((sum,row)=>sum+row.grossAmount,0);
-    const commission = ledger.reduce((sum,row)=>sum+row.commissionAmount,0);
-    const storeEarning = ledger.reduce((sum,row)=>sum+row.storeEarning,0);
-    const reservedPayouts = payouts.filter(p=>["PENDING","APPROVED","PAID","PROCESSING"].includes(String(p.status).toUpperCase())).reduce((sum,p)=>sum+Number(p.amount_paise||0),0);
+    const lifetimeTotals = lifetimeTotalsResult || {};
+    const payoutTotals = payoutTotalsResult || {};
+    const gross = Math.max(0,Number(lifetimeTotals.gross_amount_paise||0));
+    const commission = Math.max(0,Number(lifetimeTotals.commission_amount_paise||0));
+    const storeEarning = Math.max(0,gross-commission);
+    const reservedPayouts = Math.max(0,Number(payoutTotals.payout_reserved_paise||0));
+    const paidPayouts = Math.max(0,Number(payoutTotals.payout_paid_paise||0));
     return response({
       success:true, commissionRules:{globalCommissionPercent:commissionPercent,globalRuleEnabled:true,allowLossMakingProducts:false},
-      ledger, payouts, totals:{grossAmountPaise:gross,commissionAmountPaise:commission,storeEarningPaise:storeEarning,payoutReservedPaise:reservedPayouts,availablePaise:Math.max(0,storeEarning-reservedPayouts)}
+      ledger, payouts,
+      totals:{
+        basis:"LIFETIME_D1_SETTLED_DELIVERIES",
+        deliveredOrderCount:Number(lifetimeTotals.delivered_order_count||0),
+        grossAmountPaise:gross,
+        commissionAmountPaise:commission,
+        storeEarningPaise:storeEarning,
+        payoutPaidPaise:paidPayouts,
+        payoutReservedPaise:reservedPayouts,
+        availablePaise:Math.max(0,storeEarning-reservedPayouts),
+        ledgerRowsReturned:ledger.length,
+        ledgerRowsLimit:500
+      }
     });
   } catch {
     return response({ success:false, message:"Could not load Store earnings" },500);
