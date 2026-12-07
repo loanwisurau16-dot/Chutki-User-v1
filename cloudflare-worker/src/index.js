@@ -1239,6 +1239,102 @@ async function getStoreUnpaidBalancePaise(env, storeId) {
   };
 }
 
+// Allocate a verified Rider COD handover against the oldest delivered COD orders.
+// Partial allocations remain attached to the order; Store revenue becomes payable only
+// after the complete customer-collected amount for that order reaches the company.
+async function appendCodSettlementAllocationStatements(env, statements, settlementId, riderId, amountPaise, now) {
+  const eligible = await env.DB.prepare(`
+    SELECT o.id
+    FROM orders o
+    WHERE o.rider_id=?
+      AND LOWER(o.status)='delivered'
+      AND LOWER(COALESCE(o.payment_status,''))='cod'
+      AND o.total_paise > COALESCE((
+        SELECT SUM(a.amount_paise)
+        FROM rider_cod_settlement_allocations a
+        WHERE a.order_id=o.id
+      ),0)
+    ORDER BY o.created_at ASC,o.id ASC
+  `).bind(riderId).all();
+
+  for (const order of eligible.results || []) {
+    statements.push(env.DB.prepare(`
+      INSERT INTO rider_cod_settlement_allocations(
+        id,settlement_id,order_id,amount_paise,created_at
+      )
+      SELECT ?,s.id,o.id,
+        MIN(
+          MAX(0,o.total_paise-COALESCE((
+            SELECT SUM(a.amount_paise)
+            FROM rider_cod_settlement_allocations a
+            WHERE a.order_id=o.id
+          ),0)),
+          MAX(0,s.amount_paise-COALESCE((
+            SELECT SUM(a.amount_paise)
+            FROM rider_cod_settlement_allocations a
+            WHERE a.settlement_id=s.id
+          ),0))
+        ),?
+      FROM orders o
+      JOIN rider_cod_settlements s ON s.id=?
+      WHERE o.id=? AND o.rider_id=? AND s.rider_id=? AND LOWER(s.status)='verified'
+        AND LOWER(o.status)='delivered' AND LOWER(COALESCE(o.payment_status,''))='cod'
+      GROUP BY o.id,s.id
+      HAVING MIN(
+        MAX(0,o.total_paise-COALESCE((
+          SELECT SUM(a.amount_paise)
+          FROM rider_cod_settlement_allocations a
+          WHERE a.order_id=o.id
+        ),0)),
+        MAX(0,s.amount_paise-COALESCE((
+          SELECT SUM(a.amount_paise)
+          FROM rider_cod_settlement_allocations a
+          WHERE a.settlement_id=s.id
+        ),0))
+      )>0
+    `).bind(
+      crypto.randomUUID(),now,settlementId,order.id,riderId,riderId
+    ));
+  }
+
+  // The settlement and its order allocations must reconcile to the exact paise.
+  // A failed guard aborts the entire D1 batch, including the status verification.
+  statements.push(env.DB.prepare(`
+    INSERT INTO payments(id,order_id,gateway,amount_paise)
+    SELECT 'COD_ALLOC_GUARD',NULL,NULL,NULL
+    WHERE COALESCE((
+      SELECT SUM(amount_paise)
+      FROM rider_cod_settlement_allocations
+      WHERE settlement_id=?
+    ),0) <> COALESCE((
+      SELECT amount_paise
+      FROM rider_cod_settlements
+      WHERE id=? AND LOWER(status)='verified'
+    ),-1)
+  `).bind(settlementId,settlementId));
+
+  // A COD order only enters Store payable and collected-revenue ledgers after
+  // verified handovers have covered its full customer total.
+  statements.push(env.DB.prepare(`
+    UPDATE orders
+    SET payment_status='paid',updated_at=?
+    WHERE id IN (
+      SELECT o.id
+      FROM orders o
+      JOIN rider_cod_settlement_allocations a ON a.order_id=o.id
+      WHERE a.settlement_id=?
+      GROUP BY o.id,o.total_paise
+      HAVING COALESCE((
+        SELECT SUM(all_alloc.amount_paise)
+        FROM rider_cod_settlement_allocations all_alloc
+        WHERE all_alloc.order_id=o.id
+      ),0)>=o.total_paise
+    )
+      AND LOWER(status)='delivered'
+      AND LOWER(payment_status)='cod'
+  `).bind(now,settlementId));
+}
+
 async function getRiderPaymentLimits(env) {
   const keys = ["minRiderPayout", "maxRiderPayout", "minRiderCodDeposit", "maxRiderCodDeposit"];
   const placeholders = keys.map(() => "?").join(",");
