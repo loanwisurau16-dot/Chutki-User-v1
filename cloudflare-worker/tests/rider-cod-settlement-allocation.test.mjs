@@ -46,8 +46,10 @@ test("Verified COD handovers allocate oldest delivered COD orders in exact paise
   assert.ok(helper.includes("rider_cod_settlement_allocations"));
 });
 
-test("An order becomes paid only when all its COD cash allocations cover its full total", () => {
+test("A fully allocated COD order becomes paid only when it has not already been refunded", () => {
   assert.ok(helper.includes("SET payment_status='paid'"));
+  assert.ok(helper.includes("LOWER(COALESCE(payment_status,''))<>'refunded'"),
+    "Late COD handover must not move a refunded order back into the Store payable ledger");
   assert.ok(helper.includes("total_paise<=COALESCE"));
   assert.ok(helper.includes("WHERE rider_id=?"));
   assert.ok(helper.includes("LOWER(status)='delivered'"));
