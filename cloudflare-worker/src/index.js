@@ -7770,7 +7770,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 ?=0 OR (
                   EXISTS(
                     SELECT 1 FROM orders
-                    WHERE id=? AND customer_id=? AND total_paise>=?
+                    WHERE id=? AND customer_id=? AND total_paise=?
                       AND (
                         (LOWER(status)='delivered' AND (
                           LOWER(payment_status) IN ('paid','verified','completed')
@@ -7805,7 +7805,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             stmts.push(env.DB.prepare(`
               UPDATE orders
               SET payment_status='refunded',updated_at=?
-              WHERE id=? AND customer_id=? AND total_paise>=?
+              WHERE id=? AND customer_id=? AND total_paise=?
                 AND (
                   (LOWER(status)='delivered' AND (
                     LOWER(payment_status) IN ('paid','verified','completed')
@@ -7823,8 +7823,18 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             stmts.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CUSTOMER_REFUND_ORDER_GUARD',NULL,NULL,NULL WHERE changes()!=1"));
           }
           stmts.push(audit("CUSTOMER_REFUND_"+refund.status,"customer_refund",refundId,{customerId,orderId,amount_paise:amount,approve}));
-          const out=await env.DB.batch(stmts);
+          let out;
+          try {
+            out=await env.DB.batch(stmts);
+          } catch(error) {
+            const message=String(error?.message||error).toLowerCase();
+            if(message.includes("payments.order_id") || message.includes("payments.gateway") || message.includes("payments.amount_paise")) {
+              return response({success:false,message:"Refund could not be applied because the original order payment changed. Refresh and retry."},409);
+            }
+            throw error;
+          }
           if(out[0]?.meta?.changes!==1) return response({success:false,message:"Refund request changed; refresh and retry"},409);
+          if(approve && Number(out[4]?.meta?.changes||0)!==1) return response({success:false,message:"Refund was not applied to the original order ledger"},409);
           return response({success:true,status:refund.status,credited:approve,amountPaise:approve?amount:0});
         }
         if (b.action === "wallet-adjust") {
