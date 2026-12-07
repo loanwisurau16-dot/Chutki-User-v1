@@ -7181,8 +7181,31 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         settings.distanceRoadMultiplier=riderEarningConfig.distanceRoadMultiplier;
         const stores=(storeRows.results||[]).map(s=>({id:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude}));
         const orders=[];
-        for(const o of orderRows.results||[]){
-          const items=await env.DB.prepare("SELECT product_name AS name,quantity AS qty FROM order_items WHERE order_id=?").bind(o.id).all();
+        const riderOrderRows=orderRows.results||[];
+
+        // Fetch all order items in one indexed D1 query instead of one awaited
+        // query per order. This removes the startup N+1 query bottleneck while
+        // keeping the same order/item payload and the existing 100-order cap.
+        const orderItemsById=new Map();
+        if(riderOrderRows.length){
+          const orderIds=riderOrderRows.map(o=>String(o.id));
+          const placeholders=orderIds.map(()=>"?").join(",");
+          const itemRows=await env.DB.prepare(
+            `SELECT order_id,product_name AS name,quantity AS qty
+             FROM order_items WHERE order_id IN (${placeholders})`
+          ).bind(...orderIds).all();
+          for(const item of itemRows.results||[]){
+            const key=String(item.order_id||"");
+            if(!orderItemsById.has(key)) orderItemsById.set(key,[]);
+            orderItemsById.get(key).push({
+              name:String(item.name||"Item"),
+              qty:Math.max(1,Number(item.qty)||1)
+            });
+          }
+        }
+
+        for(const o of riderOrderRows){
+          const items=orderItemsById.get(String(o.id))||[];
           const rawStatus = String(o.status || "").toLowerCase();
           const withinStoreGeofence = Number(profile.approved) === 1 &&
             Number(profile.online) === 1 &&
