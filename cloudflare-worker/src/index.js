@@ -232,10 +232,10 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     const cashbackStatements = await buildPaytmCashbackStatements(env, order, now);
     const statements = [
       env.DB.prepare("UPDATE payments SET status='success' WHERE id=? AND status!='success'").bind(payment.id),
-      env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM'")
+      env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','refunded')")
         .bind(txnId, txnId, now, order.customer_id, order.batch_group_id),
-      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'PAYTM_VERIFY_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND payment_status='verified' AND updated_at=?) != ?")
-        .bind(order.customer_id, order.batch_group_id, now, Number(groupCount?.count || 0)),
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'PAYTM_VERIFY_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) IN ('verified','refunded')) != ?")
+        .bind(order.customer_id, order.batch_group_id, Number(groupCount?.count || 0)),
       env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
         .bind(crypto.randomUUID(), order.customer_id, "", "PAYTM_PAYMENT_VERIFIED", "order_group", order.batch_group_id,
           JSON.stringify({ gatewayOrderId, txnId, amountPaise: Number(payment.amount_paise) })),
@@ -249,7 +249,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     const now = new Date().toISOString();
     await env.DB.batch([
       env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status!='success'").bind(payment.id),
-      env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND payment_status!='verified'")
+      env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','refunded')")
         .bind(now, order.customer_id, order.batch_group_id)
     ]);
     return { found: true, status: "TXN_FAILURE", orderId: payment.order_id, message: String(info.resultMsg || "Payment failed").slice(0, 180) };
@@ -272,8 +272,12 @@ async function createPaytmTransaction(env, uid, body) {
   if (!orders.results?.length || orders.results.some(row => row.payment_method !== "PAYTM" || ["cancelled","rejected"].includes(String(row.status).toLowerCase()))) {
     return response({ success: false, message: "Paytm payment order is invalid or unavailable." }, 404);
   }
-  if (orders.results.every(row => row.payment_status === "verified")) {
+  if (orders.results.every(row => ["verified","paid"].includes(String(row.payment_status || "").toLowerCase()))) {
     return response({ success: true, alreadyPaid: true, paymentStatus: "verified", groupId });
+  }
+  const settledRows = orders.results.filter(row => ["verified","paid","refunded"].includes(String(row.payment_status || "").toLowerCase()));
+  if (settledRows.length > 0) {
+    return response({success:false,code:"PAYMENT_GROUP_INCONSISTENT",message:"This checkout has a partially settled or refunded payment. Admin reconciliation is required before retrying payment."},409);
   }
   const totalPaise = orders.results.reduce((sum, row) => sum + Number(row.total_paise || 0), 0);
   if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) return response({ success: false, message: "Invalid payment amount." }, 400);
@@ -298,12 +302,24 @@ async function createPaytmTransaction(env, uid, body) {
     userInfo: { custId: uid, ...(customer.phone ? { mobile: String(customer.phone).replace(/\D/g, "").slice(-10) } : {}), ...(customer.email ? { email: String(customer.email).slice(0, 120) } : {}) }
   };
   const now = new Date().toISOString();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'PAYTM',?,?, 'initiating',?)")
-      .bind(paymentId, primaryOrder.id, gatewayOrderId, totalPaise, now),
-    env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND payment_status!='verified'")
-      .bind(gatewayOrderId, gatewayOrderId, now, uid, groupId)
-  ]);
+  try {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'PAYTM',?,?, 'initiating',?)")
+        .bind(paymentId, primaryOrder.id, gatewayOrderId, totalPaise, now),
+      env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','paid','refunded') AND LOWER(status) NOT IN ('cancelled','rejected','delivered')")
+        .bind(gatewayOrderId, gatewayOrderId, now, uid, groupId),
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'PAYTM_INIT_GROUP_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND transaction_id=? AND payment_reference=? AND updated_at=?) != ?")
+        .bind(uid,groupId,gatewayOrderId,gatewayOrderId,now,orders.results.length)
+    ]);
+  } catch(error) {
+    if(String(error?.message||error).toLowerCase().includes("unique")) {
+      return response({success:false,code:"PAYTM_ATTEMPT_PENDING",message:"A Paytm payment attempt is already active for this checkout. Check its status before retrying."},409);
+    }
+    if(String(error?.message||error).toLowerCase().includes("payments.id")) {
+      return response({success:false,code:"PAYTM_ORDER_CHANGED",message:"Checkout changed while payment was starting. Refresh Orders and retry only after checking payment status."},409);
+    }
+    throw error;
+  }
   try {
     const result = await paytmApiRequest(env, "/theia/api/v1/initiateTransaction?mid=" + encodeURIComponent(config.mid) + "&orderId=" + encodeURIComponent(gatewayOrderId), paytmBody);
     if (String(result.resultInfo?.resultStatus || "") !== "S" || !result.txnToken) throw new Error("PAYTM_INITIATE_FAILED");
@@ -378,6 +394,10 @@ async function createFamGatewayTransaction(env, uid, body) {
   if (orders.results.every(row => ["verified","paid"].includes(String(row.payment_status || "").toLowerCase()))) {
     return response({success:true,alreadyPaid:true,paymentStatus:"verified",groupId});
   }
+  const settledRows = orders.results.filter(row => ["verified","paid","refunded"].includes(String(row.payment_status || "").toLowerCase()));
+  if (settledRows.length > 0) {
+    return response({success:false,code:"PAYMENT_GROUP_INCONSISTENT",message:"This checkout has a partially settled or refunded payment. Admin reconciliation is required before retrying payment."},409);
+  }
   const primaryOrder = orders.results[0];
   const totalPaise = orders.results.reduce((sum,row) => sum + Number(row.total_paise || 0),0);
   if (!Number.isSafeInteger(totalPaise) || totalPaise < 100) return response({success:false,message:"Invalid payment amount."},400);
@@ -393,9 +413,24 @@ async function createFamGatewayTransaction(env, uid, body) {
     if (meta.checkoutUrl && Number(meta.expiresAtMs || 0) > Date.now()) return response({success:true,...meta,resumed:true});
     return response({success:false,code:"FAMGATEWAY_ATTEMPT_PENDING",message:"A FamGateway payment attempt is pending. Check its status before creating another payment."},409);
   }
+  if (activeAttempt) {
+    return response({success:false,code:"FAMGATEWAY_ATTEMPT_STARTING",message:"FamGateway is already starting this checkout. Do not retry until the first attempt status is known."},409);
+  }
 
   const customer = await env.DB.prepare("SELECT id,email,phone,name FROM users WHERE id=? AND role='customer' AND status='active'").bind(uid).first();
   if (!customer) return response({success:false,message:"Customer account is not active."},403);
+
+  const paymentId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  try {
+    await env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status,created_at) VALUES(?,?,'FAMGATEWAY',?,'initiating',?)")
+      .bind(paymentId,primaryOrder.id,totalPaise,now).run();
+  } catch(error) {
+    if(String(error?.message||error).toLowerCase().includes("unique")) {
+      return response({success:false,code:"FAMGATEWAY_ATTEMPT_PENDING",message:"A FamGateway payment attempt is already active for this checkout."},409);
+    }
+    throw error;
+  }
 
   let created;
   try {
@@ -411,6 +446,7 @@ async function createFamGatewayTransaction(env, uid, body) {
     });
     created = result.data || result;
   } catch (error) {
+    await env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId).run().catch(()=>{});
     const code = String(error && error.message || "").startsWith("FAMGATEWAY_") ? String(error.message) : "FAMGATEWAY_CREATE_FAILED";
     return response({success:false,code,message:"FamGateway could not create a payment session. No payment was confirmed; use Manual UPI or retry after checking Orders."},502);
   }
@@ -427,11 +463,10 @@ async function createFamGatewayTransaction(env, uid, body) {
       payablePaise < totalPaise || payablePaise > totalPaise + 1 ||
       !validFamGatewayUrl(checkoutUrl,true) || !validFamGatewayUrl(qrUrl,false) ||
       !/^upi:\/\/pay\?/i.test(upiIntent)) {
+    await env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId).run();
     return response({success:false,code:"FAMGATEWAY_RESPONSE_INVALID",message:"FamGateway returned an invalid order, amount, QR or checkout link. Chutki has not marked the order paid."},502);
   }
 
-  const paymentId = crypto.randomUUID();
-  const now = new Date().toISOString();
   const paymentMeta = {
     groupId,gatewayOrderId,checkoutUrl,qrUrl,upiIntent,
     payableAmount:payableAmount.toFixed(2),amountPaise:payablePaise,
@@ -440,14 +475,18 @@ async function createFamGatewayTransaction(env, uid, body) {
   };
   try {
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'FAMGATEWAY',?,?,'pending',?)")
-        .bind(paymentId,primaryOrder.id,gatewayOrderId,payablePaise,now),
-      env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,payment_status='pending_verification',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND payment_status!='verified'")
+      env.DB.prepare("UPDATE payments SET gateway_payment_id=?,amount_paise=?,status='pending' WHERE id=? AND status='initiating'")
+        .bind(gatewayOrderId,payablePaise,paymentId),
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'FAMGATEWAY_CREATE_GUARD',NULL,NULL,NULL WHERE changes()!=1"),
+      env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,payment_status='pending_verification',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','paid','refunded') AND LOWER(status) NOT IN ('cancelled','rejected','delivered')")
         .bind(gatewayOrderId,gatewayOrderId,now,uid,groupId),
+      env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'FAMGATEWAY_GROUP_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND transaction_id=? AND payment_reference=? AND payment_status='pending_verification' AND updated_at=?) != ?")
+        .bind(uid,groupId,gatewayOrderId,gatewayOrderId,now,orders.results.length),
       env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
         .bind("famgateway_order/"+gatewayOrderId,JSON.stringify({...paymentMeta,customerId:uid,paymentId}),uid,now,now)
     ]);
   } catch {
+    await env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status='initiating'").bind(paymentId).run().catch(()=>{});
     return response({success:false,code:"FAMGATEWAY_LOCAL_SAVE_FAILED",message:"FamGateway created a session but Chutki could not save it. Do not pay again; contact support before retrying."},500);
   }
   return response({success:true,...paymentMeta});
@@ -536,11 +575,15 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     return {found:true,status:"UTR_CONFLICT",orderId:payment.order_id};
   }
 
+  const groupCount = await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY'")
+    .bind(payment.customer_id,payment.batch_group_id).first();
   const cashbackStatements = await buildFamGatewayCashbackStatements(env,payment,now);
   await env.DB.batch([
     env.DB.prepare("UPDATE payments SET status='success' WHERE id=? AND status!='success'").bind(payment.id),
-    env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND payment_status!='verified'")
+    env.DB.prepare("UPDATE orders SET payment_status='verified',transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','refunded')")
       .bind(transactionId,utr,now,payment.customer_id,payment.batch_group_id),
+    env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'FAMGATEWAY_VERIFY_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='FAMGATEWAY' AND LOWER(COALESCE(payment_status,'')) IN ('verified','refunded')) != ?")
+      .bind(payment.customer_id,payment.batch_group_id,Number(groupCount?.count||0)),
     env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)")
       .bind(crypto.randomUUID(),payment.customer_id,"","FAMGATEWAY_PAYMENT_VERIFIED","order_group",payment.batch_group_id,JSON.stringify({gatewayOrderId,transactionId,utr,amountPaise})),
     ...cashbackStatements
