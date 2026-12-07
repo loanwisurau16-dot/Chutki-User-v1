@@ -29,6 +29,8 @@ jobs:
         run: node --test cloudflare-worker/tests/auto-rider-dispatch.test.mjs
       - name: Checkout-group metadata contract tests for Rider, Store and Admin
         run: node --test cloudflare-worker/tests/checkout-group-panel-sync.test.mjs
+      - name: Admin Rider lifetime COD ledger regression tests
+        run: node --test cloudflare-worker/tests/admin-rider-cod-ledger.test.mjs
       - name: Encrypted pickup code and Store arrival regression tests
         run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
       - name: Rider email verification regression tests
