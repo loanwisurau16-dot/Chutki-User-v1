@@ -8210,8 +8210,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(!approve) {
             for(let i=0;i<groupRows.length;i++) {
               const row=groupRows[i];
-              statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND batch_group_id=? AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?")
-                .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,groupId,now));
+              statements.push(env.DB.prepare(`INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND ${groupId ? "batch_group_id=?" : "id=?"} AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?`)
+                .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,reviewGroupKey,now));
             }
             statements.push(env.DB.prepare(`UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE ${qualifiedGroupFilter} AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)`)
               .bind(reviewGroupKey,now,eventIds[0]));
@@ -8228,7 +8228,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               .bind(selected.checkout_request_id,selected.customer_id).first();
             const cashbackPaise=Math.max(0,Math.floor(Number(checkout?.cashback_paise||0)));
             const legacyCashback=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE customer_id=? AND reference_type='CASHBACK' AND reference_id=? AND note='Order cashback' LIMIT 1")
-              .bind(selected.customer_id,reviewGroupKey).first();
+              .bind(selected.customer_id,groupId).first();
             // Pre-fix UPI orders may already have received cashback at checkout.
             // Never credit those historical groups a second time.
             if(!legacyCashback && Number.isSafeInteger(cashbackPaise) && cashbackPaise>0) {
