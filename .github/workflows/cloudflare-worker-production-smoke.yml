@@ -1,5 +1,5 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v171 and later.
+# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v172 and later.
 # Includes Admin full-ledger Store payout, checkout-group and protected-route checks.
 
 on:
@@ -55,6 +55,7 @@ jobs:
             /api/admin/rider-security-logs \
             /api/admin/rider-earnings \
             /api/admin/riders \
+            /api/admin/rider-payout-requests \
             /api/admin/orders?limit=1 \
             /api/admin/financial-summary; do
             status="$(curl --silent --show-error --max-time 20 \
@@ -344,6 +345,28 @@ jobs:
             '
             echo "Protected write route verified: $route"
           done
+
+      - name: Verify Store payout ledger route requires authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output /tmp/store-payout-protected.json \
+            --write-out "%{http_code}" \
+            "$API_BASE_URL/api/store/payouts")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated Store payout ledger to return 401, got $status"
+            cat /tmp/store-payout-protected.json
+            exit 1
+          fi
+          node -e '
+            const result = require("/tmp/store-payout-protected.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected Store payout response:", result);
+              process.exit(1);
+            }
+            console.log("Store payout ledger is live and JWT protected.");
+          '
 
       - name: Verify Rider payout and COD routes require authentication
         shell: bash
