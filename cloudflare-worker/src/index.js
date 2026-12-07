@@ -2942,7 +2942,19 @@ export default {
           const order=await env.DB.prepare("SELECT id,store_id,total_paise,status FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
           if(!order) return response({success:false,message:"Order not found"},404);
           const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise:order.total_paise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
-          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("refund_requests/"+id,JSON.stringify(payload),uid,now,now).run();
+          // One active/approved refund per order: enforce this in the INSERT itself,
+          // not only in a preceding read, so concurrent retries cannot create duplicates.
+          const created=await env.DB.prepare(`
+            INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at)
+            SELECT ?,?,?,?,?
+            WHERE NOT EXISTS (
+              SELECT 1 FROM admin_documents existing
+              WHERE existing.path LIKE 'refund_requests/%'
+                AND CASE WHEN json_valid(existing.value_json) THEN json_extract(existing.value_json,'$.orderId') END=?
+                AND UPPER(CASE WHEN json_valid(existing.value_json) THEN COALESCE(json_extract(existing.value_json,'$.status'),'') ELSE '' END) IN ('REQUESTED','APPROVED')
+            )
+          `).bind("refund_requests/"+id,JSON.stringify(payload),uid,now,now,orderId).run();
+          if(Number(created.meta?.changes||0)!==1) return response({success:false,message:"A refund request for this order is already pending or approved"},409);
           return response({success:true,requestId:id});
         }
 
@@ -7594,7 +7606,27 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           refund.adminNote=adminNote;
           refund.reviewedAt=now;
           refund.reviewedBy=actor.email||actor.id;
-          const update=env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=? AND json_extract(value_json,'$.status')='REQUESTED'").bind(JSON.stringify(refund),actor.id,now,path);
+          const update=env.DB.prepare(`
+            UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=?
+            WHERE path=? AND json_extract(value_json,'$.status')='REQUESTED'
+              AND (
+                ?=0 OR (
+                  EXISTS(SELECT 1 FROM orders WHERE id=? AND customer_id=? AND total_paise>=?)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM admin_documents existing
+                    WHERE existing.path LIKE 'refund_requests/%' AND existing.path<>?
+                      AND CASE WHEN json_valid(existing.value_json) THEN json_extract(existing.value_json,'$.orderId') END=?
+                      AND UPPER(CASE WHEN json_valid(existing.value_json) THEN COALESCE(json_extract(existing.value_json,'$.status'),'') ELSE '' END)='APPROVED'
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM wallet_transactions wt
+                    JOIN admin_documents prior ON prior.path='refund_requests/'||wt.reference_id
+                    WHERE wt.reference_type='CUSTOMER_REFUND' AND wt.reference_id<>?
+                      AND CASE WHEN json_valid(prior.value_json) THEN json_extract(prior.value_json,'$.orderId') END=?
+                  )
+                )
+              )
+          `).bind(JSON.stringify(refund),actor.id,now,path,approve?1:0,orderId,customerId,amount,path,orderId,refundId,orderId);
           const stmts=[update];
           if(approve) {
             stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(crypto.randomUUID(),customerId,amount,refundId,actor.id,now));
