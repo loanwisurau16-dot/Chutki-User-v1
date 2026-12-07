@@ -1320,6 +1320,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
     SET payment_status='paid',updated_at=?
     WHERE rider_id=?
       AND LOWER(status)='delivered'
+      AND LOWER(COALESCE(payment_status,''))<>'refunded'
       AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
       AND total_paise<=COALESCE((
         SELECT SUM(all_alloc.amount_paise)
