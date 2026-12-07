@@ -37,6 +37,16 @@ jobs:
         run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
       - name: Customer refund idempotency and wallet-credit regression tests
         run: node --test cloudflare-worker/tests/customer-refund-idempotency.test.mjs
+      - name: FIFO Rider COD settlement and Store payable allocation regression tests
+        run: node --test cloudflare-worker/tests/rider-cod-settlement-allocation.test.mjs
+      - name: Rider COD allocation transaction integration tests
+        run: python3 cloudflare-worker/tests/test_rider_cod_settlement_allocation.py -v
+      - name: Legacy UPI payment-review group isolation regression tests
+        run: node --test cloudflare-worker/tests/upi-payment-review-legacy-group.test.mjs
+      - name: Refund eligibility and post-pickup inventory protection tests
+        run: node --test cloudflare-worker/tests/refund-stock-payment-guard.test.mjs
+      - name: Verify COD order allocation migration exists
+        run: grep -q "CREATE TABLE IF NOT EXISTS rider_cod_settlement_allocations" cloudflare-worker/migrations/0013_rider_cod_settlement_order_allocations.sql
       - name: Global Store/Rider payout reference and terminal-state regression tests
         run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs
       - name: Verify global payout reference migration exists
