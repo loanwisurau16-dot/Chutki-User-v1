@@ -57,6 +57,8 @@ test("Admin cannot suspend or unapprove a Rider with accepted/picked-up work", (
   for (const token of [
     "const disabling = approved === 0 || suspended === 1",
     "const blockedWork = await env.DB.prepare",
+    "COALESCE(NULLIF(pinned.batch_group_id,''),pinned.id)=COALESCE(NULLIF(o.batch_group_id,''),o.id)",
+    "completed.rider_id=? AND LOWER(completed.status)='delivered'",
     "rider_accepted_at IS NOT NULL",
     "pickup_verified_at IS NOT NULL",
     "RIDER_HAS_ACCEPTED_ACTIVE_ORDERS",
