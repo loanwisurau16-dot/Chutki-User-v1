@@ -46,6 +46,16 @@ test("Store geofence allows only fresh accurate GPS within 150 metres", () => {
   assert.equal(isWithinStorePickupGeofence({ ...base, rider_current_latitude: 95 }, now), false);
 });
 
+test("Store cannot accept or prepare an order locked by Admin", () => {
+  const start = worker.indexOf('url.pathname === "/api/store/orders/status"');
+  const end = worker.indexOf('// STORE: VIEW OWN ORDERS', start);
+  assert.ok(start >= 0 && end > start, "Store order status route missing");
+  const route = worker.slice(start, end);
+  assert.ok(route.includes("cancellation_locked"), "Store must load the Admin cancellation lock");
+  assert.ok(route.includes("Number(order.cancellation_locked || 0) === 1"), "Locked orders must be rejected before pickup-code issuance");
+  assert.ok(route.includes("COALESCE(cancellation_locked,0)=0"), "The atomic status update must recheck the lock");
+  assert.ok(route.includes("updated_at = ? AND COALESCE(cancellation_locked,0)=0"), "The order event must only be recorded while the lock remains clear");
+});
 test("Store acceptance issues encrypted code; Rider sync releases it only after accept, Ready and arrival", () => {
   const acceptStart = worker.indexOf('url.pathname === "/api/store/orders/status"');
   const readyStart = worker.indexOf('url.pathname === "/api/store/orders/ready-for-pickup"');
