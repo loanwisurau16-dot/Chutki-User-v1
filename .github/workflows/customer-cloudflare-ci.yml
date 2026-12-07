@@ -7,7 +7,6 @@ on:
       - "src/**"
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/tests/**"
-      - "cloudflare-worker/tests/**"
       - "package.json"
       - "vite.config.ts"
       - "tsconfig.json"
@@ -17,6 +16,7 @@ on:
     paths:
       - "src/**"
       - "cloudflare-worker/src/**"
+      - "cloudflare-worker/tests/**"
       - "package.json"
       - "vite.config.ts"
       - "tsconfig.json"
