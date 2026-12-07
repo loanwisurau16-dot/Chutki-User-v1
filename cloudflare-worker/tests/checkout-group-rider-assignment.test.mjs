@@ -38,9 +38,9 @@ test("Rider pass expands the whole checkout group and rejects accepted or progre
   for (const token of [
     "const groups=new Map()",
     "COALESCE(NULLIF(batch_group_id,''),id)=?",
-    "rider_id IS NOT NULL AND rider_id<>''",
     "SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at,pickup_verified_at",
-    "rows.some(row=>row.rider_id!==a.user.id)",
+    "rows.some(row=>row.rider_id&&row.rider_id!==a.user.id)",
+    "(rider_id=? OR rider_id IS NULL)",
     "row.rider_accepted_at!=null",
     "row.pickup_verified_at!=null",
     '"picked_up","out_for_delivery","delivered"',
