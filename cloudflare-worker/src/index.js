@@ -6744,7 +6744,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             COALESCE((SELECT SUM(de.amount_paise) FROM delivery_earnings de WHERE de.rider_id=u.id),0) AS total_earned_paise,
             COALESCE((SELECT SUM(o.total_paise) FROM orders o
               WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
-                AND UPPER(COALESCE(o.payment_method,'')) NOT IN ('UPI','WALLET')),0) AS cod_collected_paise,
+                AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0) AS cod_collected_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
               WHERE c.rider_id=u.id AND LOWER(c.status) IN ('verified','approved')),0) AS cod_settled_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
