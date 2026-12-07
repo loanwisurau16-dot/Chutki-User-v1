@@ -37,3 +37,27 @@ test("Reconciliation remains limited to real Rider-delivered orders with no prio
   assert.ok(route.includes("savedEarning>0 && savedEarning!==amountPaise"));
   assert.ok(route.includes("await env.DB.batch(statements)"));
 });
+
+
+const dashboardStart = worker.indexOf('if (url.pathname === "/api/admin/dashboard-data" && request.method === "GET")');
+const dashboardEnd = worker.indexOf('Could not load Admin dashboard data from D1', dashboardStart);
+assert.ok(dashboardStart >= 0 && dashboardEnd > dashboardStart, "Admin dashboard-data route is missing");
+const dashboard = worker.slice(dashboardStart, dashboardEnd);
+
+test("Admin unreconciled Rider earning rows expose authoritative checkout group metadata", () => {
+  assert.ok(dashboard.includes("COALESCE(NULLIF(o.batch_group_id,''),o.id) AS batch_group_id"));
+  assert.ok(dashboard.includes("AS checkout_group_order_count"));
+  assert.ok(dashboard.includes("grouped.customer_id=o.customer_id"));
+  assert.ok(dashboard.includes("grouped.batch_group_id=o.batch_group_id"));
+  assert.ok(dashboard.includes("CASE WHEN COALESCE(o.batch_group_id,'')='' THEN 1"));
+});
+
+test("Group metadata counts every child order, matching the Worker reconciliation guard", () => {
+  const queryStart = dashboard.indexOf("COALESCE(NULLIF(o.batch_group_id,''),o.id) AS batch_group_id");
+  const queryEnd = dashboard.indexOf("AS has_delivery_coordinates", queryStart);
+  assert.ok(queryStart >= 0 && queryEnd > queryStart, "Unreconciled Rider query must include group metadata before evidence fields");
+  const groupProjection = dashboard.slice(queryStart, queryEnd);
+  assert.ok(groupProjection.includes("(SELECT COUNT(*) FROM orders grouped"));
+  assert.ok(groupProjection.includes("grouped.customer_id=o.customer_id"));
+  assert.ok(groupProjection.includes("grouped.batch_group_id=o.batch_group_id"));
+});
