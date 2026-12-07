@@ -7797,8 +7797,30 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           `).bind(JSON.stringify(refund),actor.id,now,path,approve?1:0,orderId,customerId,amount,path,orderId,refundId,orderId);
           const stmts=[update];
           if(approve) {
-            stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(crypto.randomUUID(),customerId,amount,refundId,actor.id,now));
-            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
+            const walletTransactionId=crypto.randomUUID();
+            stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(walletTransactionId,customerId,amount,refundId,actor.id,now));
+            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.amount_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
+            // A full refund must leave the original payment ledger and Store payable
+            // calculation. The guard rolls the wallet credit back if the order changed.
+            stmts.push(env.DB.prepare(`
+              UPDATE orders
+              SET payment_status='refunded',updated_at=?
+              WHERE id=? AND customer_id=? AND total_paise>=?
+                AND (
+                  (LOWER(status)='delivered' AND (
+                    LOWER(payment_status) IN ('paid','verified','completed')
+                    OR LOWER(payment_status)='cod'
+                    OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                  ))
+                  OR (LOWER(status)='cancelled' AND LOWER(payment_status) IN ('paid','verified','completed'))
+                )
+                AND EXISTS(
+                  SELECT 1 FROM wallet_transactions
+                  WHERE id=? AND customer_id=? AND reference_type='CUSTOMER_REFUND'
+                    AND reference_id=? AND amount_paise=?
+                )
+            `).bind(now,orderId,customerId,amount,walletTransactionId,customerId,refundId,amount));
+            stmts.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CUSTOMER_REFUND_ORDER_GUARD',NULL,NULL,NULL WHERE changes()!=1"));
           }
           stmts.push(audit("CUSTOMER_REFUND_"+refund.status,"customer_refund",refundId,{customerId,orderId,amount_paise:amount,approve}));
           const out=await env.DB.batch(stmts);
