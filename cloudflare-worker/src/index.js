@@ -3140,14 +3140,25 @@ if (url.pathname === "/api/admin/riders/update" && request.method === "POST") {
     const disabling = approved === 0 || suspended === 1;
     if (disabling) {
       const blockedWork = await env.DB.prepare(`
-        SELECT id,status,rider_accepted_at,pickup_verified_at
-        FROM orders
-        WHERE rider_id=?
-          AND LOWER(status) IN ('confirmed','preparing','ready_for_pickup','picked_up','out_for_delivery')
-          AND (rider_accepted_at IS NOT NULL OR pickup_verified_at IS NOT NULL
-            OR LOWER(status) IN ('picked_up','out_for_delivery'))
-        ORDER BY created_at ASC LIMIT 20
-      `).bind(riderId).all();
+        SELECT o.id,o.status,o.rider_accepted_at,o.pickup_verified_at
+        FROM orders o
+        WHERE LOWER(o.status) IN ('confirmed','preparing','ready_for_pickup','picked_up','out_for_delivery')
+          AND EXISTS (
+            SELECT 1 FROM orders pinned
+            WHERE COALESCE(NULLIF(pinned.batch_group_id,''),pinned.id)=COALESCE(NULLIF(o.batch_group_id,''),o.id)
+              AND pinned.rider_id=? AND LOWER(pinned.status) NOT IN ('cancelled','rejected')
+          )
+          AND (
+            o.rider_accepted_at IS NOT NULL OR o.pickup_verified_at IS NOT NULL
+            OR LOWER(o.status) IN ('picked_up','out_for_delivery')
+            OR EXISTS (
+              SELECT 1 FROM orders completed
+              WHERE COALESCE(NULLIF(completed.batch_group_id,''),completed.id)=COALESCE(NULLIF(o.batch_group_id,''),o.id)
+                AND completed.rider_id=? AND LOWER(completed.status)='delivered'
+            )
+          )
+        ORDER BY o.created_at ASC LIMIT 20
+      `).bind(riderId,riderId).all();
       if ((blockedWork.results || []).length) {
         return response({
           success:false,
