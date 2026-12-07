@@ -26,7 +26,8 @@ test("Admin full-ledger summary is authenticated and independent of the latest-1
     "DELIVERED_ORDERS_WITH_SETTLED_PAYMENT",
     "gateway charges",
     "taxes",
-    "general operating expenses"
+    "general operating expenses",
+    "Platform contribution is an operational estimate, not net profit."
   ]) assert.ok(route.includes(token),"Missing financial-summary safeguard: "+token);
   assert.ok(route.includes("ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?,0)"),
     "Commission must preserve per-order paise rounding");
