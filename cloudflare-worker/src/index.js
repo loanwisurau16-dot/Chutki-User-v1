@@ -7023,16 +7023,26 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           message:"Pick up every active Store order in this checkout and complete the whole trip together. No partial delivery was saved."
         },409);
       }
-      const tripEarning=calculateCheckoutTripEarning(prepared.map(order=>({
-        id:order.id,
-        batch_group_id:order.batchGroupId,
-        store_lat:order.store_lat,
-        store_lng:order.store_lng,
-        delivery_latitude:order.delivery_latitude,
-        delivery_longitude:order.delivery_longitude,
-        pickup_verified_at:order.pickup_verified_at,
-        created_at:order.created_at
-      })),earningConfig);
+      let tripEarning;
+      try {
+        tripEarning=calculateCheckoutTripEarning(prepared.map(order=>({
+          id:order.id,
+          batch_group_id:order.batchGroupId,
+          store_lat:order.store_lat,
+          store_lng:order.store_lng,
+          delivery_latitude:order.delivery_latitude,
+          delivery_longitude:order.delivery_longitude,
+          pickup_verified_at:order.pickup_verified_at,
+          created_at:order.created_at
+        })),earningConfig);
+      } catch (error) {
+        console.warn("RIDER_TRIP_EARNING_REJECTED",groupId,String(error?.message||error).slice(0,160));
+        return response({
+          success:false,
+          code:"TRIP_EARNING_VALIDATION_FAILED",
+          message:"The complete checkout route could not be calculated safely. No delivery or Rider earning was saved. Contact Admin to correct the Store/customer coordinates."
+        },409);
+      }
       const allocationByOrder=new Map(tripEarning.allocations.map(item=>[item.orderId,item]));
       for(const order of prepared){
         const allocation=allocationByOrder.get(order.id);
