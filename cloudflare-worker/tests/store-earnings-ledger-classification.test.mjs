@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyStoreEarningsLedgerStatus } from "../src/store-earnings-ledger.mjs";
+import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "../src/store-earnings-ledger.mjs";
 
 test("non-terminal Store orders remain IN_PROGRESS instead of being marked reversed", () => {
   for (const status of ["placed", "confirmed", "preparing", "ready_for_pickup", "out_for_delivery"]) {
@@ -22,4 +22,52 @@ test("only explicit cancellations and refunds are classified as reversed", () =>
     assert.equal(classifyStoreEarningsLedgerStatus({ status, payment_status: "cod" }), "REVERSED", status);
   }
   assert.equal(classifyStoreEarningsLedgerStatus({ status: "delivered", payment_status: "refunded" }), "REVERSED");
+});
+
+
+test("delivered COD sales show expected Store share but remain pending until Rider remittance", () => {
+  const order = {
+    status: "delivered",
+    payment_status: "cod",
+    payment_method: "COD",
+    subtotal_paise: 94900,
+    discount_paise: 0
+  };
+  assert.equal(classifyStoreEarningsLedgerStatus(order), "PENDING_PAYMENT");
+  assert.deepEqual(calculatePendingStorePayment(order, 5), {
+    pendingGrossAmount: 94900,
+    pendingCommissionAmount: 4745,
+    pendingStoreEarning: 90155,
+    pendingPaymentReason: "COD_REMITTANCE_PENDING"
+  });
+});
+
+test("pending UPI verification is not mislabeled as COD remittance", () => {
+  assert.deepEqual(calculatePendingStorePayment({
+    status: "delivered",
+    payment_status: "pending_verification",
+    payment_method: "UPI",
+    subtotal_paise: 10000,
+    discount_paise: 500
+  }, 5), {
+    pendingGrossAmount: 9500,
+    pendingCommissionAmount: 475,
+    pendingStoreEarning: 9025,
+    pendingPaymentReason: "PAYMENT_VERIFICATION_PENDING"
+  });
+});
+
+test("settled, refunded and cancelled orders do not create pending Store earnings", () => {
+  for (const order of [
+    { status: "delivered", payment_status: "paid", payment_method: "COD", subtotal_paise: 10000 },
+    { status: "delivered", payment_status: "refunded", payment_method: "COD", subtotal_paise: 10000 },
+    { status: "cancelled", payment_status: "cod", payment_method: "COD", subtotal_paise: 10000 }
+  ]) {
+    assert.deepEqual(calculatePendingStorePayment(order, 5), {
+      pendingGrossAmount: 0,
+      pendingCommissionAmount: 0,
+      pendingStoreEarning: 0,
+      pendingPaymentReason: ""
+    });
+  }
 });
