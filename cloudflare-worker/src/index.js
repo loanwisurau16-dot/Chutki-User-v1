@@ -4,7 +4,7 @@ import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDisco
 import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
-import { classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
+import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
@@ -4089,7 +4089,7 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       }
       return rate;
     };
-    const [ordersResult, payoutsResult, lifetimeTotalsResult, payoutTotalsResult] = await Promise.all([
+    const [ordersResult, payoutsResult, lifetimeTotalsResult, payoutTotalsResult, pendingCodTotalsResult] = await Promise.all([
       env.DB.prepare(`
         SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
         FROM orders WHERE store_id=? ORDER BY created_at DESC LIMIT 500
@@ -4131,6 +4131,33 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       `).bind(commissionPercent,store.id).first(),
       env.DB.prepare(`
         SELECT
+          COUNT(*) AS pending_cod_order_count,
+          COALESCE(SUM(MAX(0,COALESCE(o.subtotal_paise,0)-COALESCE(o.discount_paise,0))),0)
+            AS pending_cod_gross_amount_paise,
+          COALESCE(SUM(ROUND(
+            MAX(0,COALESCE(o.subtotal_paise,0)-COALESCE(o.discount_paise,0)) *
+            COALESCE((
+              SELECT CAST(json_extract(history.value,'$.commissionPercent') AS REAL)
+              FROM admin_documents cfg, json_each(json_extract(cfg.value_json,'$.commissionHistory')) history
+              WHERE cfg.path='admin/settings'
+                AND CAST(json_extract(history.value,'$.effectiveAt') AS REAL) <=
+                  (julianday(o.created_at)-2440587.5)*86400000
+                AND CAST(json_extract(history.value,'$.commissionPercent') AS REAL) BETWEEN 0 AND 100
+              ORDER BY CAST(json_extract(history.value,'$.effectiveAt') AS REAL) DESC LIMIT 1
+            ),?)
+            / 100.0,0
+          )),0) AS pending_cod_commission_amount_paise
+        FROM orders o
+        WHERE o.store_id=?
+          AND LOWER(o.status)='delivered'
+          AND LOWER(COALESCE(o.payment_status,'')) NOT IN ('paid','verified','completed','refunded')
+          AND (
+            LOWER(COALESCE(o.payment_status,''))='cod'
+            OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+          )
+      `).bind(commissionPercent,store.id).first(),
+      env.DB.prepare(`
+        SELECT
           COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')
             THEN amount_paise ELSE 0 END),0) AS payout_reserved_paise,
           COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS payout_paid_paise,
@@ -4147,6 +4174,7 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       const grossAmount = eligible ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
       const orderCommissionPercent = commissionForOrder(order);
       const commissionAmount = Math.round(grossAmount * orderCommissionPercent / 100);
+      const pendingPayment = calculatePendingStorePayment(order, orderCommissionPercent);
       return {
         orderId: order.id, storeId: store.id, storeName: store.name,
         orderStatus: String(order.status || "").toUpperCase(),
@@ -4155,12 +4183,23 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
         grossAmount, commissionPercentage: orderCommissionPercent,
         commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
         commissionRuleSource: "GLOBAL", commissionDeducted: eligible,
+        pendingGrossAmount: pendingPayment.pendingGrossAmount,
+        pendingCommissionAmount: pendingPayment.pendingCommissionAmount,
+        pendingStoreEarning: pendingPayment.pendingStoreEarning,
+        pendingPaymentReason: pendingPayment.pendingPaymentReason,
         createdAt: order.created_at, updatedAt: order.updated_at
       };
     });
     const payouts = payoutsResult.results || [];
     const lifetimeTotals = lifetimeTotalsResult || {};
     const payoutTotals = payoutTotalsResult || {};
+    const pendingCodTotals = pendingCodTotalsResult || {};
+    const pendingCodGross = Math.max(0,Number(pendingCodTotals.pending_cod_gross_amount_paise||0));
+    const pendingCodCommission = Math.min(
+      pendingCodGross,
+      Math.max(0,Number(pendingCodTotals.pending_cod_commission_amount_paise||0))
+    );
+    const pendingCodStoreEarning = Math.max(0,pendingCodGross-pendingCodCommission);
     const gross = Math.max(0,Number(lifetimeTotals.gross_amount_paise||0));
     const commission = Math.max(0,Number(lifetimeTotals.commission_amount_paise||0));
     const storeEarning = Math.max(0,gross-commission);
@@ -4174,6 +4213,10 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
         totalOrderCount:Number(lifetimeTotals.total_order_count||0),
         inProgressOrderCount:Number(lifetimeTotals.in_progress_order_count||0),
         pendingPaymentOrderCount:Number(lifetimeTotals.pending_payment_order_count||0),
+        pendingCodOrderCount:Number(pendingCodTotals.pending_cod_order_count||0),
+        pendingCodGrossAmountPaise:pendingCodGross,
+        pendingCodCommissionAmountPaise:pendingCodCommission,
+        pendingCodStoreEarningPaise:pendingCodStoreEarning,
         reversedOrderCount:Number(lifetimeTotals.reversed_order_count||0),
         deliveredOrderCount:Number(lifetimeTotals.delivered_order_count||0),
         grossAmountPaise:gross,
