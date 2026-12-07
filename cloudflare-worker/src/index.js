@@ -2938,10 +2938,20 @@ export default {
         if (action === "refund_request") {
           const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRefundRequests'").first();
           try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Refund requests are disabled by Admin"},403); } catch {}
-          const orderId=String(body.orderId||"");
-          const order=await env.DB.prepare("SELECT id,store_id,total_paise,status FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
+          const orderId=String(body.orderId||"").trim();
+          const order=await env.DB.prepare("SELECT id,store_id,total_paise,status,payment_status,payment_method FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
           if(!order) return response({success:false,message:"Order not found"},404);
-          const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise:order.total_paise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
+          const orderStatus=String(order.status||"").toLowerCase();
+          const paymentStatus=String(order.payment_status||"").toLowerCase();
+          const paymentMethod=String(order.payment_method||"").toUpperCase();
+          const settledPayment=["paid","verified","completed"].includes(paymentStatus);
+          const deliveredCod=orderStatus==="delivered" && (paymentStatus==="cod" || ["COD","CASH","CASH_ON_DELIVERY"].includes(paymentMethod));
+          const eligibleRefund=(orderStatus==="delivered" && (settledPayment||deliveredCod)) ||
+            (orderStatus==="cancelled" && settledPayment);
+          if(!eligibleRefund) return response({success:false,message:"Refund requests are available only for delivered orders with confirmed payment, or cancelled prepaid orders"},409);
+          const amountPaise=Number(order.total_paise);
+          if(!Number.isSafeInteger(amountPaise)||amountPaise<=0) return response({success:false,message:"Order refund amount is invalid"},409);
+          const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
           // One active/approved refund per order: enforce this in the INSERT itself,
           // not only in a preceding read, so concurrent retries cannot create duplicates.
           const created=await env.DB.prepare(`
