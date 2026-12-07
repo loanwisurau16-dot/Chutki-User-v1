@@ -8128,7 +8128,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               return response({success:false,message:"This COD settlement reference has already been recorded"},409);
             }
             if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
-              return response({success:false,message:"COD handover could not be reconciled to outstanding delivered COD orders. Refresh the Rider cash ledger and retry."},409);
+              return response({success:false,message:"COD handover is higher than the remaining delivered COD balance or could not be allocated. Refresh the Rider cash ledger and retry."},409);
             }
             throw error;
           }
