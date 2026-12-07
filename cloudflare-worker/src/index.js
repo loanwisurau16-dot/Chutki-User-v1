@@ -5923,9 +5923,31 @@ if (
         const note = String(body.admin_note || "").trim();
         if (!id || !["verify", "reject"].includes(action) || note.length > 1000) return response({ success: false, message: "Invalid settlement review request" }, 400);
         const now = new Date().toISOString();
-        const result = await env.DB.prepare("UPDATE rider_cod_settlements SET status = ?, admin_note = ?, verified_by = ?, verified_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(action === "verify" ? "verified" : "rejected", note || null, authResult.user.id, now, now, id).run();
-        if (result.meta.changes !== 1) return response({ success: false, message: "Pending settlement not found or already reviewed" }, 409);
-        return response({ success: true, message: action === "verify" ? "COD settlement verified" : "COD settlement rejected" });
+        const settlement=await env.DB.prepare("SELECT id,rider_id,amount_paise,status FROM rider_cod_settlements WHERE id=? LIMIT 1").bind(id).first();
+        if(!settlement || String(settlement.status||"").toLowerCase()!=="pending") {
+          return response({success:false,message:"Pending settlement not found or already reviewed"},409);
+        }
+        const dbStatus=action==="verify"?"verified":"rejected";
+        const statements=[
+          env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=?,updated_at=? WHERE id=? AND status='pending'")
+            .bind(dbStatus,note||null,authResult.user.id,now,now,id),
+          env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_QUEUE_GUARD',NULL,NULL,NULL WHERE changes()!=1")
+        ];
+        if(action==="verify") {
+          await appendCodSettlementAllocationStatements(env,statements,id,settlement.rider_id,Number(settlement.amount_paise||0),now);
+        }
+        statements.push(audit("COD_SETTLEMENT_"+action.toUpperCase(),"rider_cod_settlement",id,{}));
+        try {
+          const out=await env.DB.batch(statements);
+          if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Pending settlement changed; refresh and retry"},409);
+        } catch(error) {
+          const message=String(error?.message||error).toLowerCase();
+          if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+            return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
+          }
+          throw error;
+        }
+        return response({success:true,message:action==="verify"?"COD settlement verified and allocated to delivered orders":"COD settlement rejected"});
       } catch (error) {
         return response({ success: false, message: "Could not review COD settlement" }, 500);
       }
