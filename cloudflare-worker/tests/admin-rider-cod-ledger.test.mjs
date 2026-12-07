@@ -42,7 +42,8 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
     "AS cod_settled_paise",
     "AS cod_pending_paise",
     "LOWER(o.status)='delivered'",
-    ...explicitCodTokens,
+    "LOWER(COALESCE(o.payment_status,''))='cod'",
+    "UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')",
     "LOWER(c.status) IN ('verified','approved')",
     "LOWER(c.status)='pending'"
   ]) assert.ok(adminRoute.includes(token), "Missing authoritative COD aggregate: " + token);
