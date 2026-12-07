@@ -3,6 +3,7 @@ import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } fro
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
 import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
+import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -6955,7 +6956,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       const prepared=[];
       // Validate every order before changing any order, preventing partial multi-store trip completion.
       for(const id of ids){
-        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.batch_group_id,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
+        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.batch_group_id,o.created_at,o.pickup_verified_at,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
         if(!["picked_up","out_for_delivery"].includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Order must be picked up before completion"},409);
         if(!o.delivery_otp_hash)return response({success:false,message:"Delivery PIN is unavailable for this order. Contact Admin."},409);
@@ -6984,11 +6985,60 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           return response({success:false,code:"DELIVERY_PIN_INVALID",message:"Incorrect Customer delivery PIN"},403);
         }
         if(o.delivery_latitude==null||o.delivery_longitude==null||o.store_lat==null||o.store_lng==null)return response({success:false,message:"Order delivery coordinates are missing; Admin must correct the order"},409);
-        const rawKm=distance(Number(o.store_lat),Number(o.store_lng),Number(o.delivery_latitude),Number(o.delivery_longitude));
-        const km=rawKm*earningConfig.distanceRoadMultiplier;
-        const extraKm=earningConfig.distanceEarningsEnabled?Math.ceil(Math.max(0,km-earningConfig.includedKm)):0;
-        const earning=earningConfig.minimumPaise+extraKm*earningConfig.extraPerKmPaise;
-        prepared.push({id,status:o.status,km,earning,otpHash:o.delivery_otp_hash,attemptPath});
+        prepared.push({
+          id:o.id,
+          status:o.status,
+          batchGroupId:String(o.batch_group_id||o.id),
+          store_lat:o.store_lat,
+          store_lng:o.store_lng,
+          delivery_latitude:o.delivery_latitude,
+          delivery_longitude:o.delivery_longitude,
+          pickup_verified_at:o.pickup_verified_at,
+          created_at:o.created_at,
+          otpHash:o.delivery_otp_hash,
+          attemptPath
+        });
+      }
+      // A Rider completes a single checkout group as one trip. Partial group completion
+      // would either double-pay the minimum or leave part of the checkout unearned.
+      const groupIds=[...new Set(prepared.map(order=>order.batchGroupId))];
+      if(groupIds.length!==1)return response({success:false,code:"MIXED_CHECKOUT_GROUPS",message:"Complete one customer checkout trip at a time."},409);
+      const groupId=groupIds[0];
+      const groupRows=await env.DB.prepare(`
+        SELECT id,rider_id,status
+        FROM orders
+        WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+          AND LOWER(status) NOT IN ('cancelled','rejected')
+        ORDER BY created_at ASC,id ASC
+      `).bind(groupId).all();
+      const requiredIds=(groupRows.results||[]).map(row=>String(row.id));
+      const requestedIds=[...prepared.map(order=>order.id)].sort();
+      if(requiredIds.length!==requestedIds.length ||
+          requiredIds.slice().sort().some((id,index)=>id!==requestedIds[index]) ||
+          (groupRows.results||[]).some(row=>row.rider_id!==a.user.id ||
+            !["picked_up","out_for_delivery"].includes(String(row.status||"").toLowerCase()))) {
+        return response({
+          success:false,
+          code:"CHECKOUT_TRIP_NOT_READY",
+          message:"Pick up every active Store order in this checkout and complete the whole trip together. No partial delivery was saved."
+        },409);
+      }
+      const tripEarning=calculateCheckoutTripEarning(prepared.map(order=>({
+        id:order.id,
+        batch_group_id:order.batchGroupId,
+        store_lat:order.store_lat,
+        store_lng:order.store_lng,
+        delivery_latitude:order.delivery_latitude,
+        delivery_longitude:order.delivery_longitude,
+        pickup_verified_at:order.pickup_verified_at,
+        created_at:order.created_at
+      })),earningConfig);
+      const allocationByOrder=new Map(tripEarning.allocations.map(item=>[item.orderId,item]));
+      for(const order of prepared){
+        const allocation=allocationByOrder.get(order.id);
+        if(!allocation)return response({success:false,message:"Trip earning allocation is incomplete. Contact Admin."},409);
+        order.km=allocation.distanceKm;
+        order.earning=allocation.earningPaise;
       }
       // D1 batch is atomic. A NOT NULL guard aborts the entire batch if any conditional order update loses a race.
       const statements=[];
@@ -7004,7 +7054,14 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       }catch(error){
         return response({success:false,message:"Delivery could not be completed; order state was not changed. Refresh and retry."},409);
       }
-      return response({success:true,completed:prepared.map(o=>({orderId:o.id,earningPaise:o.earning,distanceKm:Number(o.km.toFixed(2))})),deliveredAt:now});
+      return response({
+        success:true,
+        checkoutGroupId:groupId,
+        tripDistanceKm:Number(tripEarning.totalDistanceKm.toFixed(2)),
+        tripEarningPaise:tripEarning.totalEarningPaise,
+        completed:prepared.map(o=>({orderId:o.id,earningPaise:o.earning,distanceKm:Number(o.km.toFixed(2))})),
+        deliveredAt:now
+      });
     }
     // RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.
     const orderLocMatch=url.pathname.match(/^\/api\/orders\/([^/]+)\/location$/);
