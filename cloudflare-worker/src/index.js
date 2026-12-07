@@ -1329,6 +1329,43 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
   `).bind(now,riderId));
 }
 
+
+function riderCodRemainingBalanceSql() {
+  // Use order-level allocations, not lifetime settlement totals. A previously settled
+  // legacy COD order remains identifiable after payment_status changes from "cod" to
+  // "paid", and is not subtracted again from later newly delivered orders.
+  return `MAX(0,
+    COALESCE((
+      SELECT SUM(MAX(0,o.total_paise-COALESCE((
+        SELECT SUM(a.amount_paise)
+        FROM rider_cod_settlement_allocations a
+        JOIN rider_cod_settlements settled ON settled.id=a.settlement_id
+        WHERE a.order_id=o.id AND LOWER(settled.status) IN ('verified','approved')
+      ),0)))
+      FROM orders o
+      WHERE o.rider_id=? AND LOWER(o.status)='delivered'
+        AND (
+          LOWER(COALESCE(o.payment_status,''))='cod'
+          OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+          OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
+        )
+    ),0)
+    - COALESCE((
+      SELECT SUM(MAX(0,c.amount_paise-COALESCE((
+        SELECT SUM(a.amount_paise)
+        FROM rider_cod_settlement_allocations a
+        WHERE a.settlement_id=c.id
+      ),0)))
+      FROM rider_cod_settlements c
+      WHERE c.rider_id=? AND LOWER(c.status) IN ('verified','approved')
+    ),0)
+    - COALESCE((
+      SELECT SUM(amount_paise) FROM rider_cod_settlements
+      WHERE rider_id=? AND LOWER(status)='pending'
+    ),0)
+  )`;
+}
+
 async function getRiderPaymentLimits(env) {
   const keys = ["minRiderPayout", "maxRiderPayout", "minRiderCodDeposit", "maxRiderCodDeposit"];
   const placeholders = keys.map(() => "?").join(",");
@@ -5639,17 +5676,9 @@ if (
           return response({ success: false, message: "Enter a positive deposit amount and a valid 12-digit UTR or Office Cash handover reference" }, 400);
         }
         const limits = await getRiderPaymentLimits(env);
-        const remainingRow = await env.DB.prepare(`
-          SELECT MAX(0,
-            COALESCE((SELECT SUM(total_paise) FROM orders
-              WHERE rider_id=? AND LOWER(status)='delivered'
-                AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
-            - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
-              WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
-            - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
-              WHERE rider_id=? AND LOWER(status)='pending'),0)
-          ) AS remaining_paise
-        `).bind(authResult.user.id,authResult.user.id,authResult.user.id).first();
+        const remainingRow = await env.DB.prepare(
+          `SELECT ${riderCodRemainingBalanceSql()} AS remaining_paise`
+        ).bind(authResult.user.id,authResult.user.id,authResult.user.id).first();
         const remainingPaise = Math.max(0,Number(remainingRow?.remaining_paise||0));
         const effectiveMinimumPaise = Math.min(limits.minCodPaise,remainingPaise);
         if (amountPaise > remainingPaise || amountPaise < effectiveMinimumPaise || amountPaise > limits.maxCodPaise) {
@@ -5678,15 +5707,7 @@ if (
             INSERT INTO rider_cod_settlements
               (id, rider_id, amount_paise, payment_reference, rider_note, status, created_at, updated_at)
             SELECT ?, ?, ?, ?, ?, 'pending', ?, ?
-            WHERE ? <= MAX(0,
-              COALESCE((SELECT SUM(total_paise) FROM orders
-                WHERE rider_id=? AND LOWER(status)='delivered'
-                  AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
-              - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
-                WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
-              - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
-                WHERE rider_id=? AND LOWER(status)='pending'),0)
-            )
+            WHERE ? <= ${riderCodRemainingBalanceSql()}
           `).bind(
             id, authResult.user.id, amountPaise, reference,
             isCash ? "PHYSICAL_CASH_HANDOVER" : "UPI_TRANSFER",
@@ -6744,7 +6765,11 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             COALESCE((SELECT SUM(de.amount_paise) FROM delivery_earnings de WHERE de.rider_id=u.id),0) AS total_earned_paise,
             COALESCE((SELECT SUM(o.total_paise) FROM orders o
               WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
-                AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0) AS cod_collected_paise,
+                AND (
+                LOWER(COALESCE(o.payment_status,''))='cod'
+                OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations ca WHERE ca.order_id=o.id)
+              )),0) AS cod_collected_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
               WHERE c.rider_id=u.id AND LOWER(c.status) IN ('verified','approved')),0) AS cod_settled_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
@@ -6915,7 +6940,11 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             SELECT
               COALESCE((SELECT SUM(total_paise) FROM orders
                 WHERE rider_id=? AND LOWER(status)='delivered'
-                  AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0) AS cod_collected_paise,
+                  AND (
+                    LOWER(COALESCE(payment_status,''))='cod'
+                    OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                    OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations ca WHERE ca.order_id=orders.id)
+                  )),0) AS cod_collected_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
                 WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0) AS cod_deposited_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
@@ -8131,16 +8160,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 SELECT ?,?,?,?,?,'verified',?,?,?,?,?
                 WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND role='rider')
                   AND EXISTS(SELECT 1 FROM rider_profiles WHERE rider_id=?)
-                  AND ? <= MAX(0,
-                    COALESCE((SELECT SUM(total_paise) FROM orders
-                      WHERE rider_id=? AND LOWER(status)='delivered'
-                        AND (LOWER(COALESCE(payment_status,''))='cod'
-                          OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
-                    - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
-                      WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
-                    - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
-                      WHERE rider_id=? AND LOWER(status)='pending'),0)
-                  )
+                  AND ? <= ${riderCodRemainingBalanceSql()}
               `).bind(
                 rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),
                 actor.email||actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
