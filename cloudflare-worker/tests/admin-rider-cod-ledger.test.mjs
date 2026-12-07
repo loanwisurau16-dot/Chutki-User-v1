@@ -30,6 +30,10 @@ const adminActionsRoute = sliceBetween(
   'if (url.pathname === "/api/admin/actions"',
   'if (url.pathname === "/api/admin/dashboard-data"'
 );
+const codBalanceHelper = sliceBetween(
+  "function riderCodRemainingBalanceSql()",
+  "async function getRiderPaymentLimits"
+);
 
 const explicitCodTokens = [
   "LOWER(COALESCE(payment_status,''))='cod'",
@@ -56,11 +60,19 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
 
 test("Rider COD submission validates amount only against explicit COD orders", () => {
   assert.ok(riderCodRoute.includes("AS remaining_paise"));
-  assert.ok(explicitCodTokens.every(token=>riderCodRoute.includes(token)),
-    "Rider COD remittance limit must exclude legacy orders with unknown payment method");
-  assert.ok(!riderCodRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderCodRoute.includes("riderCodRemainingBalanceSql()"),
-    "COD balance must be based on order-level allocation rows, not lifetime settlement totals");
+    "Rider COD remittance limit must use the shared allocation-aware balance");
+  assert.ok(codBalanceHelper.length > 0);
+  assert.ok(explicitCodTokens.every(token=>codBalanceHelper.includes(token)),
+    "The shared COD balance must identify COD orders explicitly");
+  assert.ok(codBalanceHelper.includes("rider_cod_settlement_allocations"));
+  assert.ok(codBalanceHelper.includes("settled.status"));
+  assert.ok(codBalanceHelper.includes("linked.order_id=o.id"),
+    "Legacy orders remain identifiable after their payment_status changes to paid");
+  assert.ok(codBalanceHelper.includes("c.amount_paise") && codBalanceHelper.includes("a.settlement_id=c.id"),
+    "Only the unallocated part of legacy verified settlements is deducted");
+  assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
+    "The old lifetime aggregate must not be double-subtracted");
   assert.ok(riderCodRoute.includes("LOWER(status)='pending'"));
   assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
     "The old gross-minus-all-historical-settlements formula double-subtracts completed legacy COD orders");
@@ -85,12 +97,13 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
     "Each Admin cash handover must use its own unique reference");
   assert.ok(!route.includes('"ADMIN_CASH_COLLECT"'),
     "A shared constant payment reference would collide after the first handover");
-  assert.ok(explicitCodTokens.every(token=>route.includes(token)),
-    "Admin cash collection must count only explicit COD orders");
-  assert.ok(route.includes("rider_cod_settlements") && route.includes("LOWER(status)='pending'"),
-    "Pending COD remittances must reserve the outstanding cash balance");
   assert.ok(route.includes("riderCodRemainingBalanceSql()"),
     "Admin handover must use the same order-allocation-aware COD balance");
+  assert.ok(route.includes("rider_cod_settlements") && route.includes("LOWER(status)='pending'"),
+    "Pending COD remittances must reserve the outstanding cash balance");
+  assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
+    codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
+    "Admin cash collection must count only explicit COD orders");
   assert.ok(route.includes("ADMIN_COD_SETTLEMENT_GUARD"),
     "Invalid or excessive cash handovers must roll back atomically");
 });
