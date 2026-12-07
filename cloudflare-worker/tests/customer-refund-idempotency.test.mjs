@@ -29,7 +29,7 @@ test("Customer cannot create multiple active or approved refunds for one order",
   assert.ok(route.includes("orderId,uid"), "Refund request is still scoped to the owning customer");
   assert.ok(route.includes("deliveredCod"));
   assert.ok(route.includes("eligibleRefund"));
-  assert.ok(route.includes("cancelled' && settledPayment"));
+  assert.ok(route.includes('(orderStatus==="cancelled" && settledPayment)'));
   assert.ok(route.includes("Refund requests are available only for delivered orders"));
 });
 
