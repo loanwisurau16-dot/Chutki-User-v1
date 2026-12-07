@@ -4024,8 +4024,9 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
     const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can update orders" },403);
-    const order = await env.DB.prepare("SELECT id,status,pickup_code_hash FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
+    const order = await env.DB.prepare("SELECT id,status,pickup_code_hash,cancellation_locked FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
+    if (Number(order.cancellation_locked || 0) === 1) return response({ success: false, message: "This order is locked by Admin and cannot be accepted or prepared by the Store" }, 409);
     const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
       (order.status === "confirmed" && nextStatus === "preparing");
     if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
@@ -4043,13 +4044,13 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
       ? await encryptPickupCode(env.JWT_SECRET, orderId, pickupCode)
       : null;
     const statements = [
-      env.DB.prepare("UPDATE orders SET status=?,pickup_code_hash=CASE WHEN ?=1 THEN ? ELSE pickup_code_hash END,updated_at=? WHERE id=? AND store_id=? AND status=?")
+      env.DB.prepare("UPDATE orders SET status=?,pickup_code_hash=CASE WHEN ?=1 THEN ? ELSE pickup_code_hash END,updated_at=? WHERE id=? AND store_id=? AND status=? AND COALESCE(cancellation_locked,0)=0")
         .bind(nextStatus, issuePickupCode ? 1 : 0, pickupCodeHash, now, orderId, store.id, order.status),
       env.DB.prepare(`
         INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at)
         SELECT ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (
-          SELECT 1 FROM orders WHERE id = ? AND store_id = ? AND status = ? AND updated_at = ?
+          SELECT 1 FROM orders WHERE id = ? AND store_id = ? AND status = ? AND updated_at = ? AND COALESCE(cancellation_locked,0)=0
         )
       `).bind(eventId, orderId, authResult.user.id, order.status, nextStatus,
         issuePickupCode ? "Store accepted order and issued encrypted one-time pickup code" : "Store updated order status",
