@@ -6,20 +6,58 @@ import assert from "node:assert/strict";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const worker = fs.readFileSync(path.resolve(here, "../src/index.js"), "utf8");
-const start = worker.indexOf('if (url.pathname === "/api/admin/riders"');
-const end = worker.indexOf("// ADMIN: RIDER KYC REVIEW QUEUE", start);
-assert.ok(start >= 0 && end > start, "Admin Rider list route is missing");
-const route = worker.slice(start, end);
 
-test("Admin Rider list returns lifetime COD collected, verified and pending settlement totals from D1", () => {
+function sliceBetween(startMarker, endMarker) {
+  const start = worker.indexOf(startMarker);
+  const end = worker.indexOf(endMarker, start);
+  assert.ok(start >= 0 && end > start, "Missing Worker route boundary: " + startMarker);
+  return worker.slice(start, end);
+}
+
+const adminRoute = sliceBetween(
+  'if (url.pathname === "/api/admin/riders"',
+  "// ADMIN: RIDER KYC REVIEW QUEUE"
+);
+const riderCodRoute = sliceBetween(
+  'if (url.pathname === "/api/rider/cod-settlements"',
+  "// PHASE 11: RIDER SOS"
+);
+const riderSyncRoute = sliceBetween(
+  'if (url.pathname === "/api/rider/sync"',
+  '// ADMIN: STORE PARTNER APPLICATION REVIEW'
+);
+
+const explicitCodPredicate = "(LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))";
+
+test("Admin Rider list counts only explicit COD orders in lifetime cash collection", () => {
   for (const token of [
     "AS cod_collected_paise",
     "AS cod_settled_paise",
     "AS cod_pending_paise",
     "LOWER(o.status)='delivered'",
-    "NOT IN ('UPI','WALLET')",
+    explicitCodPredicate,
     "LOWER(c.status) IN ('verified','approved')",
     "LOWER(c.status)='pending'"
-  ]) assert.ok(route.includes(token), "Missing authoritative COD aggregate: " + token);
-  assert.ok(!route.includes("LIMIT 100"), "Lifetime COD aggregate must not be capped to the latest order page");
+  ]) assert.ok(adminRoute.includes(token), "Missing authoritative COD aggregate: " + token);
+  assert.ok(!adminRoute.includes("NOT IN ('UPI','WALLET')"),
+    "Unknown/null payment methods must not be counted as COD");
+  assert.ok(!adminRoute.includes("LIMIT 100"), "Lifetime COD aggregate must not be capped to latest order page");
+});
+
+test("Rider COD submission validates amount only against explicit COD orders", () => {
+  assert.ok(riderCodRoute.includes("AS remaining_paise"));
+  assert.ok(riderCodRoute.includes(explicitCodPredicate),
+    "Rider COD remittance limit must exclude legacy orders with unknown payment method");
+  assert.ok(!riderCodRoute.includes("NOT IN ('UPI','WALLET')"));
+  assert.ok(riderCodRoute.includes("COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements"));
+  assert.ok(riderCodRoute.includes("LOWER(status)='pending'"));
+  assert.ok(riderCodRoute.includes("COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements"));
+});
+
+test("Rider finance sync uses the same explicit COD definition as Admin and settlement validation", () => {
+  assert.ok(riderSyncRoute.includes("AS cod_collected_paise"));
+  assert.ok(riderSyncRoute.includes(explicitCodPredicate));
+  assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
+  assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
+  assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
 });
