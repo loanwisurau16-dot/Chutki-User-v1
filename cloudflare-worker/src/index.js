@@ -4,6 +4,7 @@ import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDisco
 import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
+import { classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -4139,7 +4140,7 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
         orderId: order.id, storeId: store.id, storeName: store.name,
         orderStatus: String(order.status || "").toUpperCase(),
         paymentStatus: String(order.payment_status || "").toUpperCase(),
-        ledgerStatus: eligible ? "ACTIVE" : delivered ? "PENDING_PAYMENT" : "REVERSED",
+        ledgerStatus: classifyStoreEarningsLedgerStatus(order),
         grossAmount, commissionPercentage: orderCommissionPercent,
         commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
         commissionRuleSource: "GLOBAL", commissionDeducted: eligible,
