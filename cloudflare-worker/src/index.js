@@ -7583,10 +7583,88 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
 
           const pid=crypto.randomUUID();
           try {
-            await env.DB.batch([
-              env.DB.prepare("INSERT INTO store_payouts(id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at) VALUES(?, ?, ?, 'PAID', ?, ?, ?, ?, ?, ?, ?)").bind(pid,sid,amount,ref,mode,note(b.adminNote),actor.id,now,now,now),
-              audit("STORE_PAYOUT_CREATED","store_payout",pid,{storeId:sid,amount_paise:amount,ledgerBalancePaise:ledger.unpaidBalancePaise,reference:ref})
+            // Recalculate the unpaid balance inside the same D1 write transaction
+            // as the payout INSERT. This closes the race where two simultaneous
+            // Admin requests both read the same balance and pay it twice.
+            const insert = env.DB.prepare(`
+              INSERT INTO store_payouts(
+                id,store_id,amount_paise,status,payment_reference,payment_mode,
+                admin_note,created_by,paid_at,created_at,updated_at
+              )
+              SELECT ?,?,?, 'PAID',?,?,?,?,?,?,?
+              WHERE ? <= MAX(0,
+                COALESCE((
+                  SELECT SUM(
+                    MAX(0,COALESCE(o.subtotal_paise,0)-COALESCE(o.discount_paise,0)) -
+                    ROUND(
+                      MAX(0,COALESCE(o.subtotal_paise,0)-COALESCE(o.discount_paise,0)) *
+                      COALESCE(
+                        (
+                          SELECT CAST(json_extract(history.value,'$.commissionPercent') AS REAL)
+                          FROM admin_documents cfg,
+                               json_each(json_extract(cfg.value_json,'$.commissionHistory')) history
+                          WHERE cfg.path='admin/settings'
+                            AND CAST(json_extract(history.value,'$.effectiveAt') AS REAL) <=
+                                (julianday(o.created_at)-2440587.5)*86400000
+                            AND CAST(json_extract(history.value,'$.commissionPercent') AS REAL) BETWEEN 0 AND 100
+                          ORDER BY CAST(json_extract(history.value,'$.effectiveAt') AS REAL) DESC
+                          LIMIT 1
+                        ),
+                        CASE
+                          WHEN CAST(json_extract(
+                            (SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1),
+                            '$.commissionPercent'
+                          ) AS REAL) BETWEEN 0 AND 100
+                          THEN CAST(json_extract(
+                            (SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1),
+                            '$.commissionPercent'
+                          ) AS REAL)
+                          ELSE 5
+                        END
+                      ) / 100.0, 0
+                    )
+                  )
+                  FROM orders o
+                  WHERE o.store_id=?
+                    AND LOWER(o.status)='delivered'
+                    AND LOWER(o.payment_status) IN ('paid','verified','completed')
+                ),0)
+                - COALESCE((
+                  SELECT SUM(amount_paise) FROM store_payouts
+                  WHERE store_id=? AND UPPER(status)='PAID'
+                ),0)
+                - COALESCE((
+                  SELECT SUM(amount_paise) FROM store_payouts
+                  WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PROCESSING')
+                ),0)
+              )
+              AND NOT EXISTS(
+                SELECT 1 FROM store_payouts
+                WHERE lower(payment_reference)=lower(?)
+                  AND UPPER(status)='PAID' AND payment_reference<>''
+              )
+            `).bind(
+              pid,sid,amount,ref,mode,note(b.adminNote),actor.id,now,now,now,
+              amount,sid,sid,sid,ref
+            );
+            const results = await env.DB.batch([
+              insert,
+              env.DB.prepare(
+                "INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) " +
+                "SELECT ?,?,?,?,?,?,? WHERE changes()=1"
+              ).bind(
+                crypto.randomUUID(),actor.id,actor.email||"","STORE_PAYOUT_CREATED",
+                "store_payout",pid,
+                JSON.stringify({storeId:sid,amount_paise:amount,ledgerBalancePaise:ledger.unpaidBalancePaise,reference:ref})
+              )
             ]);
+            if(Number(results?.[0]?.meta?.changes||0)!==1) {
+              return response({
+                success:false,
+                code:"STORE_PAYOUT_BALANCE_CHANGED",
+                message:"Store payout was not saved because its available balance changed or the reference was already used. Refresh and review the ledger."
+              },409);
+            }
           } catch(error) {
             if(String(error?.message||error).toLowerCase().includes("unique")) {
               return response({success:false,message:"This Store payout reference has already been recorded"},409);
