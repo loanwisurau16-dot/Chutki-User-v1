@@ -6452,6 +6452,13 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             END AS online,
             rp.rating_avg, rp.rating_count, rp.kyc_status,
             COALESCE((SELECT SUM(de.amount_paise) FROM delivery_earnings de WHERE de.rider_id=u.id),0) AS total_earned_paise,
+            COALESCE((SELECT SUM(o.total_paise) FROM orders o
+              WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
+                AND UPPER(COALESCE(o.payment_method,'')) NOT IN ('UPI','WALLET')),0) AS cod_collected_paise,
+            COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
+              WHERE c.rider_id=u.id AND LOWER(c.status) IN ('verified','approved')),0) AS cod_settled_paise,
+            COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
+              WHERE c.rider_id=u.id AND LOWER(c.status)='pending'),0) AS cod_pending_paise,
             rp.cod_review_flagged, rp.cod_assignment_restricted, rp.cod_limit_breaches,
             rp.last_cod_breach_at, rp.cod_restriction_reason, rp.cod_auto_cleared_at, rp.cod_settlement_verified_at,
             rp.kyc_document_key, rp.created_at AS profile_created_at,
