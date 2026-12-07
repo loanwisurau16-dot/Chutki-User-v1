@@ -5835,7 +5835,7 @@ if (
         const adminNote = String(body.admin_note || "").trim();
         const paymentReference = String(body.payment_reference || "").trim();
         if (!payoutId || !["approve", "pay", "reject"].includes(action) || adminNote.length > 1000 || paymentReference.length > 100) return response({ success: false, message: "Invalid payout review request" }, 400);
-        const payout = await env.DB.prepare("SELECT id, status FROM rider_payout_requests WHERE id = ? LIMIT 1").bind(payoutId).first();
+        const payout = await env.DB.prepare("SELECT id, status, amount_paise FROM rider_payout_requests WHERE id = ? LIMIT 1").bind(payoutId).first();
         if (!payout) return response({ success: false, message: "Payout request not found" }, 404);
         const now = new Date().toISOString();
         if (action === "approve") {
@@ -5857,7 +5857,13 @@ if (
             )
             GROUP BY earning_id
           `).bind(payoutId,payoutId).all();
-          if (!allocations.results?.length) return response({ success: false, message: "Payout has no earning allocations" }, 409);
+          const allocatedTotal = (allocations.results || []).reduce(
+            (sum, row) => sum + Number(row.amount_paise || 0), 0
+          );
+          if (!allocations.results?.length || !Number.isSafeInteger(Number(payout.amount_paise)) ||
+              allocatedTotal !== Number(payout.amount_paise)) {
+            return response({ success: false, message: "Payout allocations do not exactly match the requested amount" }, 409);
+          }
           const statements = [env.DB.prepare("UPDATE rider_payout_requests SET status = 'paid', admin_note = ?, reviewed_by = ?, reviewed_at = ?, paid_at = ?, payment_reference = ?, updated_at = ? WHERE id = ? AND status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM payout_payment_references WHERE reference_norm=lower(trim(?)) AND NOT (payout_kind='rider' AND payout_id=?))").bind(adminNote || null, authResult.user.id, now, now, paymentReference, now, payoutId, paymentReference, payoutId)];
           statements.push(env.DB.prepare(`
             INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at)
