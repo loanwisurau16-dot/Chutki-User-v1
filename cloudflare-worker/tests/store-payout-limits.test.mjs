@@ -59,4 +59,6 @@ test("Store payout POST route enforces the Admin-owned limits server-side", () =
   assert.ok(route.includes("WHERE ? <="), "Store payout request must keep the server-side available-balance guard");
   assert.ok(route.includes("UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')"),
     "Existing payout reservations must reduce the next request's available balance");
+  assert.ok(route.includes("AND NOT EXISTS("), "A Store must not create a second active payout while one is pending");
+  assert.ok(route.includes("STORE_PAYOUT_ALREADY_PENDING"), "Duplicate active payout attempts need an explicit conflict response");
 });
