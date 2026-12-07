@@ -7656,7 +7656,18 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             WHERE path=? AND json_extract(value_json,'$.status')='REQUESTED'
               AND (
                 ?=0 OR (
-                  EXISTS(SELECT 1 FROM orders WHERE id=? AND customer_id=? AND total_paise>=?)
+                  EXISTS(
+                    SELECT 1 FROM orders
+                    WHERE id=? AND customer_id=? AND total_paise>=?
+                      AND (
+                        (LOWER(status)='delivered' AND (
+                          LOWER(payment_status) IN ('paid','verified','completed')
+                          OR LOWER(payment_status)='cod'
+                          OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                        ))
+                        OR (LOWER(status)='cancelled' AND LOWER(payment_status) IN ('paid','verified','completed'))
+                      )
+                  )
                   AND NOT EXISTS (
                     SELECT 1 FROM admin_documents existing
                     WHERE existing.path LIKE 'refund_requests/%' AND existing.path<>?
