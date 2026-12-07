@@ -74,7 +74,8 @@ test("Rider COD submission validates amount only against explicit COD orders", (
     "Only the unallocated part of legacy verified settlements is deducted");
   assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
     "The old lifetime aggregate must not be double-subtracted");
-  assert.ok(riderCodRoute.includes("LOWER(status)='pending'"));
+  assert.ok(codBalanceHelper.includes("LOWER(status)='pending'"),
+    "Pending COD remittances must reserve the outstanding cash balance");
   assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
     "The old gross-minus-all-historical-settlements formula double-subtracts completed legacy COD orders");
 });
