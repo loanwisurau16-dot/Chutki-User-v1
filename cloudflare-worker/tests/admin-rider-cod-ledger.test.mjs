@@ -63,7 +63,8 @@ test("Rider COD submission validates amount only against explicit COD orders", (
   assert.ok(riderCodRoute.includes("riderCodRemainingBalanceSql()"),
     "Rider COD remittance limit must use the shared allocation-aware balance");
   assert.ok(codBalanceHelper.length > 0);
-  assert.ok(explicitCodTokens.every(token=>codBalanceHelper.includes(token)),
+  assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
+    codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
     "The shared COD balance must identify COD orders explicitly");
   assert.ok(codBalanceHelper.includes("rider_cod_settlement_allocations"));
   assert.ok(codBalanceHelper.includes("settled.status"));
@@ -99,7 +100,7 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
     "A shared constant payment reference would collide after the first handover");
   assert.ok(route.includes("riderCodRemainingBalanceSql()"),
     "Admin handover must use the same order-allocation-aware COD balance");
-  assert.ok(route.includes("rider_cod_settlements") && route.includes("LOWER(status)='pending'"),
+  assert.ok(codBalanceHelper.includes("rider_cod_settlements") && codBalanceHelper.includes("LOWER(status)='pending'"),
     "Pending COD remittances must reserve the outstanding cash balance");
   assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
     codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
