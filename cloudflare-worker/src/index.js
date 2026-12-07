@@ -1318,21 +1318,15 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
   statements.push(env.DB.prepare(`
     UPDATE orders
     SET payment_status='paid',updated_at=?
-    WHERE id IN (
-      SELECT o.id
-      FROM orders o
-      JOIN rider_cod_settlement_allocations a ON a.order_id=o.id
-      WHERE a.settlement_id=?
-      GROUP BY o.id,o.total_paise
-      HAVING COALESCE((
+    WHERE rider_id=?
+      AND LOWER(status)='delivered'
+      AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND total_paise<=COALESCE((
         SELECT SUM(all_alloc.amount_paise)
         FROM rider_cod_settlement_allocations all_alloc
-        WHERE all_alloc.order_id=o.id
-      ),0)>=o.total_paise
-    )
-      AND LOWER(status)='delivered'
-      AND LOWER(payment_status)='cod'
-  `).bind(now,settlementId));
+        WHERE all_alloc.order_id=orders.id
+      ),0)
+  `).bind(now,riderId));
 }
 
 async function getRiderPaymentLimits(env) {
