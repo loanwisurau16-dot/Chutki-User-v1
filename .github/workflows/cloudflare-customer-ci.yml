@@ -35,6 +35,8 @@ jobs:
         run: node --test cloudflare-worker/tests/admin-rider-cod-ledger.test.mjs
       - name: Encrypted pickup code and Store arrival regression tests
         run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
+      - name: Customer refund idempotency and wallet-credit regression tests
+        run: node --test cloudflare-worker/tests/customer-refund-idempotency.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-worker/tests/rider-email-verification.test.mjs
       - name: Verify Rider lifetime finance indexes
