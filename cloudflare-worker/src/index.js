@@ -6576,17 +6576,19 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
         ...row,latitude:row.current_latitude,longitude:row.current_longitude,
         active_order_count:Math.max(0,Number(row.active_order_count)||0)
       }));
+      const includesCod=rows.some(order=>String(order.payment_status||"").toLowerCase()==="cod");
+      const codSafeCandidates=eligible.filter(candidate=>
+        !includesCod||Number(candidate.cod_assignment_restricted||0)!==1
+      );
       let next=null;
       if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180){
-        const ranked=eligible.map(c=>{
+        const ranked=codSafeCandidates.map(c=>{
           const la=Number(c.current_latitude),lo=Number(c.current_longitude);
           const rad=v=>v*Math.PI/180,dl=rad(la-lat),dn=rad(lo-lng);
           const h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(la))*Math.sin(dn/2)**2;
           return {candidate:c,d:6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h))};
         }).sort((x,y)=>x.candidate.active_order_count-y.candidate.active_order_count||x.d-y.d);
-        next=ranked.find(item=>groups.size===0||![...groups.values()].some(items=>
-          items.some(order=>String(order.payment_status||"").toLowerCase()==="cod") &&
-          Number(item.candidate.cod_assignment_restricted)===1))?.candidate||null;
+        next=ranked[0]?.candidate||null;
       }
       if(!next)return response({success:true,reassigned:false,message:"No eligible approved online Rider is currently available for this checkout group"});
       const now=new Date().toISOString();
