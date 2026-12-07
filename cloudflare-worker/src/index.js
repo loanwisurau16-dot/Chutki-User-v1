@@ -1238,7 +1238,8 @@ async function checkRiderOperationalAccess(user, env) {
      const limit = Math.min(100, Math.max(1, Number(maxOrders) || 50));
      const pending = await env.DB.prepare(`
        SELECT o.id,o.status,o.payment_status,o.store_id,
-         s.latitude AS store_lat,s.longitude AS store_lng
+         s.latitude AS store_lat,s.longitude AS store_lng,
+         COALESCE(NULLIF(o.batch_group_id,''),o.id) AS dispatch_group_key
        FROM orders o
        LEFT JOIN stores s ON s.id=o.store_id
        WHERE o.rider_id IS NULL
@@ -1247,9 +1248,16 @@ async function checkRiderOperationalAccess(user, env) {
        ORDER BY o.created_at ASC
        LIMIT ?
      `).bind(limit).all();
-     const orders = pending.results || [];
-     if (!orders.length) return { assignedCount: 0, assignedOrders: [] };
+     const groups = new Map();
+     for (const order of pending.results || []) {
+       const key = String(order.dispatch_group_key || order.id);
+       if (!groups.has(key)) groups.set(key, []);
+       groups.get(key).push(order);
+     }
+     if (!groups.size) return { assignedCount: 0, assignedOrders: [] };
 
+     // Count active checkout groups, not child Store orders. One multi-Store
+     // checkout is one Rider trip and must never be split across Riders.
      const available = await env.DB.prepare(`
        SELECT u.id,u.name,
          u.current_latitude AS latitude,
@@ -1257,7 +1265,8 @@ async function checkRiderOperationalAccess(user, env) {
          rp.last_seen,
          COALESCE(rp.cod_assignment_restricted,0) AS cod_assignment_restricted,
          COALESCE((
-           SELECT COUNT(*) FROM orders active_order
+           SELECT COUNT(DISTINCT COALESCE(NULLIF(active_order.batch_group_id,''),active_order.id))
+           FROM orders active_order
            WHERE active_order.rider_id=u.id
              AND LOWER(active_order.status) NOT IN ('delivered','cancelled','rejected')
          ),0) AS active_order_count
@@ -1275,7 +1284,6 @@ async function checkRiderOperationalAccess(user, env) {
          AND u.current_latitude IS NOT NULL
          AND u.current_longitude IS NOT NULL
      `).all();
-
      const candidates = (available.results || []).map(rider => ({
        ...rider,
        active_order_count: Math.max(0, Number(rider.active_order_count) || 0)
@@ -1283,21 +1291,43 @@ async function checkRiderOperationalAccess(user, env) {
      if (!candidates.length) return { assignedCount: 0, assignedOrders: [] };
 
      const assignedOrders = [];
-     for (const order of orders) {
-       const rider = chooseRiderCandidate(order, candidates);
-       if (!rider) break;
+     for (const [groupKey, orders] of groups) {
+       // A previously assigned sibling pins the Rider for the whole checkout,
+       // including a sibling that was already delivered. Never silently split
+       // a partially completed multi-Store trip.
+       const pinned = await env.DB.prepare(`
+         SELECT DISTINCT rider_id FROM orders
+         WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+           AND rider_id IS NOT NULL AND rider_id<>''
+           AND LOWER(status) NOT IN ('cancelled','rejected')
+       `).bind(groupKey).all();
+       const pinnedIds = (pinned.results || []).map(row => String(row.rider_id));
+       if (pinnedIds.length > 1) {
+         console.warn("RIDER_DISPATCH_GROUP_CONFLICT", groupKey);
+         continue;
+       }
+       const rider = pinnedIds.length === 1
+         ? candidates.find(candidate => String(candidate.id) === pinnedIds[0])
+         : chooseRiderCandidate(orders[0], candidates);
+       // If the pinned Rider is offline/suspended, wait for Admin intervention
+       // instead of assigning remaining Store orders to a different Rider.
+       if (!rider) continue;
+
        const now = new Date().toISOString();
-       const eventNote = "Automatically assigned to Rider " + String(rider.name || rider.id).slice(0, 100);
-       const result = await env.DB.batch([
-         env.DB.prepare(`
+       const eventNote = "Automatically assigned checkout group to Rider " + String(rider.name || rider.id).slice(0, 100);
+       const statements = [];
+       const ids = orders.map(order => String(order.id));
+       for (const order of orders) {
+         statements.push(env.DB.prepare(`
            UPDATE orders
            SET rider_id=?,rider_accepted_at=NULL,updated_at=?
            WHERE id=?
+             AND COALESCE(NULLIF(batch_group_id,''),id)=?
              AND rider_id IS NULL
              AND LOWER(status)=?
              AND LOWER(status) IN ('confirmed','preparing','ready_for_pickup')
-             AND LOWER(payment_status) IN ('cod','verified','paid','completed')
              AND LOWER(payment_status)=?
+             AND LOWER(payment_status) IN ('cod','verified','paid','completed')
              AND EXISTS (
                SELECT 1 FROM users u
                JOIN rider_profiles rp ON rp.rider_id=u.id
@@ -1315,28 +1345,50 @@ async function checkRiderOperationalAccess(user, env) {
                  AND u.current_latitude IS NOT NULL
                  AND u.current_longitude IS NOT NULL
              )
-         `).bind(rider.id, now, order.id, String(order.status || "").toLowerCase(), String(order.payment_status || "").toLowerCase(), rider.id, String(order.payment_status || "").toLowerCase()),
-         env.DB.prepare(`
+         `).bind(
+           rider.id,now,order.id,groupKey,
+           String(order.status || "").toLowerCase(),
+           String(order.payment_status || "").toLowerCase(),
+           rider.id,String(order.payment_status || "").toLowerCase()
+         ));
+         statements.push(env.DB.prepare(`
            INSERT INTO order_events
              (id,order_id,actor_id,old_status,new_status,note,created_at)
            SELECT ?,o.id,NULL,o.status,o.status,?,?
            FROM orders o
            WHERE o.id=? AND o.rider_id=? AND o.updated_at=?
-         `).bind(crypto.randomUUID(), eventNote, now, order.id, rider.id, now)
-       ]);
-       if (Number(result?.[0]?.meta?.changes || 0) === 1) {
+         `).bind(crypto.randomUUID(),eventNote,now,order.id,rider.id,now));
+       }
+       const slots = ids.map(() => "?").join(",");
+       statements.push(env.DB.prepare(`
+         INSERT INTO payments(id,order_id,gateway,amount_paise)
+         SELECT 'RIDER_GROUP_ASSIGN_GUARD',NULL,NULL,NULL
+         WHERE (SELECT COUNT(*) FROM orders
+           WHERE id IN (${slots}) AND rider_id=? AND updated_at=?) != ?
+       `).bind(...ids,rider.id,now,orders.length));
+       try {
+         const result = await env.DB.batch(statements);
+         const orderResults = result.filter((_, index) => index % 2 === 0).slice(0,orders.length);
+         const eventResults = result.filter((_, index) => index % 2 === 1).slice(0,orders.length);
+         if (orderResults.some(item => Number(item?.meta?.changes || 0) !== 1) ||
+             eventResults.some(item => Number(item?.meta?.changes || 0) !== 1)) {
+           console.warn("RIDER_DISPATCH_GROUP_CONFLICT", groupKey, "atomic guard rejected");
+           continue;
+         }
          rider.active_order_count = Number(rider.active_order_count || 0) + 1;
-         assignedOrders.push({ orderId: order.id, riderId: rider.id, riderName: rider.name || "" });
+         for (const order of orders) {
+           assignedOrders.push({ orderId: order.id, riderId: rider.id, riderName: rider.name || "", groupId: groupKey });
+         }
+       } catch (error) {
+         console.warn("RIDER_DISPATCH_GROUP_FAILED", groupKey, String(error?.message || error).slice(0, 140));
        }
      }
      return { assignedCount: assignedOrders.length, assignedOrders };
    } catch (error) {
-     // Dispatch failure must not fail checkout, payment verification or Store updates.
      console.warn("RIDER_AUTO_DISPATCH_FAILED", String(error?.message || error).slice(0, 180));
      return { assignedCount: 0, assignedOrders: [], error: true };
    }
  }
-
 export default {
   async fetch(request, env) {
     // Compatibility adapter for the original Kotlin Rider app payload naming.
@@ -3084,20 +3136,55 @@ if (url.pathname === "/api/admin/riders/update" && request.method === "POST") {
     const suspended = body.suspended ? 1 : 0;
     const online = suspended ? 0 : (body.online === true ? 1 : 0);
 
-    const result = await env.DB.batch([
+    const now = new Date().toISOString();
+    const disabling = approved === 0 || suspended === 1;
+    if (disabling) {
+      const blockedWork = await env.DB.prepare(`
+        SELECT id,status,rider_accepted_at,pickup_verified_at
+        FROM orders
+        WHERE rider_id=?
+          AND LOWER(status) IN ('confirmed','preparing','ready_for_pickup','picked_up','out_for_delivery')
+          AND (rider_accepted_at IS NOT NULL OR pickup_verified_at IS NOT NULL
+            OR LOWER(status) IN ('picked_up','out_for_delivery'))
+        ORDER BY created_at ASC LIMIT 20
+      `).bind(riderId).all();
+      if ((blockedWork.results || []).length) {
+        return response({
+          success:false,
+          code:"RIDER_HAS_ACCEPTED_ACTIVE_ORDERS",
+          message:"Rider cannot be suspended or unapproved while accepted/picked-up orders are active. Admin must resolve or reassign these orders first.",
+          blockedOrders:(blockedWork.results || []).map(row=>({id:row.id,status:row.status}))
+        },409);
+      }
+    }
+
+    const statements = [
       env.DB.prepare(
         "UPDATE users SET name = ?, phone = ? WHERE id = ? AND role = 'rider'"
       ).bind(name, phone, riderId),
       env.DB.prepare(
-        "UPDATE rider_profiles SET vehicle_type = ?, upi_id = ?, approved = ?, online = ?, suspended = ?, admin_note = ?, updated_at = CURRENT_TIMESTAMP WHERE rider_id = ?"
-      ).bind(vehicle, upiId, approved, online, suspended, adminNote, riderId),
-      ...(approved === 0 || suspended === 1 ? [
-        env.DB.prepare(
-          "UPDATE orders SET rider_id=NULL,rider_accepted_at=NULL,updated_at=? WHERE rider_id=? AND lower(status) NOT IN ('delivered','cancelled')"
-        ).bind(new Date().toISOString(), riderId)
-      ] : [])
-    ]);
-
+        "UPDATE rider_profiles SET vehicle_type = ?, upi_id = ?, approved = ?, online = ?, suspended = ?, admin_note = ?, updated_at = ? WHERE rider_id = ?"
+      ).bind(vehicle, upiId, approved, online, suspended, adminNote, now, riderId)
+    ];
+    if (disabling) {
+      // Only release work that the Rider has not accepted and has not picked up.
+      // Accepted or in-transit orders are protected by the preflight above.
+      statements.push(env.DB.prepare(`
+        INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at)
+        SELECT lower(hex(randomblob(16))),id,?,status,status,'Admin disabled Rider; unaccepted order returned to dispatch',?
+        FROM orders
+        WHERE rider_id=? AND LOWER(status) IN ('placed','confirmed','preparing','ready_for_pickup')
+          AND rider_accepted_at IS NULL AND pickup_verified_at IS NULL
+          AND COALESCE(cancellation_locked,0)=0
+      `).bind(authResult.user.id,now,riderId));
+      statements.push(env.DB.prepare(`
+        UPDATE orders SET rider_id=NULL,rider_accepted_at=NULL,updated_at=?
+        WHERE rider_id=? AND LOWER(status) IN ('placed','confirmed','preparing','ready_for_pickup')
+          AND rider_accepted_at IS NULL AND pickup_verified_at IS NULL
+          AND COALESCE(cancellation_locked,0)=0
+      `).bind(now,riderId));
+    }
+    const result = await env.DB.batch(statements);
     if (!result?.[0]?.success || !result?.[1]?.success ||
         (result?.[1]?.meta && result[1].meta.changes === 0)) {
       return response({ success: false, message: "Rider profile update was not applied" }, 500);
@@ -6442,47 +6529,105 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
       const a=await getAuthUser(request,env); if(a.error)return a.error;
       const role=checkRole(a.user,["rider"]); if(role)return role;
       const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
-      const b=await request.json().catch(()=>({})), ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
-      if(!ids.length)return response({success:false,message:"Order IDs required"},400);
-      const rows=[];
-      const passableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
-      for(const id of ids){
-        const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
+      const b=await request.json().catch(()=>({}));
+      const requestedIds=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String).filter(x=>x.length>0&&x.length<100))].slice(0,20):[];
+      if(!requestedIds.length)return response({success:false,message:"Order IDs required"},400);
+      const groups=new Map();
+      for(const id of requestedIds){
+        const o=await env.DB.prepare("SELECT id,rider_id,status,batch_group_id,rider_accepted_at,pickup_verified_at FROM orders WHERE id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
-        if(!passableStatuses.includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Only pre-pickup active orders can be passed; cancelled, picked-up or completed orders cannot be reassigned"},409);
-        rows.push(o);
+        const key=String(o.batch_group_id||o.id);
+        if(!groups.has(key)){
+          const siblings=await env.DB.prepare(`
+            SELECT id,rider_id,status,batch_group_id,rider_accepted_at,pickup_verified_at
+            FROM orders WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+              AND LOWER(status) NOT IN ('cancelled','rejected')
+            ORDER BY created_at ASC
+          `).bind(key).all();
+          const rows=siblings.results||[];
+          if(!rows.length||rows.some(row=>row.rider_id!==a.user.id))
+            return response({success:false,code:"CHECKOUT_GROUP_ASSIGNMENT_CONFLICT",message:"All active Store orders in this checkout must remain assigned to the same Rider. Ask Admin to reconcile the checkout group."},409);
+          if(rows.some(row=>row.rider_accepted_at!=null||row.pickup_verified_at!=null||
+            ["picked_up","out_for_delivery","delivered"].includes(String(row.status||"").toLowerCase())))
+            return response({success:false,code:"CHECKOUT_GROUP_ALREADY_ACCEPTED",message:"A checkout group cannot be passed after the Rider has accepted it or any Store order has been picked up/delivered."},409);
+          const passable=["placed","confirmed","preparing","ready_for_pickup"];
+          if(rows.some(row=>!passable.includes(String(row.status||"").toLowerCase())))
+            return response({success:false,message:"Only pre-pickup active checkout groups can be passed"},409);
+          groups.set(key,rows);
+        }
       }
+      const rows=[...groups.values()].flat();
       const lat=Number(b.fallbackLat),lng=Number(b.fallbackLng);
-      const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND rp.last_seen IS NOT NULL AND datetime(rp.last_seen)>=datetime('now','-30 seconds') AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
-      const distance=(x,y)=>{const rad=v=>v*Math.PI/180,dl=rad(x.lat-lat),dn=rad(x.lng-lng),h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(x.lat))*Math.sin(dn/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
+      const candidates=await env.DB.prepare(`
+        SELECT u.id,u.current_latitude,u.current_longitude,
+          rp.last_seen,COALESCE(rp.cod_assignment_restricted,0) AS cod_assignment_restricted,
+          COALESCE((SELECT COUNT(DISTINCT COALESCE(NULLIF(x.batch_group_id,''),x.id))
+            FROM orders x WHERE x.rider_id=u.id
+              AND LOWER(x.status) NOT IN ('delivered','cancelled','rejected')),0) AS active_order_count
+        FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id
+        WHERE u.role='rider' AND LOWER(u.status)='active'
+          AND COALESCE(rp.approved,0)=1 AND COALESCE(rp.suspended,0)=0
+          AND COALESCE(rp.online,0)=1 AND rp.last_seen IS NOT NULL
+          AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+          AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0
+          AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL
+      `).bind(a.user.id).all();
+      const eligible=(candidates.results||[]).map(row=>({
+        ...row,latitude:row.current_latitude,longitude:row.current_longitude,
+        active_order_count:Math.max(0,Number(row.active_order_count)||0)
+      }));
       let next=null;
       if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180){
-        const scored=(candidates.results||[]).map(c=>({id:c.id,lat:Number(c.current_latitude),lng:Number(c.current_longitude)})).filter(c=>Number.isFinite(c.lat)&&Number.isFinite(c.lng)).map(c=>({id:c.id,d:distance(c)})).sort((x,y)=>x.d-y.d);
-        next=scored[0]||null;
+        const ranked=eligible.map(c=>{
+          const la=Number(c.current_latitude),lo=Number(c.current_longitude);
+          const rad=v=>v*Math.PI/180,dl=rad(la-lat),dn=rad(lo-lng);
+          const h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(la))*Math.sin(dn/2)**2;
+          return {candidate:c,d:6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h))};
+        }).sort((x,y)=>x.candidate.active_order_count-y.candidate.active_order_count||x.d-y.d);
+        next=ranked.find(item=>groups.size===0||![...groups.values()].some(items=>
+          items.some(order=>String(order.payment_status||"").toLowerCase()==="cod") &&
+          Number(item.candidate.cod_assignment_restricted)===1))?.candidate||null;
       }
-      if(!next)return response({success:true,reassigned:false,message:"No other approved online rider is currently available"});
+      if(!next)return response({success:true,reassigned:false,message:"No eligible approved online Rider is currently available for this checkout group"});
       const now=new Date().toISOString();
-      const reason=String(b.reason||"Rider passed trip").slice(0,200);
-      const statements=rows.map(o=>env.DB.prepare(
-        "UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND status=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND rp.last_seen IS NOT NULL AND datetime(rp.last_seen)>=datetime('now','-30 seconds') AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
-      ).bind(next.id,now,o.id,a.user.id,o.status,next.id));
-      const idSlots=rows.map(()=>"?").join(",");
-      statements.push(env.DB.prepare(
-        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_PASS_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at IS NULL AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?"
-      ).bind(...ids,next.id,now,rows.length));
+      const reason=String(b.reason||"Rider passed checkout group").slice(0,200);
+      const statements=[];
       for(const o of rows){
-        statements.push(env.DB.prepare(
-          "INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,?, ?,? FROM orders WHERE id=? AND rider_id=? AND updated_at=?"
-        ).bind(crypto.randomUUID(),a.user.id,o.status,o.status,"Rider passed trip: "+reason,now,o.id,next.id,now));
+        statements.push(env.DB.prepare(`
+          UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=?
+          WHERE id=? AND rider_id=? AND status=?
+            AND rider_accepted_at IS NULL AND pickup_verified_at IS NULL
+            AND LOWER(status) IN ('placed','confirmed','preparing','ready_for_pickup')
+            AND EXISTS(SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id
+              WHERE u.id=? AND u.role='rider' AND LOWER(u.status)='active'
+                AND rp.approved=1 AND rp.suspended=0 AND rp.online=1
+                AND rp.last_seen IS NOT NULL AND datetime(rp.last_seen)>=datetime('now','-30 seconds')
+                AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)
+        `).bind(next.id,now,o.id,a.user.id,o.status,next.id));
+        statements.push(env.DB.prepare(`
+          INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at)
+          SELECT ?,id,?,?,?,'Rider passed the complete checkout group: '||?,?
+          FROM orders WHERE id=? AND rider_id=? AND updated_at=?
+        `).bind(crypto.randomUUID(),a.user.id,o.status,o.status,reason,now,o.id,next.id,now));
       }
-      try {
+      const ids=rows.map(o=>String(o.id)),slots=ids.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(`
+        INSERT INTO payments(id,order_id,gateway,amount_paise)
+        SELECT 'RIDER_PASS_GROUP_GUARD',NULL,NULL,NULL
+        WHERE (SELECT COUNT(*) FROM orders WHERE id IN (${slots}) AND rider_id=?
+          AND rider_accepted_at IS NULL AND updated_at=?
+          AND LOWER(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?
+      `).bind(...ids,next.id,now,rows.length));
+      try{
         const result=await env.DB.batch(statements);
-        if(result.slice(0,rows.length).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Selected replacement Rider or order changed. No orders were reassigned; refresh and retry."},409);
-        if(result.slice(rows.length+1).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Order audit could not be saved. No orders were reassigned; refresh and retry."},409);
-      } catch {
-        return response({success:false,message:"Rider reassignment failed atomically. No orders were reassigned; refresh and retry."},409);
+        for(let i=0;i<rows.length;i++){
+          if(Number(result[i*2]?.meta?.changes||0)!==1||Number(result[i*2+1]?.meta?.changes||0)!==1)
+            return response({success:false,message:"Checkout group changed during reassignment. No orders were reassigned; refresh and retry."},409);
+        }
+      }catch{
+        return response({success:false,message:"Checkout group reassignment failed atomically. No orders were reassigned; refresh and retry."},409);
       }
-      return response({success:true,reassigned:true,reassignedTo:next.id,reassignedOrderIds:ids});
+      return response({success:true,reassigned:true,reassignedTo:next.id,reassignedOrderIds:ids,checkoutGroups:[...groups.keys()]});
     }
     // RIDER: START THE DELIVERY LEG AFTER VERIFIED PICKUP.
     if(url.pathname==="/api/rider/start-transit" && request.method==="POST"){
