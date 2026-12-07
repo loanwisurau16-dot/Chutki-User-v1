@@ -248,7 +248,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
   if (state === "TXN_FAILURE") {
     const now = new Date().toISOString();
     await env.DB.batch([
-      env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status!='success'").bind(payment.id),
+      env.DB.prepare("UPDATE payments SET status='failed' WHERE id=? AND status NOT IN ('success','amount_mismatch','utr_conflict')").bind(payment.id),
       env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','refunded')")
         .bind(now, order.customer_id, order.batch_group_id)
     ]);
@@ -288,6 +288,10 @@ async function createPaytmTransaction(env, uid, body) {
     "SELECT id,gateway_payment_id,status,created_at FROM payments WHERE order_id=? AND gateway='PAYTM' AND status IN ('initiating','initiated','pending') ORDER BY created_at DESC LIMIT 1"
   ).bind(primaryOrder.id).first();
   if (activeAttempt) return response({ success: false, code: "PAYTM_ATTEMPT_PENDING", message: "A Paytm payment attempt is already pending. Check its status before starting another attempt." }, 409);
+  const disputedAttempt = await env.DB.prepare(
+    "SELECT id,status FROM payments WHERE order_id=? AND gateway='PAYTM' AND status IN ('amount_mismatch','utr_conflict') ORDER BY created_at DESC LIMIT 1"
+  ).bind(primaryOrder.id).first();
+  if (disputedAttempt) return response({success:false,code:"PAYMENT_ATTEMPT_REVIEW",message:"A previous Paytm payment has an amount mismatch and needs Admin reconciliation. Do not pay again."},409);
   const config = getPaytmConfig(env);
   const gatewayOrderId = "CTK_" + Date.now().toString(36).toUpperCase() + "_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16).toUpperCase();
   const paymentId = crypto.randomUUID();
@@ -416,6 +420,10 @@ async function createFamGatewayTransaction(env, uid, body) {
   if (activeAttempt) {
     return response({success:false,code:"FAMGATEWAY_ATTEMPT_STARTING",message:"FamGateway is already starting this checkout. Do not retry until the first attempt status is known."},409);
   }
+  const disputedAttempt = await env.DB.prepare(
+    "SELECT id,status FROM payments WHERE order_id=? AND gateway='FAMGATEWAY' AND status IN ('amount_mismatch','utr_conflict') ORDER BY created_at DESC LIMIT 1"
+  ).bind(primaryOrder.id).first();
+  if (disputedAttempt) return response({success:false,code:"PAYMENT_ATTEMPT_REVIEW",message:"A previous FamGateway payment has an amount mismatch or UTR conflict and needs Admin reconciliation. Do not pay again."},409);
 
   const customer = await env.DB.prepare("SELECT id,email,phone,name FROM users WHERE id=? AND role='customer' AND status='active'").bind(uid).first();
   if (!customer) return response({success:false,message:"Customer account is not active."},403);
@@ -537,7 +545,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
 
   if (state === "expired") {
     const now = new Date().toISOString();
-    await env.DB.prepare("UPDATE payments SET status='expired' WHERE id=? AND status!='success'").bind(payment.id).run();
+    await env.DB.prepare("UPDATE payments SET status='expired' WHERE id=? AND status NOT IN ('success','amount_mismatch','utr_conflict')").bind(payment.id).run();
     const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
     let meta = {};
     try { meta = row && row.value_json ? JSON.parse(row.value_json) : {}; } catch {}
