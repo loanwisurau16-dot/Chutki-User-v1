@@ -50,6 +50,8 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
   assert.ok(!adminRoute.includes("NOT IN ('UPI','WALLET')"),
     "Unknown/null payment methods must not be counted as COD");
   assert.ok(!adminRoute.includes("LIMIT 100"), "Lifetime COD aggregate must not be capped to latest order page");
+  assert.ok(adminRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=o.id"),
+    "Admin lifetime COD collection must retain fully settled COD orders");
 });
 
 test("Rider COD submission validates amount only against explicit COD orders", () => {
@@ -57,9 +59,11 @@ test("Rider COD submission validates amount only against explicit COD orders", (
   assert.ok(explicitCodTokens.every(token=>riderCodRoute.includes(token)),
     "Rider COD remittance limit must exclude legacy orders with unknown payment method");
   assert.ok(!riderCodRoute.includes("NOT IN ('UPI','WALLET')"));
-  assert.ok(riderCodRoute.includes("COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements"));
+  assert.ok(riderCodRoute.includes("riderCodRemainingBalanceSql()"),
+    "COD balance must be based on order-level allocation rows, not lifetime settlement totals");
   assert.ok(riderCodRoute.includes("LOWER(status)='pending'"));
-  assert.ok(riderCodRoute.includes("COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements"));
+  assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
+    "The old gross-minus-all-historical-settlements formula double-subtracts completed legacy COD orders");
 });
 
 test("Rider finance sync uses the same explicit COD definition as Admin and settlement validation", () => {
@@ -68,6 +72,8 @@ test("Rider finance sync uses the same explicit COD definition as Admin and sett
   assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
   assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
+  assert.ok(riderSyncRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=orders.id"),
+    "Lifetime Rider COD collection must retain COD orders after payment_status becomes paid");
 });
 
 test("Admin COD handovers get unique references and cannot exceed the remaining COD balance", () => {
@@ -83,6 +89,8 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
     "Admin cash collection must count only explicit COD orders");
   assert.ok(route.includes("rider_cod_settlements") && route.includes("LOWER(status)='pending'"),
     "Pending COD remittances must reserve the outstanding cash balance");
+  assert.ok(route.includes("riderCodRemainingBalanceSql()"),
+    "Admin handover must use the same order-allocation-aware COD balance");
   assert.ok(route.includes("ADMIN_COD_SETTLEMENT_GUARD"),
     "Invalid or excessive cash handovers must roll back atomically");
 });
