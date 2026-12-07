@@ -4,6 +4,51 @@ import uuid
 
 
 COD = "(LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))"
+ 
+REMAINING_COD_SQL = """
+SELECT MAX(0,
+  COALESCE((
+    SELECT SUM(MAX(0,o.total_paise-COALESCE((
+      SELECT SUM(a.amount_paise)
+      FROM rider_cod_settlement_allocations a
+      JOIN rider_cod_settlements settled ON settled.id=a.settlement_id
+      WHERE a.order_id=o.id AND LOWER(settled.status) IN ('verified','approved')
+    ),0)))
+    FROM orders o
+    WHERE o.rider_id=? AND LOWER(o.status)='delivered'
+      AND (
+        LOWER(COALESCE(o.payment_status,''))='cod'
+        OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+        OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
+      )
+  ),0)
+  - COALESCE((
+    SELECT SUM(MAX(0,c.amount_paise-COALESCE((
+      SELECT SUM(a.amount_paise)
+      FROM rider_cod_settlement_allocations a
+      WHERE a.settlement_id=c.id
+    ),0)))
+    FROM rider_cod_settlements c
+    WHERE c.rider_id=? AND LOWER(c.status) IN ('verified','approved')
+  ),0)
+  - COALESCE((
+    SELECT SUM(amount_paise) FROM rider_cod_settlements
+    WHERE rider_id=? AND LOWER(status)='pending'
+  ),0)
+)
+"""
+
+TOTAL_COD_COLLECTED_SQL = """
+SELECT COALESCE(SUM(o.total_paise),0)
+FROM orders o
+WHERE o.rider_id=? AND LOWER(o.status)='delivered'
+  AND (
+    LOWER(COALESCE(o.payment_status,''))='cod'
+    OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+    OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
+  )
+"""
+
 
 INSERT_ALLOCATION = """
 INSERT INTO rider_cod_settlement_allocations(id,settlement_id,order_id,amount_paise,created_at)
@@ -47,6 +92,14 @@ WHERE rider_id=?
     WHERE all_alloc.order_id=orders.id
   ),0)
 """
+
+
+def remaining_cod_paise(db, rider_id):
+    return db.execute(REMAINING_COD_SQL, (rider_id, rider_id, rider_id)).fetchone()[0]
+
+
+def total_cod_collected_paise(db, rider_id):
+    return db.execute(TOTAL_COD_COLLECTED_SQL, (rider_id,)).fetchone()[0]
 
 
 def create_db():
@@ -127,6 +180,44 @@ def verify_and_allocate(db, settlement_id):
 
 
 class RiderCodSettlementAllocationTests(unittest.TestCase):
+    def test_completed_legacy_cod_settlement_does_not_block_future_cod_deposits(self):
+        db = create_db()
+        db.execute(
+            "INSERT INTO orders VALUES('legacy-cod','rider-1',100000,'delivered','cod','','2026-12-01T10:00:00Z')"
+        )
+        db.execute(
+            "INSERT INTO rider_cod_settlements VALUES('legacy-deposit','rider-1',100000,'pending')"
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 0)
+
+        verify_and_allocate(db, "legacy-deposit")
+        self.assertEqual(
+            db.execute("SELECT payment_status FROM orders WHERE id='legacy-cod'").fetchone()[0],
+            "paid",
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 0)
+
+        db.execute(
+            "INSERT INTO orders VALUES('new-cod','rider-1',50000,'delivered','cod','COD','2026-12-02T10:00:00Z')"
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 50000)
+        self.assertEqual(total_cod_collected_paise(db, "rider-1"), 150000)
+
+        db.execute(
+            "INSERT INTO rider_cod_settlements VALUES('new-pending','rider-1',30000,'pending')"
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 20000)
+
+    def test_legacy_verified_settlement_without_order_allocations_is_reserved_once(self):
+        db = create_db()
+        db.execute(
+            "INSERT INTO orders VALUES('legacy-order','rider-1',40000,'delivered','cod','CASH','2026-12-01T10:00:00Z')"
+        )
+        db.execute(
+            "INSERT INTO rider_cod_settlements VALUES('legacy-verified','rider-1',25000,'verified')"
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 15000)
+
     def test_fifo_allocation_across_orders_and_partial_then_full_order_payment(self):
         db = create_db()
         db.executemany(
