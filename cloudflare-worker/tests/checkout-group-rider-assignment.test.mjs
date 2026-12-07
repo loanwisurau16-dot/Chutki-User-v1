@@ -24,7 +24,6 @@ test("automatic dispatch pins every child Store order in a checkout group to one
     'console.warn("RIDER_DISPATCH_GROUP_CONFLICT"',
     "candidates.find(candidate => String(candidate.id) === pinnedIds[0])",
     "COALESCE(NULLIF(batch_group_id,''),id)=?",
-    "rider_id IS NOT NULL AND rider_id<>'',",
     "AND rider_id IS NULL",
     "COUNT(DISTINCT COALESCE(NULLIF(active_order.batch_group_id,''),active_order.id))",
     "RIDER_GROUP_ASSIGN_GUARD",
@@ -39,6 +38,7 @@ test("Rider pass expands the whole checkout group and rejects accepted or progre
   for (const token of [
     "const groups=new Map()",
     "COALESCE(NULLIF(batch_group_id,''),id)=?",
+    "rider_id IS NOT NULL AND rider_id<>''",
     "SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at,pickup_verified_at",
     "rows.some(row=>row.rider_id!==a.user.id)",
     "row.rider_accepted_at!=null",
