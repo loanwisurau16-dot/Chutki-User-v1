@@ -6237,7 +6237,8 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       }
     }
 
-    // ADMIN: ASSIGN RIDER TO ORDER (D1)
+    // ADMIN: ASSIGN RIDER TO THE COMPLETE CHECKOUT GROUP (D1).
+    // A customer checkout with multiple Store orders is one Rider trip.
     if (url.pathname === "/api/admin/orders/assign-rider" && request.method === "POST") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
@@ -6252,57 +6253,171 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           return response({ success: false, message: "orderId and riderId are required" }, 400);
         }
 
-        const order = await env.DB.prepare(
-          "SELECT id, status, rider_id FROM orders WHERE id = ?"
+        const selectedOrder = await env.DB.prepare(
+          "SELECT id,status,rider_id,batch_group_id,payment_status,rider_accepted_at,pickup_verified_at,cancellation_locked FROM orders WHERE id=? LIMIT 1"
         ).bind(orderId).first();
-        if (!order) return response({ success: false, message: "Order not found" }, 404);
-        const orderStatus = String(order.status || "").toLowerCase();
-        if (["delivered", "cancelled"].includes(orderStatus)) {
-          return response({ success: false, message: "Delivered or cancelled orders cannot be assigned" }, 409);
+        if (!selectedOrder) return response({ success: false, message: "Order not found" }, 404);
+
+        const groupId = String(selectedOrder.batch_group_id || selectedOrder.id);
+        const groupQuery = await env.DB.prepare(`
+          SELECT id,status,rider_id,batch_group_id,payment_status,
+                 rider_accepted_at,pickup_verified_at,cancellation_locked
+          FROM orders
+          WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+            AND LOWER(status) NOT IN ('cancelled','rejected')
+          ORDER BY created_at ASC,id ASC
+        `).bind(groupId).all();
+        const groupRows = groupQuery.results || [];
+        if (!groupRows.length) return response({ success: false, message: "Active checkout orders were not found" }, 404);
+
+        // Never change Rider ownership once any Store order has been accepted,
+        // picked up, delivered or cancellation-locked.
+        const progressed = groupRows.some(row => {
+          const status = String(row.status || "").toLowerCase();
+          return row.rider_accepted_at != null ||
+            row.pickup_verified_at != null ||
+            Number(row.cancellation_locked || 0) === 1 ||
+            ["picked_up","out_for_delivery","delivered"].includes(status);
+        });
+        if (progressed) {
+          return response({
+            success: false,
+            code: "CHECKOUT_GROUP_ALREADY_ACCEPTED",
+            message: "This checkout has already progressed. Rider assignment cannot be changed; Admin must resolve it without splitting the trip.",
+            orderIds: groupRows.map(row => row.id)
+          }, 409);
         }
 
+        const allowedStatuses = ["placed","confirmed","preparing","ready_for_pickup"];
+        const allowedPaymentStatuses = ["cod","verified","paid","completed"];
+        for (const row of groupRows) {
+          if (!allowedStatuses.includes(String(row.status || "").toLowerCase())) {
+            return response({
+              success: false,
+              code: "CHECKOUT_GROUP_STATUS_NOT_ASSIGNABLE",
+              message: "Every active Store order in the checkout must be in a pre-pickup status before assignment.",
+              orderId: row.id,
+              status: row.status
+            }, 409);
+          }
+          if (!allowedPaymentStatuses.includes(String(row.payment_status || "").toLowerCase())) {
+            return response({
+              success: false,
+              code: "CHECKOUT_GROUP_PAYMENT_NOT_VERIFIED",
+              message: "Rider assignment is blocked until the complete checkout payment is COD or verified.",
+              orderId: row.id,
+              paymentStatus: row.payment_status
+            }, 409);
+          }
+        }
+
+        const hasCod = groupRows.some(row => String(row.payment_status || "").toLowerCase() === "cod");
         const rider = await env.DB.prepare(
-          "SELECT u.id, u.name, u.role, u.status, u.email_verification_required, u.email_verified_at, rp.approved, rp.suspended, rp.cod_assignment_restricted FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id = ?"
+          "SELECT u.id,u.name,u.role,u.status,u.email_verification_required,u.email_verified_at,rp.approved,rp.suspended,rp.cod_assignment_restricted FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? LIMIT 1"
         ).bind(riderId).first();
         if (!rider || rider.role !== "rider") {
           return response({ success: false, message: "Selected rider was not found" }, 404);
         }
-        if (String(rider.status || "").toLowerCase() !== "active" || Number(rider.approved) !== 1 || Number(rider.suspended) === 1) {
+        if (String(rider.status || "").toLowerCase() !== "active" ||
+            Number(rider.approved) !== 1 || Number(rider.suspended) === 1) {
           return response({ success: false, message: "Selected rider is not approved and active" }, 409);
         }
         if (Number(rider.email_verification_required || 0) === 1 || !rider.email_verified_at) {
-          return response({ success:false,message:"Selected Rider must verify their email before receiving orders." },409);
+          return response({ success: false, message: "Selected Rider must verify their email before receiving orders." }, 409);
         }
-        if (Number(rider.cod_assignment_restricted) === 1) {
+        // COD settlement restrictions must not block a prepaid checkout.
+        if (hasCod && Number(rider.cod_assignment_restricted) === 1) {
           return response({ success: false, message: "Rider is restricted due to outstanding COD settlement" }, 409);
         }
 
         const now = new Date().toISOString();
-        const assignment = await env.DB.prepare(
-          "UPDATE orders SET rider_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
-        ).bind(riderId, now, orderId, riderId).run();
-        if (Number(assignment.meta?.changes || 0) !== 1) {
-          return response({success:false,message:"Rider approval or email verification changed. Refresh and choose an eligible Rider."},409);
+        const statements = [];
+        const assignmentNote = "Admin assigned complete checkout group " + groupId + " to Rider " + riderId;
+        for (const row of groupRows) {
+          const oldStatus = String(row.status || "").toLowerCase();
+          const oldRiderId = String(row.rider_id || "");
+          const paymentStatus = String(row.payment_status || "").toLowerCase();
+          statements.push(env.DB.prepare(`
+            UPDATE orders
+            SET rider_id=?,rider_accepted_at=NULL,updated_at=?
+            WHERE id=?
+              AND COALESCE(NULLIF(batch_group_id,''),id)=?
+              AND COALESCE(rider_id,'')=?
+              AND LOWER(status)=?
+              AND LOWER(status) IN ('placed','confirmed','preparing','ready_for_pickup')
+              AND LOWER(payment_status)=?
+              AND LOWER(payment_status) IN ('cod','verified','paid','completed')
+              AND rider_accepted_at IS NULL
+              AND pickup_verified_at IS NULL
+              AND COALESCE(cancellation_locked,0)=0
+              AND EXISTS (
+                SELECT 1 FROM users u
+                JOIN rider_profiles rp ON rp.rider_id=u.id
+                WHERE u.id=? AND u.role='rider'
+                  AND LOWER(u.status)='active'
+                  AND COALESCE(rp.approved,0)=1
+                  AND COALESCE(rp.suspended,0)=0
+                  AND u.email_verified_at IS NOT NULL
+                  AND COALESCE(u.email_verification_required,0)=0
+                  AND (LOWER(?)!='cod' OR COALESCE(rp.cod_assignment_restricted,0)=0)
+              )
+          `).bind(
+            riderId,now,row.id,groupId,oldRiderId,oldStatus,paymentStatus,
+            riderId,paymentStatus
+          ));
+          statements.push(env.DB.prepare(`
+            INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at)
+            SELECT ?,o.id,?,o.status,o.status,?,?
+            FROM orders o
+            WHERE o.id=? AND o.rider_id=? AND o.updated_at=?
+          `).bind(
+            crypto.randomUUID(),authResult.user.id,assignmentNote,now,row.id,riderId,now
+          ));
         }
 
-        await env.DB.prepare(`
-          INSERT INTO order_events
-          (id, order_id, actor_id, old_status, new_status, note, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          crypto.randomUUID(), orderId, authResult.user.id,
-          orderStatus || null, orderStatus || null,
-          "Rider assigned: " + riderId, now
-        ).run();
+        const ids = groupRows.map(row => String(row.id));
+        const slots = ids.map(() => "?").join(",");
+        // Force the D1 batch to roll back if even one child order or audit event
+        // did not commit for the same Rider and timestamp.
+        statements.push(env.DB.prepare(`
+          INSERT INTO payments(id,order_id,gateway,amount_paise)
+          SELECT 'RIDER_ADMIN_GROUP_ASSIGN_GUARD',NULL,NULL,NULL
+          WHERE (SELECT COUNT(*) FROM orders
+            WHERE id IN (${slots}) AND rider_id=? AND updated_at=?) != ?
+        `).bind(...ids,riderId,now,groupRows.length));
+
+        let results;
+        try {
+          results = await env.DB.batch(statements);
+        } catch (error) {
+          return response({
+            success: false,
+            code: "CHECKOUT_GROUP_ASSIGNMENT_CONFLICT",
+            message: "Checkout changed during assignment. No partial Rider assignment was applied; refresh and retry."
+          }, 409);
+        }
+        for (let index = 0; index < groupRows.length; index++) {
+          if (Number(results[index * 2]?.meta?.changes || 0) !== 1 ||
+              Number(results[index * 2 + 1]?.meta?.changes || 0) !== 1) {
+            return response({
+              success: false,
+              code: "CHECKOUT_GROUP_ASSIGNMENT_CONFLICT",
+              message: "Checkout changed during assignment. No partial Rider assignment was applied; refresh and retry."
+            }, 409);
+          }
+        }
 
         return response({
           success: true,
-          message: "Rider assigned successfully",
+          message: "Complete checkout assigned to one Rider",
+          groupId,
+          assignedOrderIds: ids,
+          assignedCount: ids.length,
           order: { id: orderId, rider_id: riderId },
           rider: { id: rider.id, name: rider.name }
         });
       } catch (error) {
-        return response({ success: false, message: "Could not assign rider" }, 500);
+        return response({ success: false, message: "Could not assign the complete checkout to the Rider" }, 500);
       }
     }
 
