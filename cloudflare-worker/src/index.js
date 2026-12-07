@@ -7834,7 +7834,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             throw error;
           }
           if(out[0]?.meta?.changes!==1) return response({success:false,message:"Refund request changed; refresh and retry"},409);
-          if(approve && Number(out[4]?.meta?.changes||0)!==1) return response({success:false,message:"Refund was not applied to the original order ledger"},409);
+          if(approve && Number(out[3]?.meta?.changes||0)!==1) return response({success:false,message:"Refund was not applied to the original order ledger"},409);
           return response({success:true,status:refund.status,credited:approve,amountPaise:approve?amount:0});
         }
         if (b.action === "wallet-adjust") {
