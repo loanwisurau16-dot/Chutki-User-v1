@@ -52,5 +52,9 @@ test("Refund approval rechecks eligible order payment state inside the atomic st
   assert.ok(review.includes("LOWER(payment_status)='cod'"));
   assert.ok(review.includes("LOWER(status)='cancelled' AND LOWER(payment_status) IN ('paid','verified','completed')"));
   assert.ok(review.includes("WHERE changes()=1"));
-  assert.ok(review.includes("CUSTOMER_REFUND"));
+  assert.ok(review.includes("SET payment_status='refunded'"));
+  assert.ok(review.includes("reference_type='CUSTOMER_REFUND'"));
+  assert.ok(review.includes("CUSTOMER_REFUND_ORDER_GUARD"));
+  assert.ok(review.includes("wallet_accounts.balance_paise+excluded.balance_paise"));
+  assert.ok(review.includes("out[3]?.meta?.changes"));
 });
