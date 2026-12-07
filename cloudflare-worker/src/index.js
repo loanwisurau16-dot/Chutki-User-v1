@@ -4253,8 +4253,18 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
           FROM orders WHERE store_id=? AND LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')),0)
         - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
           WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
-    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,...rateParams,store.id,store.id).run();
-    if (inserted.meta.changes !== 1) return response({success:false,message:"Requested amount exceeds your available settled earnings"},409);
+      AND NOT EXISTS(
+        SELECT 1 FROM store_payouts
+        WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PROCESSING')
+      )
+    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,...rateParams,store.id,store.id,store.id).run();
+    if (inserted.meta.changes !== 1) {
+      const activeRequest = await env.DB.prepare(
+        "SELECT id FROM store_payouts WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PROCESSING') LIMIT 1"
+      ).bind(store.id).first();
+      if (activeRequest) return response({success:false,code:"STORE_PAYOUT_ALREADY_PENDING",message:"A Store payout request is already pending Admin review."},409);
+      return response({success:false,message:"Requested amount exceeds your available settled earnings"},409);
+    }
     return response({success:true,payoutId:id,status:"PENDING",amount_paise:amountPaise,message:"Payout request sent to Admin"});
   } catch {
     return response({success:false,message:"Could not submit Store payout request"},500);
