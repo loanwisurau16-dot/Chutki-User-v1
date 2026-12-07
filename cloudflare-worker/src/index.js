@@ -7948,14 +7948,51 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           return response({success:true});
         }
         if (b.action === "cod-settlement-record") {
-          const riderId=id(b.riderId),amount=Math.round(Number(b.amount)*100),ref=note(b.reference)||"ADMIN_CASH_COLLECT";
+          const riderId=id(b.riderId),amount=Math.round(Number(b.amount)*100);
           if(!riderId||!Number.isSafeInteger(amount)||amount<=0) return response({success:false,message:"Invalid rider settlement"},400);
           const rid=crypto.randomUUID();
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO rider_cod_settlements(id,rider_id,amount_paise,payment_reference,rider_note,status,admin_note,verified_by,verified_at,created_at,updated_at) VALUES(?,?,?,?,?,'verified',?,?,?, ?,?)").bind(rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),actor.email||actor.id,now,now,now),
-            env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
-            audit("COD_SETTLEMENT_RECORDED","rider_cod_settlement",rid,{riderId,amount_paise:amount,reference:ref})
-          ]);
+          // Manual cash records need their own unique reference. A shared constant
+          // made the second Admin cash handover collide with the global unique UTR index.
+          const ref=note(b.reference)||("ADMIN_CASH_COLLECT_"+rid);
+          const duplicate=await env.DB.prepare("SELECT id FROM rider_cod_settlements WHERE payment_reference=? LIMIT 1").bind(ref).first();
+          if(duplicate) return response({success:false,message:"This COD settlement reference has already been recorded"},409);
+          try {
+            const results=await env.DB.batch([
+              env.DB.prepare(`
+                INSERT INTO rider_cod_settlements(
+                  id,rider_id,amount_paise,payment_reference,rider_note,status,admin_note,
+                  verified_by,verified_at,created_at,updated_at
+                )
+                SELECT ?,?,?,?,?,'verified',?,?,?,?,?
+                WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND role='rider')
+                  AND EXISTS(SELECT 1 FROM rider_profiles WHERE rider_id=?)
+                  AND ? <= MAX(0,
+                    COALESCE((SELECT SUM(total_paise) FROM orders
+                      WHERE rider_id=? AND LOWER(status)='delivered'
+                        AND (LOWER(COALESCE(payment_status,''))='cod'
+                          OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
+                    - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                      WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
+                    - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                      WHERE rider_id=? AND LOWER(status)='pending'),0)
+                  )
+              `).bind(
+                rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),
+                actor.email||actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
+              ),
+              env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_SETTLEMENT_GUARD',NULL,NULL,NULL WHERE changes()!=1"),
+              env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
+              audit("COD_SETTLEMENT_RECORDED","rider_cod_settlement",rid,{riderId,amount_paise:amount,reference:ref})
+            ]);
+            if(Number(results?.[0]?.meta?.changes||0)!==1) {
+              return response({success:false,message:"Recorded COD amount exceeds the Rider's remaining delivered COD cash or Rider is unavailable"},409);
+            }
+          } catch(error) {
+            if(String(error?.message||error).toLowerCase().includes("unique")) {
+              return response({success:false,message:"This COD settlement reference has already been recorded"},409);
+            }
+            throw error;
+          }
           return response({success:true,settlementId:rid});
         }
         if (b.action === "cod-settlement") {
