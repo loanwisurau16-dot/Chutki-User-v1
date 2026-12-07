@@ -38,6 +38,19 @@ test("Dedicated Rider payout review reserves payment reference in the same D1 ba
   assert.ok(route.includes("This payment reference has already been used for another payout"));
 });
 
+test("Dedicated Rider payout endpoint refuses to pay when allocated earnings differ from requested amount", () => {
+  const route = sliceBetween(
+    "// PHASE 11: ADMIN PAYOUT QUEUE AND REVIEW",
+    "// PHASE 11: ADMIN COD SETTLEMENT QUEUE / REVIEW"
+  );
+  assert.ok(route.includes("SELECT id, status, amount_paise FROM rider_payout_requests"),
+    "The payout request amount must be loaded from D1");
+  assert.ok(route.includes("const allocatedTotal = (allocations.results || []).reduce("));
+  assert.ok(route.includes("allocatedTotal !== Number(payout.amount_paise)"),
+    "Dedicated payout must not pay an under/over-allocated request");
+  assert.ok(route.includes("Payout allocations do not exactly match the requested amount"));
+});
+
 test("Admin-created Store payouts use the shared reference ledger and atomically reserve UPI references", () => {
   const route = sliceBetween(
     'if (b.action === "store-payout-create")',
