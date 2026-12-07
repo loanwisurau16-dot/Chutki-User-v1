@@ -310,7 +310,7 @@ async function createPaytmTransaction(env, uid, body) {
     await env.DB.batch([
       env.DB.prepare("INSERT INTO payments(id,order_id,gateway,gateway_payment_id,amount_paise,status,created_at) VALUES(?,?,'PAYTM',?,?, 'initiating',?)")
         .bind(paymentId, primaryOrder.id, gatewayOrderId, totalPaise, now),
-      env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','paid','refunded') AND LOWER(status) NOT IN ('cancelled','rejected','delivered')")
+      env.DB.prepare("UPDATE orders SET transaction_id=?,payment_reference=?,payment_status='pending_verification',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','paid','refunded') AND LOWER(status) NOT IN ('cancelled','rejected','delivered')")
         .bind(gatewayOrderId, gatewayOrderId, now, uid, groupId),
       env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'PAYTM_INIT_GROUP_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND transaction_id=? AND payment_reference=? AND updated_at=?) != ?")
         .bind(uid,groupId,gatewayOrderId,gatewayOrderId,now,orders.results.length)
