@@ -6541,6 +6541,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
           const siblings=await env.DB.prepare(`
             SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at,pickup_verified_at
             FROM orders WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+              AND rider_id IS NOT NULL AND rider_id<>''
               AND LOWER(status) NOT IN ('cancelled','rejected')
             ORDER BY created_at ASC
           `).bind(key).all();
