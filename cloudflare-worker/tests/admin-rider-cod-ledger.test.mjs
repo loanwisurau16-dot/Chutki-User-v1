@@ -26,6 +26,10 @@ const riderSyncRoute = sliceBetween(
   'if (url.pathname === "/api/rider/sync"',
   '// ADMIN: STORE PARTNER APPLICATION REVIEW'
 );
+const adminActionsRoute = sliceBetween(
+  'if (url.pathname === "/api/admin/actions"',
+  'if (url.pathname === "/api/admin/dashboard-data"'
+);
 
 const explicitCodPredicate = "(LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))";
 
@@ -60,4 +64,21 @@ test("Rider finance sync uses the same explicit COD definition as Admin and sett
   assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
   assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
+});
+
+test("Admin COD handovers get unique references and cannot exceed the remaining COD balance", () => {
+  const start = adminActionsRoute.indexOf('if (b.action === "cod-settlement-record")');
+  const end = adminActionsRoute.indexOf('if (b.action === "cod-settlement")', start);
+  assert.ok(start >= 0 && end > start, "Admin COD settlement record action is missing");
+  const route = adminActionsRoute.slice(start, end);
+  assert.ok(route.includes('("ADMIN_CASH_COLLECT_"+rid)'),
+    "Each Admin cash handover must use its own unique reference");
+  assert.ok(!route.includes('"ADMIN_CASH_COLLECT"'),
+    "A shared constant payment reference would collide after the first handover");
+  assert.ok(route.includes(explicitCodPredicate),
+    "Admin cash collection must count only explicit COD orders");
+  assert.ok(route.includes("rider_cod_settlements") && route.includes("LOWER(status)='pending'"),
+    "Pending COD remittances must reserve the outstanding cash balance");
+  assert.ok(route.includes("ADMIN_COD_SETTLEMENT_GUARD"),
+    "Invalid or excessive cash handovers must roll back atomically");
 });
