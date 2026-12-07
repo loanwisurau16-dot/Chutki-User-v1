@@ -79,7 +79,7 @@ test("Rider payout rejection cannot delete allocations after a concurrent paymen
     "// PHASE 11: ADMIN COD SETTLEMENT QUEUE / REVIEW"
   );
   const start = dedicated.indexOf("const rejectStatements = [");
-  const end = dedicated.indexOf("} else {", start);
+  const end = dedicated.indexOf("        return response({ success: true, message:", start);
   assert.ok(start >= 0 && end > start, "Dedicated Rider reject transaction is missing");
   const block = dedicated.slice(start, end);
   const update = block.indexOf("SET status = 'rejected'");
