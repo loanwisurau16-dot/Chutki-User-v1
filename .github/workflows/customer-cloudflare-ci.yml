@@ -79,6 +79,8 @@ jobs:
         run: node --test cloudflare-worker/tests/checkout-math.test.mjs
       - name: Test grouped Rider assignment, pass and suspension safeguards
         run: node --test cloudflare-worker/tests/checkout-group-rider-assignment.test.mjs
+      - name: Test full-ledger Admin financial summary
+        run: node --test cloudflare-worker/tests/admin-financial-summary.test.mjs
 
       - name: Verify manual UPI cashback is held until Admin verification
         run: |
