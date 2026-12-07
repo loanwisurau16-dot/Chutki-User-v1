@@ -7772,7 +7772,10 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             return response({success:false,message:"Order, positive verified earning amount, and an audit reason (at least 8 characters) are required"},400);
           }
           const candidate=await env.DB.prepare(`
-            SELECT o.id,o.rider_id,o.rider_earning_paise
+            SELECT o.id,o.rider_id,o.rider_earning_paise,o.batch_group_id,
+              CASE WHEN COALESCE(o.batch_group_id,'')='' THEN 1 ELSE
+                (SELECT COUNT(*) FROM orders grouped WHERE grouped.customer_id=o.customer_id AND grouped.batch_group_id=o.batch_group_id)
+              END AS checkout_group_order_count
             FROM orders o
             WHERE o.id=? AND LOWER(o.status)='delivered'
               AND o.rider_id IS NOT NULL AND o.rider_id<>''
@@ -7785,6 +7788,22 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               )
           `).bind(orderId).first();
           if(!candidate) return response({success:false,message:"Delivered order is not eligible for Rider earnings reconciliation; verify status, Rider completion event and existing ledger first"},409);
+          if(String(candidate.batch_group_id||"").trim() && Number(candidate.checkout_group_order_count||0)>1) {
+            return response({
+              success:false,
+              code:"RIDER_TRIP_RECONCILIATION_REQUIRED",
+              message:"This order belongs to a multi-Store checkout. Reconcile the complete Rider trip together so the minimum earning is applied once, not once per Store."
+            },409);
+          }
+          const earningConfig=await getRiderEarningConfig(env);
+          if(amountPaise<earningConfig.minimumPaise) {
+            return response({
+              success:false,
+              code:"RIDER_EARNING_BELOW_MINIMUM",
+              minimumPaise:earningConfig.minimumPaise,
+              message:"A delivered standalone trip cannot be reconciled below the configured minimum Rider earning."
+            },400);
+          }
           const savedEarning=Number(candidate.rider_earning_paise||0);
           if(savedEarning>0 && savedEarning!==amountPaise) {
             return response({success:false,message:"Entered amount does not match the earning amount already saved on the order"},409);
