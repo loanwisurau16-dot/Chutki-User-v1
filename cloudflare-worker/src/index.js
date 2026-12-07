@@ -7799,7 +7799,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(approve) {
             const walletTransactionId=crypto.randomUUID();
             stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(walletTransactionId,customerId,amount,refundId,actor.id,now));
-            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.amount_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
+            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
             // A full refund must leave the original payment ledger and Store payable
             // calculation. The guard rolls the wallet credit back if the order changed.
             stmts.push(env.DB.prepare(`
