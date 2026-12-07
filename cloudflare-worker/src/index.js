@@ -6687,12 +6687,11 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           const siblings=await env.DB.prepare(`
             SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at,pickup_verified_at
             FROM orders WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
-              AND rider_id IS NOT NULL AND rider_id<>''
               AND LOWER(status) NOT IN ('cancelled','rejected')
             ORDER BY created_at ASC
           `).bind(key).all();
           const rows=siblings.results||[];
-          if(!rows.length||rows.some(row=>row.rider_id!==a.user.id))
+          if(!rows.length||rows.some(row=>row.rider_id&&row.rider_id!==a.user.id))
             return response({success:false,code:"CHECKOUT_GROUP_ASSIGNMENT_CONFLICT",message:"All active Store orders in this checkout must remain assigned to the same Rider. Ask Admin to reconcile the checkout group."},409);
           if(rows.some(row=>row.rider_accepted_at!=null||row.pickup_verified_at!=null||
             ["picked_up","out_for_delivery","delivered"].includes(String(row.status||"").toLowerCase())))
@@ -6744,7 +6743,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       for(const o of rows){
         statements.push(env.DB.prepare(`
           UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=?
-          WHERE id=? AND rider_id=? AND status=?
+          WHERE id=? AND (rider_id=? OR rider_id IS NULL) AND status=?
             AND rider_accepted_at IS NULL AND pickup_verified_at IS NULL
             AND LOWER(status) IN ('placed','confirmed','preparing','ready_for_pickup')
             AND EXISTS(SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id
