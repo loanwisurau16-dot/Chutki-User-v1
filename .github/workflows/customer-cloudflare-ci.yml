@@ -7,6 +7,8 @@ on:
       - "src/**"
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/tests/**"
+      - "cloudflare-worker/migrations/**"
+      - "cloudflare-worker/schema.sql"
       - "package.json"
       - "vite.config.ts"
       - "tsconfig.json"
@@ -17,6 +19,8 @@ on:
       - "src/**"
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/tests/**"
+      - "cloudflare-worker/migrations/**"
+      - "cloudflare-worker/schema.sql"
       - "package.json"
       - "vite.config.ts"
       - "tsconfig.json"
@@ -85,6 +89,24 @@ jobs:
         run: node --test cloudflare-worker/tests/trip-earnings.test.mjs
       - name: Test full-ledger Admin financial summary
         run: node --test cloudflare-worker/tests/admin-financial-summary.test.mjs
+      - name: Admin Rider lifetime COD ledger regression tests
+        run: node --test cloudflare-worker/tests/admin-rider-cod-ledger.test.mjs
+      - name: Customer refund idempotency and eligibility regression tests
+        run: node --test cloudflare-worker/tests/customer-refund-idempotency.test.mjs
+      - name: Refund payment and post-pickup inventory safeguards
+        run: node --test cloudflare-worker/tests/refund-stock-payment-guard.test.mjs
+      - name: Global Store/Rider payout reference and terminal-state regression tests
+        run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs
+      - name: Legacy UPI payment-review group isolation regression tests
+        run: node --test cloudflare-worker/tests/upi-payment-review-legacy-group.test.mjs
+      - name: FIFO COD settlement-to-order allocation regression tests
+        run: node --test cloudflare-worker/tests/rider-cod-settlement-allocation.test.mjs
+      - name: COD allocation transaction integration tests
+        run: python3 cloudflare-worker/tests/test_rider_cod_settlement_allocation.py -v
+      - name: Verify payout and COD allocation migrations are present
+        run: |
+          grep -q "CREATE TABLE IF NOT EXISTS payout_payment_references" cloudflare-worker/migrations/0012_global_payout_payment_references.sql
+          grep -q "CREATE TABLE IF NOT EXISTS rider_cod_settlement_allocations" cloudflare-worker/migrations/0013_rider_cod_settlement_order_allocations.sql
 
       - name: Verify manual UPI cashback is held until Admin verification
         run: |
