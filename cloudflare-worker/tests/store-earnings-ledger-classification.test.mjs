@@ -76,9 +76,9 @@ test("settled, refunded and cancelled orders do not create pending Store earning
 
 test("Store earnings aggregate results map pending COD and payout totals to their own Promise slots", () => {
   const workerSource = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-  assert.match(
-    workerSource,
-    /const \\[ordersResult, payoutsResult, lifetimeTotalsResult, pendingCodTotalsResult, payoutTotalsResult\\] = await Promise\\.all\\(\\[/
+  assert.ok(
+    workerSource.includes("const [ordersResult, payoutsResult, lifetimeTotalsResult, pendingCodTotalsResult, payoutTotalsResult] = await Promise.all(["),
+    "pending COD aggregate must occupy Promise result slot 4"
   );
   const pendingCodQuery = workerSource.indexOf("AS pending_cod_order_count");
   const payoutTotalsQuery = workerSource.indexOf("AS payout_reserved_paise");
