@@ -78,9 +78,9 @@ def create_db():
       );
       CREATE TABLE payments(
         id TEXT PRIMARY KEY,
-        order_id TEXT,
-        gateway TEXT,
-        amount_paise INTEGER
+        order_id TEXT NOT NULL,
+        gateway TEXT NOT NULL,
+        amount_paise INTEGER NOT NULL
       );
     """)
     return db
