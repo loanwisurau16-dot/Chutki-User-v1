@@ -42,6 +42,12 @@ test("Invalid, inverted and unsafe Admin payout limits fail closed", () => {
 });
 
 test("Store payout POST route enforces the Admin-owned limits server-side", () => {
+  const earningsStart = worker.indexOf('if (url.pathname === "/api/store/earnings" && request.method === "GET")');
+  const earningsEnd = worker.indexOf("// STORE: PAYOUT REQUESTS", earningsStart);
+  assert.ok(earningsStart >= 0 && earningsEnd > earningsStart, "Store earnings GET route is missing");
+  const earningsRoute = worker.slice(earningsStart, earningsEnd);
+  assert.ok(!earningsRoute.includes("resolveStorePayoutLimits"), "Payout limits must not run inside earnings GET");
+  assert.ok(!earningsRoute.includes("amountPaise"), "Earnings GET must not reference checkout/payout POST variables");
   const start = worker.indexOf('if (url.pathname === "/api/store/payouts" && request.method === "POST")');
   const end = worker.indexOf("// STORE: OPEN/CLOSED STATUS", start);
   assert.ok(start >= 0 && end > start, "Store payout POST route is missing");
