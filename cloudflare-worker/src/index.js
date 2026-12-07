@@ -5721,6 +5721,10 @@ if (
           await env.DB.prepare("UPDATE rider_payout_requests SET status = 'approved', admin_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(adminNote || null, authResult.user.id, now, now, payoutId).run();
         } else if (action === "pay") {
           if (!["pending", "approved"].includes(payout.status) || !paymentReference) return response({ success: false, message: "A pending/approved payout and payment reference are required" }, 409);
+          const duplicateReference = await env.DB.prepare(
+            "SELECT payout_id,payout_kind FROM payout_payment_references WHERE reference_norm=lower(trim(?)) AND NOT (payout_kind='rider' AND payout_id=?) LIMIT 1"
+          ).bind(paymentReference,payoutId).first();
+          if (duplicateReference) return response({success:false,message:"This payment reference has already been used for another payout"},409);
           const allocations = await env.DB.prepare(`
             SELECT earning_id,SUM(amount_paise) AS amount_paise
             FROM (
@@ -5731,7 +5735,7 @@ if (
             GROUP BY earning_id
           `).bind(payoutId,payoutId).all();
           if (!allocations.results?.length) return response({ success: false, message: "Payout has no earning allocations" }, 409);
-          const statements = [env.DB.prepare("UPDATE rider_payout_requests SET status = 'paid', admin_note = ?, reviewed_by = ?, reviewed_at = ?, paid_at = ?, payment_reference = ?, updated_at = ? WHERE id = ? AND status IN ('pending','approved')").bind(adminNote || null, authResult.user.id, now, now, paymentReference, now, payoutId)];
+          const statements = [env.DB.prepare("UPDATE rider_payout_requests SET status = 'paid', admin_note = ?, reviewed_by = ?, reviewed_at = ?, paid_at = ?, payment_reference = ?, updated_at = ? WHERE id = ? AND status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM payout_payment_references WHERE reference_norm=lower(trim(?)) AND NOT (payout_kind='rider' AND payout_id=?))").bind(adminNote || null, authResult.user.id, now, now, paymentReference, now, payoutId, paymentReference, payoutId)];
           statements.push(env.DB.prepare(`
             INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at)
             SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1
@@ -5750,7 +5754,28 @@ if (
               ) paid_parts
             )
           `).bind(row.earning_id,row.earning_id,row.earning_id));
-          await env.DB.batch(statements);
+          statements.push(env.DB.prepare(`
+            INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)
+            SELECT lower(trim(?)),'rider',?,?
+            WHERE EXISTS (
+              SELECT 1 FROM rider_payout_requests
+              WHERE id=? AND lower(status)='paid'
+                AND lower(trim(payment_reference))=lower(trim(?))
+            )
+          `).bind(paymentReference,payoutId,now,payoutId,paymentReference));
+          statements.push(env.DB.prepare(`
+            INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at)
+            SELECT id,rider_id,amount_paise,status,created_at,updated_at
+            FROM rider_payout_requests WHERE id=? AND changes()!=1
+          `).bind(payoutId));
+          try {
+            await env.DB.batch(statements);
+          } catch (error) {
+            if (String(error?.message || error).toLowerCase().includes("unique")) {
+              return response({success:false,message:"This payment reference has already been used for another payout"},409);
+            }
+            throw error;
+          }
         } else {
           if (!["pending", "approved"].includes(payout.status)) return response({ success: false, message: "Only pending or approved payouts can be rejected" }, 409);
           await env.DB.batch([
@@ -7668,9 +7693,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           }
           const store=await env.DB.prepare("SELECT id FROM stores WHERE id=? LIMIT 1").bind(sid).first();
           if(!store) return response({success:false,message:"Store not found"},404);
-          const duplicateReference=await env.DB.prepare(
-            "SELECT id FROM store_payouts WHERE lower(payment_reference)=lower(?) AND UPPER(status)='PAID' AND payment_reference<>'' LIMIT 1"
-          ).bind(ref).first();
+          const duplicateReference=ref ? await env.DB.prepare(
+            "SELECT payout_id,payout_kind FROM payout_payment_references WHERE reference_norm=lower(trim(?)) LIMIT 1"
+          ).bind(ref).first() : null;
           if(duplicateReference) return response({success:false,message:"This payment reference has already been recorded for a Store payout"},409);
 
           // Never trust the Admin browser's amount calculation. Recompute the
@@ -7744,15 +7769,14 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 ),0)
               )
               AND NOT EXISTS(
-                SELECT 1 FROM store_payouts
-                WHERE lower(payment_reference)=lower(?)
-                  AND UPPER(status)='PAID' AND payment_reference<>''
+                SELECT 1 FROM payout_payment_references
+                WHERE reference_norm=lower(trim(?))
               )
             `).bind(
               pid,sid,amount,ref,mode,note(b.adminNote),actor.id,now,now,now,
-              amount,sid,sid,sid,ref
+              amount,sid,sid,sid,ref,ref
             );
-            const results = await env.DB.batch([
+            const statements = [
               insert,
               env.DB.prepare(
                 "INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) " +
@@ -7762,7 +7786,22 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 "store_payout",pid,
                 JSON.stringify({storeId:sid,amount_paise:amount,ledgerBalancePaise:ledger.unpaidBalancePaise,reference:ref})
               )
-            ]);
+            ];
+            if(ref) {
+              statements.push(env.DB.prepare(`
+                INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)
+                SELECT lower(trim(?)),'store',?,?
+                WHERE EXISTS(SELECT 1 FROM store_payouts
+                  WHERE id=? AND UPPER(status)='PAID'
+                    AND lower(trim(payment_reference))=lower(trim(?)))
+              `).bind(ref,pid,now,pid,ref));
+              statements.push(env.DB.prepare(`
+                INSERT INTO store_payouts(id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at)
+                SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at
+                FROM store_payouts WHERE id=? AND changes()!=1
+              `).bind(pid));
+            }
+            const results = await env.DB.batch(statements);
             if(Number(results?.[0]?.meta?.changes||0)!==1) {
               return response({
                 success:false,
@@ -7782,6 +7821,16 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const kind=String(b.kind||"").toLowerCase(),pid=id(b.payoutId),status=String(b.status||"").toUpperCase(),mode=String(b.mode||"UPI").toUpperCase();
           if(!pid||!["rider","store"].includes(kind)||!["PAID","REJECTED","PENDING"].includes(status)||!["UPI","CASH","BANK"].includes(mode)) return response({success:false,message:"Invalid payout update"},400);
           const paymentNote=note(b.adminNote)||(status==="PAID"?"Paid via "+mode:"");
+          const paymentReference=note(b.reference);
+          if(status==="PAID" && mode==="UPI" && !/^\\d{12}$/.test(paymentReference)) {
+            return response({success:false,message:"A valid 12-digit UPI reference is required before marking a payout paid"},400);
+          }
+          if(status==="PAID" && paymentReference) {
+            const duplicateReference=await env.DB.prepare(
+              "SELECT payout_id,payout_kind FROM payout_payment_references WHERE reference_norm=lower(trim(?)) AND NOT (payout_kind=? AND payout_id=?) LIMIT 1"
+            ).bind(paymentReference,kind,pid).first();
+            if(duplicateReference) return response({success:false,message:"This payment reference has already been used for another payout"},409);
+          }
           if(kind==="rider") {
             const payout=await env.DB.prepare("SELECT id,status,amount_paise FROM rider_payout_requests WHERE id=? LIMIT 1").bind(pid).first();
             if(!payout)return response({success:false,message:"Rider payout not found"},404);
@@ -7799,9 +7848,17 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               const allocatedTotal=(allocationRows.results||[]).reduce((sum,row)=>sum+Number(row.amount_paise||0),0);
               if(!allocationRows.results?.length||allocatedTotal!==Number(payout.amount_paise))return response({success:false,message:"Payout allocations do not match the requested amount"},409);
               const statements=[
-                env.DB.prepare("UPDATE rider_payout_requests SET status='paid',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,paid_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(note(b.reference),paymentNote,actor.id,now,now,now,pid),
+                env.DB.prepare("UPDATE rider_payout_requests SET status='paid',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,paid_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM payout_payment_references WHERE reference_norm=lower(trim(?)) AND NOT (payout_kind='rider' AND payout_id=?))").bind(paymentReference,paymentNote,actor.id,now,now,now,pid,paymentReference,pid),
                 env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(pid)
               ];
+              if(paymentReference) {
+                statements.push(env.DB.prepare(`
+                  INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)
+                  SELECT lower(trim(?)),'rider',?,?
+                  WHERE EXISTS(SELECT 1 FROM rider_payout_requests WHERE id=? AND lower(status)='paid' AND lower(trim(payment_reference))=lower(trim(?)))
+                `).bind(paymentReference,pid,now,pid,paymentReference));
+                statements.push(env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(pid));
+              }
               for(const row of allocationRows.results) statements.push(env.DB.prepare(`
                 UPDATE delivery_earnings SET status='paid'
                 WHERE id=? AND status='pending' AND amount_paise <= (
@@ -7817,7 +7874,14 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 )
               `).bind(row.earning_id,row.earning_id,row.earning_id));
               statements.push(audit("PAYOUT_PAID","rider_payout",pid,{reference:note(b.reference),mode,amount_paise:allocatedTotal}));
-              await env.DB.batch(statements);
+              try {
+                await env.DB.batch(statements);
+              } catch(error) {
+                if(String(error?.message||error).toLowerCase().includes("unique")) {
+                  return response({success:false,message:"This payment reference has already been used for another payout"},409);
+                }
+                throw error;
+              }
               return response({success:true});
             }
             if(status==="REJECTED") {
@@ -7836,10 +7900,34 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             await audit("PAYOUT_PENDING","rider_payout",pid,{reference:note(b.reference)});
             return response({success:true});
           }
-          const sql="UPDATE store_payouts SET status=?,payment_reference=?,payment_mode=CASE WHEN ?='PAID' THEN ? ELSE payment_mode END,admin_note=?,paid_at=CASE WHEN ?='PAID' THEN ? ELSE paid_at END,updated_at=? WHERE id=?";
-          const result=await env.DB.prepare(sql).bind(status,note(b.reference),status,mode,paymentNote,status,now,now,pid).run();
-          if(!result.meta.changes)return response({success:false,message:"Store payout not found"},404);
-          await audit("PAYOUT_"+status,"store_payout",pid,{reference:note(b.reference),mode});
+          const payout=await env.DB.prepare("SELECT id,status FROM store_payouts WHERE id=? LIMIT 1").bind(pid).first();
+          if(!payout)return response({success:false,message:"Store payout not found"},404);
+          const currentStatus=String(payout.status||"").toUpperCase();
+          if(["PAID","REJECTED"].includes(currentStatus))return response({success:false,message:"A paid or rejected Store payout cannot be changed"},409);
+          if(!["PENDING","APPROVED","PROCESSING"].includes(currentStatus))return response({success:false,message:"Store payout is not in a reviewable state"},409);
+          const statements=[
+            env.DB.prepare("UPDATE store_payouts SET status=?,payment_reference=?,payment_mode=CASE WHEN ?='PAID' THEN ? ELSE payment_mode END,admin_note=?,paid_at=CASE WHEN ?='PAID' THEN ? ELSE paid_at END,updated_at=? WHERE id=? AND UPPER(status) IN ('PENDING','APPROVED','PROCESSING') AND (?!='PAID' OR NOT EXISTS (SELECT 1 FROM payout_payment_references WHERE reference_norm=lower(trim(?)) AND NOT (payout_kind='store' AND payout_id=?)))")
+              .bind(status,paymentReference,status,mode,paymentNote,status,now,now,pid,status,paymentReference,pid),
+            env.DB.prepare("INSERT INTO store_payouts(id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at) SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at FROM store_payouts WHERE id=? AND changes()!=1").bind(pid)
+          ];
+          if(status==="PAID" && paymentReference) {
+            statements.push(env.DB.prepare(`
+              INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)
+              SELECT lower(trim(?)),'store',?,?
+              WHERE EXISTS(SELECT 1 FROM store_payouts WHERE id=? AND UPPER(status)='PAID' AND lower(trim(payment_reference))=lower(trim(?)))
+            `).bind(paymentReference,pid,now,pid,paymentReference));
+            statements.push(env.DB.prepare("INSERT INTO store_payouts(id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at) SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at FROM store_payouts WHERE id=? AND changes()!=1").bind(pid));
+          }
+          statements.push(audit("PAYOUT_"+status,"store_payout",pid,{reference:paymentReference,mode}));
+          try {
+            const results=await env.DB.batch(statements);
+            if(Number(results?.[0]?.meta?.changes||0)!==1)return response({success:false,message:"Store payout changed; refresh and retry"},409);
+          } catch(error) {
+            if(String(error?.message||error).toLowerCase().includes("unique")) {
+              return response({success:false,message:"This payment reference has already been used for another payout"},409);
+            }
+            throw error;
+          }
           return response({success:true});
         }
         if (b.action === "cod-settlement-record") {
