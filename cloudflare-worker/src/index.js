@@ -5718,7 +5718,8 @@ if (
         const now = new Date().toISOString();
         if (action === "approve") {
           if (payout.status !== "pending") return response({ success: false, message: "Only pending payouts can be approved" }, 409);
-          await env.DB.prepare("UPDATE rider_payout_requests SET status = 'approved', admin_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(adminNote || null, authResult.user.id, now, now, payoutId).run();
+          const approved = await env.DB.prepare("UPDATE rider_payout_requests SET status = 'approved', admin_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(adminNote || null, authResult.user.id, now, now, payoutId).run();
+          if (Number(approved.meta?.changes || 0) !== 1) return response({success:false,message:"Payout changed; refresh and retry"},409);
         } else if (action === "pay") {
           if (!["pending", "approved"].includes(payout.status) || !paymentReference) return response({ success: false, message: "A pending/approved payout and payment reference are required" }, 409);
           const duplicateReference = await env.DB.prepare(
@@ -5778,11 +5779,20 @@ if (
           }
         } else {
           if (!["pending", "approved"].includes(payout.status)) return response({ success: false, message: "Only pending or approved payouts can be rejected" }, 409);
-          await env.DB.batch([
+          const rejectStatements = [
             env.DB.prepare("UPDATE rider_payout_requests SET status = 'rejected', admin_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status IN ('pending','approved')").bind(adminNote || null, authResult.user.id, now, now, payoutId),
+            env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(payoutId),
             env.DB.prepare("DELETE FROM rider_payout_allocations WHERE payout_request_id = ?").bind(payoutId),
             env.DB.prepare("DELETE FROM rider_payout_allocation_parts WHERE payout_request_id = ?").bind(payoutId)
-          ]);
+          ];
+          try {
+            await env.DB.batch(rejectStatements);
+          } catch (error) {
+            if (String(error?.message || error).toLowerCase().includes("unique")) {
+              return response({success:false,message:"Payout changed; refresh and retry"},409);
+            }
+            throw error;
+          }
         }
         return response({ success: true, message: `Payout ${action} action completed` });
       } catch (error) {
@@ -7886,13 +7896,20 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             }
             if(status==="REJECTED") {
               if(!["pending","approved"].includes(currentStatus))return response({success:false,message:"Only pending or approved payouts can be rejected"},409);
-              await env.DB.batch([
-                env.DB.prepare("UPDATE rider_payout_requests SET status='rejected',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(note(b.reference),paymentNote,actor.id,now,now,pid),
-                env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(pid),
-                env.DB.prepare("DELETE FROM rider_payout_allocations WHERE payout_request_id=?").bind(pid),
-                env.DB.prepare("DELETE FROM rider_payout_allocation_parts WHERE payout_request_id=?").bind(pid),
-                audit("PAYOUT_REJECTED","rider_payout",pid,{reference:note(b.reference)})
-              ]);
+              try {
+                await env.DB.batch([
+                  env.DB.prepare("UPDATE rider_payout_requests SET status='rejected',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(paymentReference,paymentNote,actor.id,now,now,pid),
+                  env.DB.prepare("INSERT INTO rider_payout_requests(id,rider_id,amount_paise,status,created_at,updated_at) SELECT id,rider_id,amount_paise,status,created_at,updated_at FROM rider_payout_requests WHERE id=? AND changes()!=1").bind(pid),
+                  env.DB.prepare("DELETE FROM rider_payout_allocations WHERE payout_request_id=?").bind(pid),
+                  env.DB.prepare("DELETE FROM rider_payout_allocation_parts WHERE payout_request_id=?").bind(pid),
+                  audit("PAYOUT_REJECTED","rider_payout",pid,{reference:paymentReference})
+                ]);
+              } catch(error) {
+                if(String(error?.message||error).toLowerCase().includes("unique")) {
+                  return response({success:false,message:"Payout changed; refresh and retry"},409);
+                }
+                throw error;
+              }
               return response({success:true});
             }
             const updated=await env.DB.prepare("UPDATE rider_payout_requests SET status='pending',payment_reference=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status IN ('pending','approved')").bind(note(b.reference),paymentNote,actor.id,now,now,pid).run();
