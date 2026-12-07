@@ -8152,17 +8152,22 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             return response({success:false,message:"Only pending, non-completed UPI payments can be reviewed"},409);
           }
           const groupId=String(selected.batch_group_id||"");
-          const group=await env.DB.prepare("SELECT id,status FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')").bind(groupId).all();
+          // Older single-store orders can have an empty batch_group_id. Treat
+          // each legacy row as its own checkout rather than grouping all blanks.
+          const reviewGroupKey=groupId||String(selected.id);
+          const groupFilter=groupId ? "batch_group_id=?" : "id=?";
+          const qualifiedGroupFilter=groupId ? "o.batch_group_id=?" : "o.id=?";
+          const group=await env.DB.prepare(`SELECT id,status FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')`).bind(reviewGroupKey).all();
           const groupRows=group.results||[];
           if(!groupRows.length) return response({success:false,message:"UPI order group is no longer reviewable"},409);
           const eventIds=groupRows.map(()=>crypto.randomUUID());
           const statements=[
-            env.DB.prepare("UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')")
-              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId),
+            env.DB.prepare(`UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE ${groupFilter} AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')`)
+              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,reviewGroupKey),
             // If a concurrent review changed any member of the group, force the D1 batch
             // to fail and roll back all order/payment/stock changes instead of leaving a partial group.
-            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'UPI_REVIEW_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?) != ?")
-              .bind(groupId,approve?"paid":"rejected",now,groupRows.length)
+            env.DB.prepare(`INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'UPI_REVIEW_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status=? AND updated_at=?) != ?`)
+              .bind(reviewGroupKey,approve?"paid":"rejected",now,groupRows.length)
           ];
           if(!approve) {
             for(let i=0;i<groupRows.length;i++) {
@@ -8170,11 +8175,11 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND batch_group_id=? AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?")
                 .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,groupId,now));
             }
-            statements.push(env.DB.prepare("UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.batch_group_id=? AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)")
-              .bind(groupId,now,eventIds[0]));
+            statements.push(env.DB.prepare(`UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE ${qualifiedGroupFilter} AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)`)
+              .bind(reviewGroupKey,now,eventIds[0]));
           }
-          statements.push(env.DB.prepare("UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?)")
-            .bind(approve?"paid":"rejected",groupId,approve?"paid":"rejected",now));
+          statements.push(env.DB.prepare(`UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status=? AND updated_at=?)`)
+            .bind(approve?"paid":"rejected",reviewGroupKey,approve?"paid":"rejected",now));
 
           // Release the cashback only after every UPI order in the checkout group
           // has been marked paid. A unique claim path makes retries/double-clicks safe.
@@ -8185,19 +8190,19 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               .bind(selected.checkout_request_id,selected.customer_id).first();
             const cashbackPaise=Math.max(0,Math.floor(Number(checkout?.cashback_paise||0)));
             const legacyCashback=await env.DB.prepare("SELECT id FROM wallet_transactions WHERE customer_id=? AND reference_type='CASHBACK' AND reference_id=? AND note='Order cashback' LIMIT 1")
-              .bind(selected.customer_id,groupId).first();
+              .bind(selected.customer_id,reviewGroupKey).first();
             // Pre-fix UPI orders may already have received cashback at checkout.
             // Never credit those historical groups a second time.
             if(!legacyCashback && Number.isSafeInteger(cashbackPaise) && cashbackPaise>0) {
               const claimId=crypto.randomUUID();
-              const claimPath="upi_cashback/"+groupId;
+              const claimPath="upi_cashback/"+reviewGroupKey;
               const profilePath="customer/"+selected.customer_id+"/profile";
-              const marker=JSON.stringify({claimId,customerId:selected.customer_id,batchGroupId:groupId,amountPaise:cashbackPaise,createdAt:now});
+              const marker=JSON.stringify({claimId,customerId:selected.customer_id,batchGroupId:reviewGroupKey,amountPaise:cashbackPaise,createdAt:now});
               cashbackClaimStatementIndex=statements.length;
-              statements.push(env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='paid' AND updated_at=?)=?")
-                .bind(claimPath,marker,actor.id,now,now,groupId,now,groupRows.length));
+              statements.push(env.DB.prepare(`INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status='paid' AND updated_at=?)=?`)
+                .bind(claimPath,marker,actor.id,now,now,reviewGroupKey,now,groupRows.length));
               statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Verified manual UPI order cashback','CASHBACK',?,?,? WHERE changes()=1")
-                .bind(claimId,selected.customer_id,cashbackPaise,groupId,actor.id,now));
+                .bind(claimId,selected.customer_id,cashbackPaise,reviewGroupKey,actor.id,now));
               statements.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at")
                 .bind(selected.customer_id,cashbackPaise,now,claimId));
               statements.push(env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_by=?,updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?)")
@@ -8205,12 +8210,12 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               cashbackEligiblePaise=cashbackPaise;
             }
           }
-          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve,cashbackEligiblePaise}));
+          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:reviewGroupKey,orderCount:groupRows.length,inventoryRestored:!approve,cashbackEligiblePaise}));
           const out=await env.DB.batch(statements);
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
           const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
           const dispatchResult = approve ? await dispatchUnassignedOrders(env) : { assignedCount: 0 };
-          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
+          return response({success:true,orderCount:groupRows.length,batchGroupId:reviewGroupKey,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
         }
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
