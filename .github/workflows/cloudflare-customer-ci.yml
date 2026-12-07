@@ -83,6 +83,8 @@ jobs:
         run: python3 -m unittest cloudflare-worker.tests.test_admin_rider_earnings_reconciliation -v
       - name: Rider earnings reconciliation minimum and checkout-group guard tests
         run: node --test cloudflare-worker/tests/rider-earnings-reconciliation-guard.test.mjs
+      - name: Verify checkout-group reconciliation lookup index exists
+        run: grep -q "idx_orders_customer_batch_group" cloudflare-worker/migrations/0015_orders_customer_batch_group.sql
       - name: Verify one earnings ledger row per order
         run: |
           grep -q "CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_earnings_order_unique" cloudflare-worker/migrations/0007_unique_delivery_earnings_order.sql
