@@ -6550,8 +6550,8 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
           if(rows.some(row=>row.rider_accepted_at!=null||row.pickup_verified_at!=null||
             ["picked_up","out_for_delivery","delivered"].includes(String(row.status||"").toLowerCase())))
             return response({success:false,code:"CHECKOUT_GROUP_ALREADY_ACCEPTED",message:"A checkout group cannot be passed after the Rider has accepted it or any Store order has been picked up/delivered."},409);
-          const passable=["placed","confirmed","preparing","ready_for_pickup"];
-          if(rows.some(row=>!passable.includes(String(row.status||"").toLowerCase())))
+          const passableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
+          if(rows.some(row=>!passableStatuses.includes(String(row.status||"").toLowerCase())))
             return response({success:false,message:"Only pre-pickup active checkout groups can be passed"},409);
           groups.set(key,rows);
         }
