@@ -39,7 +39,7 @@ test("Admin approval cannot credit the same order twice or exceed the original o
     'if (b.action === "wallet-adjust")'
   );
   assert.ok(route.includes("EXISTS(\n                    SELECT 1 FROM orders"));
-  assert.ok(route.includes("AND customer_id=? AND total_paise>=?"),
+  assert.ok(route.includes("AND customer_id=? AND total_paise=?"),
     "Refund approval must verify customer, order and original amount");
   assert.ok(route.includes("LOWER(status)='delivered'"));
   assert.ok(route.includes("LOWER(payment_status) IN ('paid','verified','completed')"));
