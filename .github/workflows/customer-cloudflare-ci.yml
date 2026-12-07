@@ -81,6 +81,8 @@ jobs:
         run: node --test cloudflare-worker/tests/checkout-group-rider-assignment.test.mjs
       - name: Test Admin manual Rider assignment for complete checkout groups
         run: node --test cloudflare-worker/tests/admin-manual-rider-assignment.test.mjs
+      - name: Test one Rider minimum per multi-store checkout trip
+        run: node --test cloudflare-worker/tests/trip-earnings.test.mjs
       - name: Test full-ledger Admin financial summary
         run: node --test cloudflare-worker/tests/admin-financial-summary.test.mjs
 
