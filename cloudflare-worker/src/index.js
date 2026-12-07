@@ -5543,7 +5543,7 @@ if (
           SELECT MAX(0,
             COALESCE((SELECT SUM(total_paise) FROM orders
               WHERE rider_id=? AND LOWER(status)='delivered'
-                AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0)
+                AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
             - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
               WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
             - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
@@ -5581,7 +5581,7 @@ if (
             WHERE ? <= MAX(0,
               COALESCE((SELECT SUM(total_paise) FROM orders
                 WHERE rider_id=? AND LOWER(status)='delivered'
-                  AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0)
+                  AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
               - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
                 WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
               - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
@@ -6793,7 +6793,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             SELECT
               COALESCE((SELECT SUM(total_paise) FROM orders
                 WHERE rider_id=? AND LOWER(status)='delivered'
-                  AND UPPER(COALESCE(payment_method,'')) NOT IN ('UPI','WALLET')),0) AS cod_collected_paise,
+                  AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0) AS cod_collected_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
                 WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0) AS cod_deposited_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
