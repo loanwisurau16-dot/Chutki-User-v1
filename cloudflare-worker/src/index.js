@@ -8122,10 +8122,31 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const sid=id(b.settlementId),status=String(b.status||"APPROVED").toUpperCase();
           if(!sid||!["APPROVED","VERIFIED","REJECTED","PENDING"].includes(status)) return response({success:false,message:"Invalid settlement"},400);
           const dbStatus=status==="APPROVED"||status==="VERIFIED"?"verified":status.toLowerCase();
-          const res=await env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=CASE WHEN ?='verified' THEN ? ELSE verified_at END,updated_at=? WHERE id=?").bind(dbStatus,note(b.adminNote),actor.email||actor.id,dbStatus,now,now,sid).run();
-          if(!res.meta.changes) return response({success:false,message:"Settlement not found"},404);
-          await audit("COD_SETTLEMENT_"+status,"rider_cod_settlement",sid,{});
-          return response({success:true});
+          const settlement=await env.DB.prepare("SELECT id,rider_id,amount_paise,status FROM rider_cod_settlements WHERE id=? LIMIT 1").bind(sid).first();
+          if(!settlement) return response({success:false,message:"Settlement not found"},404);
+          if(String(settlement.status||"").toLowerCase()!=="pending") {
+            return response({success:false,message:"Only pending COD settlements can be reviewed; verified or rejected cash records are final"},409);
+          }
+          const statements=[
+            env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=CASE WHEN ?='verified' THEN ? ELSE verified_at END,updated_at=? WHERE id=? AND status='pending'")
+              .bind(dbStatus,note(b.adminNote),actor.email||actor.id,dbStatus,now,now,sid),
+            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_REVIEW_GUARD',NULL,NULL,NULL WHERE changes()!=1")
+          ];
+          if(dbStatus==="verified") {
+            await appendCodSettlementAllocationStatements(env,statements,sid,settlement.rider_id,Number(settlement.amount_paise||0),now);
+          }
+          statements.push(audit("COD_SETTLEMENT_"+status,"rider_cod_settlement",sid,{}));
+          try {
+            const out=await env.DB.batch(statements);
+            if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Settlement changed; refresh and retry"},409);
+          } catch(error) {
+            const message=String(error?.message||error).toLowerCase();
+            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+              return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
+            }
+            throw error;
+          }
+          return response({success:true,allocatedToOrders:dbStatus==="verified"});
         }
         if (b.action === "rider-cod-restriction") {
           const uid=id(b.riderId),flag=b.flag===true,restrict=b.restrict===true;
