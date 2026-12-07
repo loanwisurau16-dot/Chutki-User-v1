@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "../src/store-earnings-ledger.mjs";
+import { readFileSync } from "node:fs";
 
 test("non-terminal Store orders remain IN_PROGRESS instead of being marked reversed", () => {
   for (const status of ["placed", "confirmed", "preparing", "ready_for_pickup", "out_for_delivery"]) {
@@ -70,4 +71,21 @@ test("settled, refunded and cancelled orders do not create pending Store earning
       pendingPaymentReason: ""
     });
   }
+});
+
+
+test("Store earnings aggregate results map pending COD and payout totals to their own Promise slots", () => {
+  const workerSource = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  assert.ok(
+    workerSource.includes("const [ordersResult, payoutsResult, lifetimeTotalsResult, pendingCodTotalsResult, payoutTotalsResult] = await Promise.all(["),
+    "pending COD aggregate must occupy Promise result slot 4"
+  );
+  const pendingCodQuery = workerSource.indexOf("AS pending_cod_order_count");
+  const payoutTotalsQuery = workerSource.indexOf("AS payout_reserved_paise");
+  assert.notEqual(pendingCodQuery, -1, "pending COD aggregate query must exist");
+  assert.notEqual(payoutTotalsQuery, -1, "payout aggregate query must exist");
+  assert.ok(
+    pendingCodQuery < payoutTotalsQuery,
+    "Promise result destructuring must keep pending COD in slot 4 and payout totals in slot 5"
+  );
 });
