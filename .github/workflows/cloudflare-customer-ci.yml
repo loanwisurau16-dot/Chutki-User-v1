@@ -41,6 +41,8 @@ jobs:
         run: grep -q "idx_payments_one_active_gateway_attempt" cloudflare-worker/migrations/0014_unique_active_gateway_attempt.sql
       - name: Customer refund idempotency and wallet-credit regression tests
         run: node --test cloudflare-worker/tests/customer-refund-idempotency.test.mjs
+      - name: Store earnings ledger classification regression tests
+        run: node --test cloudflare-worker/tests/store-earnings-ledger-classification.test.mjs
       - name: FIFO Rider COD settlement and Store payable allocation regression tests
         run: node --test cloudflare-worker/tests/rider-cod-settlement-allocation.test.mjs
       - name: Rider COD allocation transaction integration tests
