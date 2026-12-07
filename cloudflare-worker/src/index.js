@@ -6888,33 +6888,105 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
       const b=await request.json().catch(()=>({})), ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String).filter(x=>x.length&&x.length<100))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
-      const now=new Date().toISOString();
       const acceptableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
+      const acceptablePayments=["cod","verified","paid","completed"];
+      const requestedIds=new Set(ids);
+      const groups=new Map();
       for(const id of ids){
-        const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
-        if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider: "+id},403);
-        if(!acceptableStatuses.includes(String(o.status||"").toLowerCase())) {
-          return response({success:false,message:"Order cannot be accepted in current status",current_status:o.status},409);
+        const order=await env.DB.prepare(
+          "SELECT id,rider_id,status,batch_group_id,rider_accepted_at,pickup_verified_at,cancellation_locked,payment_status FROM orders WHERE id=? LIMIT 1"
+        ).bind(id).first();
+        if(!order||String(order.rider_id||"")!==String(a.user.id)){
+          return response({success:false,message:"Order is not assigned to this rider: "+id},403);
+        }
+        const groupId=String(order.batch_group_id||order.id);
+        if(!groups.has(groupId)){
+          const siblings=await env.DB.prepare(`
+            SELECT id,rider_id,status,batch_group_id,rider_accepted_at,pickup_verified_at,cancellation_locked,payment_status
+            FROM orders
+            WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+              AND LOWER(status) NOT IN ('cancelled','rejected')
+            ORDER BY created_at ASC,id ASC
+          `).bind(groupId).all();
+          const rows=siblings.results||[];
+          if(!rows.length){
+            return response({success:false,code:"CHECKOUT_GROUP_NOT_FOUND",message:"Active checkout orders were not found."},409);
+          }
+          if(rows.some(row=>String(row.rider_id||"")!==String(a.user.id))){
+            return response({
+              success:false,
+              code:"CHECKOUT_GROUP_ASSIGNMENT_CONFLICT",
+              message:"Every active Store order in this checkout must be assigned to the same Rider before acceptance. Ask Admin to reconcile this checkout.",
+              orderIds:rows.map(row=>row.id)
+            },409);
+          }
+          if(rows.some(row=>!acceptableStatuses.includes(String(row.status||"").toLowerCase())||
+            !acceptablePayments.includes(String(row.payment_status||"").toLowerCase())||
+            row.pickup_verified_at!=null||Number(row.cancellation_locked||0)===1||
+            ["picked_up","out_for_delivery","delivered"].includes(String(row.status||"").toLowerCase()))){
+            return response({
+              success:false,
+              code:"CHECKOUT_GROUP_NOT_ACCEPTABLE",
+              message:"Every active Store order must be payment-cleared and pre-pickup before the checkout can be accepted.",
+              orderIds:rows.map(row=>row.id)
+            },409);
+          }
+          const missingIds=rows.filter(row=>!requestedIds.has(String(row.id))).map(row=>String(row.id));
+          if(missingIds.length){
+            return response({
+              success:false,
+              code:"CHECKOUT_GROUP_INCOMPLETE",
+              message:"Accept the complete multi-Store checkout as one Rider trip. Refresh the assigned trip and try again.",
+              missingOrderIds:missingIds
+            },409);
+          }
+          const alreadyAccepted=rows.filter(row=>row.rider_accepted_at!=null);
+          if(alreadyAccepted.length>0&&alreadyAccepted.length!==rows.length){
+            return response({
+              success:false,
+              code:"CHECKOUT_GROUP_ACCEPTANCE_CONFLICT",
+              message:"This checkout has inconsistent acceptance state. Ask Admin to reconcile it before pickup.",
+              orderIds:rows.map(row=>row.id)
+            },409);
+          }
+          groups.set(groupId,{rows,alreadyAccepted:alreadyAccepted.length===rows.length});
         }
       }
-      // All requested orders are prevalidated first; the D1 guard below rolls
-      // back the entire batch if any assignment/status changes before its write.
-      const statements=ids.map(id=>env.DB.prepare(
-        "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')"
+
+      const expandedIds=[...groups.values()].flatMap(group=>group.rows.map(row=>String(row.id)));
+      if(expandedIds.length!==ids.length||expandedIds.some(id=>!requestedIds.has(id))){
+        return response({success:false,code:"CHECKOUT_GROUP_INCOMPLETE",message:"Checkout acceptance must contain every active Store order."},409);
+      }
+      const alreadyAcceptedGroups=[...groups.values()].filter(group=>group.alreadyAccepted);
+      if(alreadyAcceptedGroups.length===groups.size){
+        const acceptedAt=[...groups.values()].flatMap(group=>group.rows.map(row=>row.rider_accepted_at)).filter(Boolean).sort()[0]||null;
+        return response({success:true,alreadyAccepted:true,acceptedOrderIds:expandedIds,acceptedAt});
+      }
+      if(alreadyAcceptedGroups.length>0){
+        return response({
+          success:false,
+          code:"CHECKOUT_GROUP_ACCEPTANCE_CONFLICT",
+          message:"Some checkout groups are already accepted while others are not. Refresh the queue and ask Admin to reconcile before retrying."
+        },409);
+      }
+
+      const now=new Date().toISOString();
+      const statements=expandedIds.map(id=>env.DB.prepare(
+        "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND rider_accepted_at IS NULL AND pickup_verified_at IS NULL AND COALESCE(cancellation_locked,0)=0 AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup') AND lower(payment_status) IN ('cod','verified','paid','completed')"
       ).bind(now,now,id,a.user.id));
-      const idSlots=ids.map(()=>"?").join(",");
+      const idSlots=expandedIds.map(()=>"?").join(",");
       statements.push(env.DB.prepare(
-        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_ACCEPT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at=? AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?"
-      ).bind(...ids,a.user.id,now,now,ids.length));
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_ACCEPT_GROUP_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at=? AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup') AND lower(payment_status) IN ('cod','verified','paid','completed')) != ?"
+      ).bind(...expandedIds,a.user.id,now,now,expandedIds.length));
       try {
         const results=await env.DB.batch(statements);
-        if(results.slice(0,ids.length).some(result=>Number(result?.meta?.changes||0)!==1)) {
-          return response({success:false,message:"One or more orders changed. No orders were accepted; refresh and retry."},409);
+        if(results.slice(0,expandedIds.length).some(result=>Number(result?.meta?.changes||0)!==1)){
+          return response({success:false,message:"Checkout group changed while accepting. No orders were accepted; refresh and retry."},409);
         }
       } catch {
-        return response({success:false,message:"Orders changed while accepting. No orders were accepted; refresh and retry."},409);
+        return response({success:false,message:"Checkout group changed while accepting. No orders were accepted; refresh and retry."},409);
       }
-      return response({success:true,acceptedOrderIds:ids,acceptedAt:now});
+      return response({success:true,acceptedOrderIds:expandedIds,acceptedAt:now});
     }
     // RIDER: PASS A PRE-PICKUP TRIP TO THE NEXT AVAILABLE APPROVED RIDER.
     if(url.pathname==="/api/rider/pass-orders" && request.method==="POST"){
