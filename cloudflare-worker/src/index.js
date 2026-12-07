@@ -6056,7 +6056,142 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
       }
     }
 
-    // ADMIN: LIST STORES (read-only)
+    // ADMIN: FULL-LEDGER FINANCIAL SUMMARY (read-only D1 aggregates; not limited to the latest 100 orders).
+if (url.pathname === "/api/admin/financial-summary" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+
+  try {
+    const settingsRow = await env.DB.prepare(
+      "SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1"
+    ).first();
+    let settings = {};
+    try {
+      settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {};
+    } catch {}
+
+    const fallbackRate = Number(settings.commissionPercent ?? 5);
+    const safeFallbackRate = Number.isFinite(fallbackRate) && fallbackRate >= 0 && fallbackRate <= 100
+      ? fallbackRate : 5;
+    const history = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
+      .map(item => ({
+        effectiveAt: Number(item?.effectiveAt),
+        commissionPercent: Number(item?.commissionPercent)
+      }))
+      .filter(item => Number.isFinite(item.effectiveAt) && item.effectiveAt >= 0 &&
+        Number.isFinite(item.commissionPercent) && item.commissionPercent >= 0 &&
+        item.commissionPercent <= 100)
+      .sort((a,b) => a.effectiveAt - b.effectiveAt)
+      .filter((item,index,all) => index === all.findIndex(x => x.effectiveAt === item.effectiveAt));
+
+    const sqlDate = ms => new Date(ms).toISOString().replace("T"," ").slice(0,19);
+    const buckets = [];
+    if (!history.length) {
+      buckets.push({ from:null, to:null, rate:safeFallbackRate });
+    } else {
+      if (history[0].effectiveAt > 0) {
+        buckets.push({ from:null, to:sqlDate(history[0].effectiveAt), rate:safeFallbackRate });
+      }
+      for (let i=0;i<history.length;i++) {
+        buckets.push({
+          from:sqlDate(history[i].effectiveAt),
+          to:history[i+1] ? sqlDate(history[i+1].effectiveAt) : null,
+          rate:history[i].commissionPercent
+        });
+      }
+    }
+
+    const statements = buckets.map(bucket => {
+      let where = "LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')";
+      const params = [bucket.rate];
+      if (bucket.from) { where += " AND datetime(created_at)>=datetime(?)"; params.push(bucket.from); }
+      if (bucket.to) { where += " AND datetime(created_at)<datetime(?)"; params.push(bucket.to); }
+      return env.DB.prepare(`
+        SELECT COUNT(*) AS order_count,
+          COALESCE(SUM(total_paise),0) AS collected_paise,
+          COALESCE(SUM(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))),0) AS item_sales_paise,
+          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?,0)),0) AS commission_paise,
+          COALESCE(SUM(delivery_fee_paise),0) AS delivery_fee_paise,
+          COALESCE(SUM(handling_fee_paise),0) AS handling_fee_paise,
+          COALESCE(SUM(rider_tip_paise),0) AS rider_tips_paise
+        FROM orders WHERE ${where}
+      `).bind(...params);
+    });
+
+    statements.push(env.DB.prepare(`
+      SELECT COUNT(*) AS earning_rows,
+        COALESCE(SUM(de.amount_paise),0) AS rider_earning_paise,
+        COALESCE(SUM(CASE WHEN LOWER(de.status)='pending' THEN de.amount_paise ELSE 0 END),0) AS rider_earning_pending_paise,
+        COALESCE(SUM(CASE WHEN LOWER(de.status)='paid' THEN de.amount_paise ELSE 0 END),0) AS rider_earning_paid_paise
+      FROM delivery_earnings de
+      JOIN orders o ON o.id=de.order_id
+      WHERE LOWER(o.status)='delivered'
+        AND LOWER(o.payment_status) IN ('paid','verified','completed')
+    `));
+
+    statements.push(env.DB.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS store_paid_paise,
+        COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PROCESSING') THEN amount_paise ELSE 0 END),0) AS store_reserved_paise
+      FROM store_payouts
+    `));
+    statements.push(env.DB.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN LOWER(status)='paid' THEN amount_paise ELSE 0 END),0) AS rider_paid_paise,
+        COALESCE(SUM(CASE WHEN LOWER(status) IN ('pending','approved','processing') THEN amount_paise ELSE 0 END),0) AS rider_reserved_paise
+      FROM rider_payout_requests
+    `));
+
+    const result = await env.DB.batch(statements);
+    const totals = { orderCount:0, collectedPaise:0, itemSalesPaise:0, commissionPaise:0,
+      deliveryFeePaise:0, handlingFeePaise:0, riderTipsPaise:0 };
+    for (let i=0;i<buckets.length;i++) {
+      const row = result[i]?.results?.[0] || {};
+      totals.orderCount += Number(row.order_count || 0);
+      totals.collectedPaise += Number(row.collected_paise || 0);
+      totals.itemSalesPaise += Number(row.item_sales_paise || 0);
+      totals.commissionPaise += Number(row.commission_paise || 0);
+      totals.deliveryFeePaise += Number(row.delivery_fee_paise || 0);
+      totals.handlingFeePaise += Number(row.handling_fee_paise || 0);
+      totals.riderTipsPaise += Number(row.rider_tips_paise || 0);
+    }
+    const rider = result[buckets.length]?.results?.[0] || {};
+    const stores = result[buckets.length+1]?.results?.[0] || {};
+    const riders = result[buckets.length+2]?.results?.[0] || {};
+    const riderDeliveryCostPaise = Number(rider.rider_earning_paise || 0);
+    const riderTipLiabilityPaise = totals.riderTipsPaise;
+    const platformContributionPaise = totals.commissionPaise + totals.deliveryFeePaise +
+      totals.handlingFeePaise - riderDeliveryCostPaise - riderTipLiabilityPaise;
+
+    return response({
+      success:true,
+      basis:"DELIVERED_ORDERS_WITH_SETTLED_PAYMENT",
+      commissionRateSource:"admin/settings.commissionHistory",
+      totals:{
+        ...totals,
+        riderDeliveryCostPaise,
+        riderEarningPendingPaise:Number(rider.rider_earning_pending_paise||0),
+        riderEarningPaidPaise:Number(rider.rider_earning_paid_paise||0),
+        riderEarningRows:Number(rider.earning_rows||0),
+        riderTipLiabilityPaise,
+        platformContributionBeforeOverheadPaise:platformContributionPaise,
+        storePaidPaise:Number(stores.store_paid_paise||0),
+        storeReservedPayoutPaise:Number(stores.store_reserved_paise||0),
+        riderPaidPayoutPaise:Number(riders.rider_paid_paise||0),
+        riderReservedPayoutPaise:Number(riders.rider_reserved_paise||0)
+      },
+      exclusions:["Unsettled COD/manual payments","gateway charges","taxes","refund processing costs","general operating expenses"],
+      note:"Platform contribution is an operational estimate, not net profit. Rider tips are shown as a pass-through liability."
+    });
+  } catch (error) {
+    console.warn("ADMIN_FINANCIAL_SUMMARY_FAILED",String(error?.message||error).slice(0,180));
+    return response({success:false,message:"Could not calculate full-ledger financial summary"},500);
+  }
+}
+
+// ADMIN: LIST STORES (read-only)
     if (url.pathname === "/api/admin/stores" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
