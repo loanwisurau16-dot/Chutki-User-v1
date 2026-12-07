@@ -1,5 +1,5 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v170 and later.
+# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v171 and later.
 # Includes Admin full-ledger Store payout, checkout-group and protected-route checks.
 
 on:
@@ -318,6 +318,33 @@ jobs:
             console.log("Live Rider whole-checkout acceptance route is deployed and JWT-protected.");
           '
           echo "Live whole-checkout acceptance route is protected and reachable."
+      - name: Verify Store order transitions and Customer refund requests require authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          for route in /api/store/orders/status /api/customer/action; do
+            status="$(curl --silent --show-error --max-time 20 \
+              --output /tmp/panel-write-response.json \
+              --write-out "%{http_code}" \
+              --request POST \
+              --header "Content-Type: application/json" \
+              --data '{}' \
+              "$API_BASE_URL$route")"
+            if [[ "$status" != "401" ]]; then
+              echo "Expected unauthenticated write route $route to return 401, got $status"
+              cat /tmp/panel-write-response.json
+              exit 1
+            fi
+            node -e '
+              const result = require("/tmp/panel-write-response.json");
+              if (result.success !== false || result.message !== "Unauthorized") {
+                console.error("Unexpected protected write response:", result);
+                process.exit(1);
+              }
+            '
+            echo "Protected write route verified: $route"
+          done
+
       - name: Verify Rider payout and COD routes require authentication
         shell: bash
         run: |
