@@ -79,3 +79,31 @@ test("legacy rows without pickup times fall back deterministically to checkout c
   ], config);
   assert.deepEqual(result.allocations.map(item => item.orderId), ["earlier", "later"]);
 });
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+test("Worker commits the complete checkout as one Rider trip payout", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const worker = fs.readFileSync(path.resolve(here, "../src/index.js"), "utf8");
+  const start = worker.indexOf('if(url.pathname==="/api/rider/complete-orders" && request.method==="POST"){');
+  const end = worker.indexOf("// RIDER: ORDER LIVE LOCATION UPDATE", start);
+  assert.ok(start >= 0 && end > start, "Rider trip completion route must exist");
+  const route = worker.slice(start, end);
+  for (const token of [
+    "calculateCheckoutTripEarning(",
+    "const groupIds=[...new Set(prepared.map(order=>order.batchGroupId))]",
+    "MIXED_CHECKOUT_GROUPS",
+    "CHECKOUT_TRIP_NOT_READY",
+    "const requiredIds=",
+    "row.rider_id!==a.user.id",
+    "tripEarning.allocations",
+    "allocation.earningPaise",
+    "tripEarning.totalEarningPaise",
+    "INSERT INTO delivery_earnings",
+    "env.DB.batch(statements)"
+  ]) assert.ok(route.includes(token), "Missing one-trip earning safeguard: " + token);
+  assert.ok(!route.includes("const earning=earningConfig.minimumPaise+extraKm*earningConfig.extraPerKmPaise"),
+    "A separate minimum must not be applied to each Store order in the same checkout");
+});
