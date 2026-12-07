@@ -4071,21 +4071,6 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
     const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
-    let payoutLimits;
-    try {
-      payoutLimits = resolveStorePayoutLimits(settings);
-    } catch {
-      return response({success:false,message:"Store payout limits are invalid in Admin settings. Correct them before accepting payout requests."},503);
-    }
-    if (amountPaise < payoutLimits.minPayoutPaise || amountPaise > payoutLimits.maxPayoutPaise) {
-      return response({
-        success:false,
-        code:"STORE_PAYOUT_LIMIT",
-        message:`Store payout amount must be between ₹${(payoutLimits.minPayoutPaise/100).toFixed(2)} and ₹${(payoutLimits.maxPayoutPaise/100).toFixed(2)}`,
-        min_paise:payoutLimits.minPayoutPaise,
-        max_paise:payoutLimits.maxPayoutPaise
-      },400);
-    }
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
     const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
       .map(entry => ({
@@ -4225,6 +4210,21 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
     const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    let payoutLimits;
+    try {
+      payoutLimits = resolveStorePayoutLimits(settings);
+    } catch {
+      return response({success:false,message:"Store payout limits are invalid in Admin settings. Correct them before accepting payout requests."},503);
+    }
+    if (amountPaise < payoutLimits.minPayoutPaise || amountPaise > payoutLimits.maxPayoutPaise) {
+      return response({
+        success:false,
+        code:"STORE_PAYOUT_LIMIT",
+        message:`Store payout amount must be between ₹${(payoutLimits.minPayoutPaise/100).toFixed(2)} and ₹${(payoutLimits.maxPayoutPaise/100).toFixed(2)}`,
+        min_paise:payoutLimits.minPayoutPaise,
+        max_paise:payoutLimits.maxPayoutPaise
+      },400);
+    }
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
     const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
       .map(entry => ({
