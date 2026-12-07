@@ -5,6 +5,7 @@ import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispa
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
+import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -4070,6 +4071,21 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
     const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    let payoutLimits;
+    try {
+      payoutLimits = resolveStorePayoutLimits(settings);
+    } catch {
+      return response({success:false,message:"Store payout limits are invalid in Admin settings. Correct them before accepting payout requests."},503);
+    }
+    if (amountPaise < payoutLimits.minPayoutPaise || amountPaise > payoutLimits.maxPayoutPaise) {
+      return response({
+        success:false,
+        code:"STORE_PAYOUT_LIMIT",
+        message:`Store payout amount must be between ₹${(payoutLimits.minPayoutPaise/100).toFixed(2)} and ₹${(payoutLimits.maxPayoutPaise/100).toFixed(2)}`,
+        min_paise:payoutLimits.minPayoutPaise,
+        max_paise:payoutLimits.maxPayoutPaise
+      },400);
+    }
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
     const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
       .map(entry => ({
@@ -4197,8 +4213,8 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
     const amountPaise = Number.isSafeInteger(Number(body.amount_paise))
       ? Number(body.amount_paise)
       : Math.round(Number(body.amount || 0) * 100);
-    if (!Number.isSafeInteger(amountPaise) || amountPaise < 1000 || amountPaise > 5000000) {
-      return response({success:false,message:"Payout amount must be between ₹10 and ₹50,000"},400);
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+      return response({success:false,message:"Payout amount must be positive and valid"},400);
     }
     const store = await env.DB.prepare("SELECT id,status,approved,suspended,upi_id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({success:false,message:"Store profile not found"},404);
