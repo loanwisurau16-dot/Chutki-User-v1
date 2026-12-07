@@ -4089,7 +4089,7 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       }
       return rate;
     };
-    const [ordersResult, payoutsResult, lifetimeTotalsResult, payoutTotalsResult, pendingCodTotalsResult] = await Promise.all([
+    const [ordersResult, payoutsResult, lifetimeTotalsResult, pendingCodTotalsResult, payoutTotalsResult] = await Promise.all([
       env.DB.prepare(`
         SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
         FROM orders WHERE store_id=? ORDER BY created_at DESC LIMIT 500
