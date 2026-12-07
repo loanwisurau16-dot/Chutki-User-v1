@@ -5936,7 +5936,7 @@ if (
           if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Pending settlement changed; refresh and retry"},409);
         } catch(error) {
           const message=String(error?.message||error).toLowerCase();
-          if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+          if(message.includes("payments.") || message.includes("rider_cod_settlement_allocations.")) {
             return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
           }
           throw error;
@@ -8127,7 +8127,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             if(message.includes("rider_cod_settlements.payment_reference")) {
               return response({success:false,message:"This COD settlement reference has already been recorded"},409);
             }
-            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+            if(message.includes("payments.") || message.includes("rider_cod_settlement_allocations.")) {
               return response({success:false,message:"COD handover is higher than the remaining delivered COD balance or could not be allocated. Refresh the Rider cash ledger and retry."},409);
             }
             throw error;
@@ -8157,7 +8157,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Settlement changed; refresh and retry"},409);
           } catch(error) {
             const message=String(error?.message||error).toLowerCase();
-            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+            if(message.includes("payments.") || message.includes("rider_cod_settlement_allocations.")) {
               return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
             }
             throw error;
