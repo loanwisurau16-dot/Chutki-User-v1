@@ -8719,6 +8719,12 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             SELECT o.id,o.rider_id,u.name AS rider_name,u.phone AS rider_phone,
               o.created_at,o.updated_at,o.total_paise,o.payment_method,o.payment_status,
               o.rider_earning_paise,o.distance_km,
+              COALESCE(NULLIF(o.batch_group_id,''),o.id) AS batch_group_id,
+              CASE WHEN COALESCE(o.batch_group_id,'')='' THEN 1 ELSE
+                (SELECT COUNT(*) FROM orders grouped
+                 WHERE grouped.customer_id=o.customer_id
+                   AND grouped.batch_group_id=o.batch_group_id)
+              END AS checkout_group_order_count,
               CASE WHEN o.delivery_latitude IS NOT NULL AND o.delivery_longitude IS NOT NULL
                 AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 1 ELSE 0 END AS has_delivery_coordinates,
               COALESCE((
