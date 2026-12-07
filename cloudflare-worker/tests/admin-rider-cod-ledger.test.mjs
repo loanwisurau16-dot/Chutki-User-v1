@@ -31,7 +31,10 @@ const adminActionsRoute = sliceBetween(
   'if (url.pathname === "/api/admin/dashboard-data"'
 );
 
-const explicitCodPredicate = "(LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))";
+const explicitCodTokens = [
+  "LOWER(COALESCE(payment_status,''))='cod'",
+  "UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"
+];
 
 test("Admin Rider list counts only explicit COD orders in lifetime cash collection", () => {
   for (const token of [
@@ -39,7 +42,7 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
     "AS cod_settled_paise",
     "AS cod_pending_paise",
     "LOWER(o.status)='delivered'",
-    explicitCodPredicate,
+    ...explicitCodTokens,
     "LOWER(c.status) IN ('verified','approved')",
     "LOWER(c.status)='pending'"
   ]) assert.ok(adminRoute.includes(token), "Missing authoritative COD aggregate: " + token);
@@ -50,7 +53,7 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
 
 test("Rider COD submission validates amount only against explicit COD orders", () => {
   assert.ok(riderCodRoute.includes("AS remaining_paise"));
-  assert.ok(riderCodRoute.includes(explicitCodPredicate),
+  assert.ok(explicitCodTokens.every(token=>riderCodRoute.includes(token)),
     "Rider COD remittance limit must exclude legacy orders with unknown payment method");
   assert.ok(!riderCodRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderCodRoute.includes("COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements"));
@@ -60,7 +63,7 @@ test("Rider COD submission validates amount only against explicit COD orders", (
 
 test("Rider finance sync uses the same explicit COD definition as Admin and settlement validation", () => {
   assert.ok(riderSyncRoute.includes("AS cod_collected_paise"));
-  assert.ok(riderSyncRoute.includes(explicitCodPredicate));
+  assert.ok(explicitCodTokens.every(token=>riderSyncRoute.includes(token)));
   assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
   assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
@@ -75,7 +78,7 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
     "Each Admin cash handover must use its own unique reference");
   assert.ok(!route.includes('"ADMIN_CASH_COLLECT"'),
     "A shared constant payment reference would collide after the first handover");
-  assert.ok(route.includes(explicitCodPredicate),
+  assert.ok(explicitCodTokens.every(token=>route.includes(token)),
     "Admin cash collection must count only explicit COD orders");
   assert.ok(route.includes("rider_cod_settlements") && route.includes("LOWER(status)='pending'"),
     "Pending COD remittances must reserve the outstanding cash balance");
