@@ -87,6 +87,7 @@ def create_db():
 
 
 def verify_and_allocate(db, settlement_id):
+    db.commit()  # Test fixture writes are committed before the settlement transaction.
     try:
         db.execute("BEGIN")
         changed = db.execute(
