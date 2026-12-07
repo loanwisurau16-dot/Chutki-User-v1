@@ -27,6 +27,10 @@ test("Customer cannot create multiple active or approved refunds for one order",
   assert.ok(route.includes("IN ('REQUESTED','APPROVED')"));
   assert.ok(route.includes("created.meta?.changes"), "Duplicate refund requests must return a conflict");
   assert.ok(route.includes("orderId,uid"), "Refund request is still scoped to the owning customer");
+  assert.ok(route.includes("deliveredCod"));
+  assert.ok(route.includes("eligibleRefund"));
+  assert.ok(route.includes("cancelled' && settledPayment"));
+  assert.ok(route.includes("Refund requests are available only for delivered orders"));
 });
 
 test("Admin approval cannot credit the same order twice or exceed the original order total", () => {
@@ -34,8 +38,13 @@ test("Admin approval cannot credit the same order twice or exceed the original o
     'if (b.action === "customer-refund-review")',
     'if (b.action === "wallet-adjust")'
   );
-  assert.ok(route.includes("EXISTS(SELECT 1 FROM orders WHERE id=? AND customer_id=? AND total_paise>=?)"),
+  assert.ok(route.includes("EXISTS(\n                    SELECT 1 FROM orders"));
+  assert.ok(route.includes("AND customer_id=? AND total_paise>=?"),
     "Refund approval must verify customer, order and original amount");
+  assert.ok(route.includes("LOWER(status)='delivered'"));
+  assert.ok(route.includes("LOWER(payment_status) IN ('paid','verified','completed')"));
+  assert.ok(route.includes("LOWER(payment_status)='cod'"));
+  assert.ok(route.includes("LOWER(status)='cancelled' AND LOWER(payment_status) IN ('paid','verified','completed')"));
   assert.ok(route.includes("existing.path<>?"));
   assert.ok(route.includes(")='APPROVED'"), "An already approved refund for the same order must block approval");
   assert.ok(route.includes("wt.reference_type='CUSTOMER_REFUND'"),
