@@ -6539,7 +6539,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
         const key=String(o.batch_group_id||o.id);
         if(!groups.has(key)){
           const siblings=await env.DB.prepare(`
-            SELECT id,rider_id,status,batch_group_id,rider_accepted_at,pickup_verified_at
+            SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at,pickup_verified_at
             FROM orders WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
               AND LOWER(status) NOT IN ('cancelled','rejected')
             ORDER BY created_at ASC
