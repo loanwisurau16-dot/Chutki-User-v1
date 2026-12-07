@@ -37,6 +37,10 @@ jobs:
         run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
       - name: Customer refund idempotency and wallet-credit regression tests
         run: node --test cloudflare-worker/tests/customer-refund-idempotency.test.mjs
+      - name: Global Store/Rider payout reference and terminal-state regression tests
+        run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs
+      - name: Verify global payout reference migration exists
+        run: grep -q "CREATE TABLE IF NOT EXISTS payout_payment_references" cloudflare-worker/migrations/0012_global_payout_payment_references.sql
       - name: Rider email verification regression tests
         run: node --test cloudflare-worker/tests/rider-email-verification.test.mjs
       - name: Verify Rider lifetime finance indexes
