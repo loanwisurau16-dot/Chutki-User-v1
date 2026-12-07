@@ -85,6 +85,7 @@ UPDATE orders
 SET payment_status='paid'
 WHERE rider_id=?
   AND LOWER(status)='delivered'
+  AND LOWER(COALESCE(payment_status,''))<>'refunded'
   AND """ + COD + """
   AND total_paise<=COALESCE((
     SELECT SUM(all_alloc.amount_paise)
@@ -207,6 +208,31 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
             "INSERT INTO rider_cod_settlements VALUES('new-pending','rider-1',30000,'pending')"
         )
         self.assertEqual(remaining_cod_paise(db, "rider-1"), 20000)
+
+    def test_refunded_cod_order_never_reenters_store_payable_after_later_cash_handover(self):
+        db = create_db()
+        db.execute(
+            "INSERT INTO orders VALUES('refunded-cod','rider-1',60000,'delivered','refunded','COD','2026-12-01T10:00:00Z')"
+        )
+        db.execute(
+            "INSERT INTO rider_cod_settlements VALUES('partial-before-refund','rider-1',25000,'verified')"
+        )
+        # Preserve an earlier partial handover allocation, then refund the order.
+        db.execute(
+            "INSERT INTO rider_cod_settlement_allocations VALUES('alloc-1','partial-before-refund','refunded-cod',25000,'now')"
+        )
+        db.execute(
+            "INSERT INTO rider_cod_settlements VALUES('final-handover','rider-1',35000,'pending')"
+        )
+        verify_and_allocate(db, "final-handover")
+        self.assertEqual(
+            db.execute("SELECT SUM(amount_paise) FROM rider_cod_settlement_allocations WHERE order_id='refunded-cod'").fetchone()[0],
+            60000,
+        )
+        self.assertEqual(
+            db.execute("SELECT payment_status FROM orders WHERE id='refunded-cod'").fetchone()[0],
+            "refunded",
+        )
 
     def test_legacy_verified_settlement_without_order_allocations_is_reserved_once(self):
         db = create_db()
