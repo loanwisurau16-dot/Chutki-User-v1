@@ -50,6 +50,7 @@ test("Store payout POST route enforces the Admin-owned limits server-side", () =
   assert.ok(route.includes("amountPaise < payoutLimits.minPayoutPaise"));
   assert.ok(route.includes("amountPaise > payoutLimits.maxPayoutPaise"));
   assert.ok(route.includes('code:"STORE_PAYOUT_LIMIT"'));
-  assert.ok(route.includes("getStoreUnpaidBalancePaise") === false,
-    "Store self-request uses its own atomic D1 balance guard; no client balance trust");
+  assert.ok(route.includes("WHERE ? <="), "Store payout request must keep the server-side available-balance guard");
+  assert.ok(route.includes("UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')"),
+    "Existing payout reservations must reduce the next request's available balance");
 });
