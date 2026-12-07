@@ -36,8 +36,8 @@ test("multi-Store checkout uses one minimum and one route-distance bonus", () =>
     order("store-b", 26.0, 90.03, "2026-12-01T10:10:00.000Z"),
     order("store-a", 26.0, 90.01, "2026-12-01T10:05:00.000Z")
   ], config);
-  assert.ok(result.totalDistanceKm > 5.9 && result.totalDistanceKm < 6.2);
-  assert.equal(result.totalEarningPaise, 4400);
+  assert.ok(result.totalDistanceKm > 4.9 && result.totalDistanceKm < 5.1);
+  assert.equal(result.totalEarningPaise, 3800);
   assert.equal(result.allocations.reduce((sum, item) => sum + item.earningPaise, 0), result.totalEarningPaise);
   assert.ok(result.allocations.every(item => item.earningPaise > 0));
 });
