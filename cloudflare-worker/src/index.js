@@ -1174,6 +1174,71 @@ async function getRiderEarningConfig(env) {
 
 // Rider payout and COD limits come from the same explicitly published Admin settings
 // projection as the Rider app. Safe defaults match the current Kotlin AdminSettings model.
+async function getStoreUnpaidBalancePaise(env, storeId) {
+  const settingsRow = await env.DB.prepare(
+    "SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1"
+  ).first();
+  let settings = {};
+  try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+  const fallbackValue = Number(settings.commissionPercent ?? 5);
+  const fallbackRate = Number.isFinite(fallbackValue) && fallbackValue >= 0 && fallbackValue <= 100
+    ? fallbackValue : 5;
+  const history = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
+    .map(item => ({
+      effectiveAt: Number(item?.effectiveAt),
+      commissionPercent: Number(item?.commissionPercent)
+    }))
+    .filter(item => Number.isFinite(item.effectiveAt) && item.effectiveAt >= 0 &&
+      Number.isFinite(item.commissionPercent) && item.commissionPercent >= 0 &&
+      item.commissionPercent <= 100)
+    .sort((a,b) => a.effectiveAt - b.effectiveAt)
+    .filter((item,index,all) => index === all.findIndex(x => x.effectiveAt === item.effectiveAt));
+
+  const orders = await env.DB.prepare(`
+    SELECT created_at,subtotal_paise,discount_paise
+    FROM orders
+    WHERE store_id=? AND LOWER(status)='delivered'
+      AND LOWER(payment_status) IN ('paid','verified','completed')
+  `).bind(storeId).all();
+  let grossSalesPaise = 0;
+  let commissionPaise = 0;
+  let orderCount = 0;
+  for (const order of orders.results || []) {
+    const gross = Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0));
+    const createdAt = Date.parse(String(order.created_at || ""));
+    let rate = fallbackRate;
+    if (Number.isFinite(createdAt)) {
+      for (const item of history) {
+        if (item.effectiveAt <= createdAt) rate = item.commissionPercent;
+        else break;
+      }
+    }
+    grossSalesPaise += gross;
+    commissionPaise += Math.round(gross * rate / 100);
+    orderCount += 1;
+  }
+
+  const payout = await env.DB.prepare(`
+    SELECT
+      COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS paid_paise,
+      COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PROCESSING') THEN amount_paise ELSE 0 END),0) AS reserved_paise
+    FROM store_payouts WHERE store_id=?
+  `).bind(storeId).first();
+  const netStoreSharePaise = Math.max(0, grossSalesPaise - commissionPaise);
+  const paidPayoutPaise = Number(payout?.paid_paise || 0);
+  const reservedPayoutPaise = Number(payout?.reserved_paise || 0);
+  return {
+    storeId,
+    orderCount,
+    grossSalesPaise,
+    commissionPaise,
+    netStoreSharePaise,
+    paidPayoutPaise,
+    reservedPayoutPaise,
+    unpaidBalancePaise: Math.max(0, netStoreSharePaise - paidPayoutPaise - reservedPayoutPaise)
+  };
+}
+
 async function getRiderPaymentLimits(env) {
   const keys = ["minRiderPayout", "maxRiderPayout", "minRiderCodDeposit", "maxRiderCodDeposit"];
   const placeholders = keys.map(() => "?").join(",");
@@ -6164,6 +6229,60 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
     const rider = result[buckets.length]?.results?.[0] || {};
     const stores = result[buckets.length+1]?.results?.[0] || {};
     const riders = result[buckets.length+2]?.results?.[0] || {};
+
+    // Store payout balances must use the complete D1 ledger, not the Admin UI's
+    // latest-100-orders projection. Keep historical per-order commission rates
+    // and rounding identical to the platform financial summary above.
+    const storeLedger = new Map();
+    for (const bucket of buckets) {
+      let where = "LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')";
+      const params = [bucket.rate];
+      if (bucket.from) { where += " AND datetime(created_at)>=datetime(?)"; params.push(bucket.from); }
+      if (bucket.to) { where += " AND datetime(created_at)<datetime(?)"; params.push(bucket.to); }
+      const rows = await env.DB.prepare(`
+        SELECT store_id,COUNT(*) AS order_count,
+          COALESCE(SUM(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))),0) AS gross_sales_paise,
+          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?,0)),0) AS commission_paise
+        FROM orders WHERE ${where}
+        GROUP BY store_id
+      `).bind(...params).all();
+      for (const row of rows.results || []) {
+        const key = String(row.store_id || "");
+        if (!key) continue;
+        const current = storeLedger.get(key) || { storeId:key, orderCount:0, grossSalesPaise:0, commissionPaise:0 };
+        current.orderCount += Number(row.order_count || 0);
+        current.grossSalesPaise += Number(row.gross_sales_paise || 0);
+        current.commissionPaise += Number(row.commission_paise || 0);
+        storeLedger.set(key,current);
+      }
+    }
+    const storePayoutRows = await env.DB.prepare(`
+      SELECT store_id,
+        COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS paid_paise,
+        COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PROCESSING') THEN amount_paise ELSE 0 END),0) AS reserved_paise
+      FROM store_payouts GROUP BY store_id
+    `).all();
+    for (const row of storePayoutRows.results || []) {
+      const key = String(row.store_id || "");
+      if (!key) continue;
+      const current = storeLedger.get(key) || { storeId:key, orderCount:0, grossSalesPaise:0, commissionPaise:0 };
+      current.paidPayoutPaise = Number(row.paid_paise || 0);
+      current.reservedPayoutPaise = Number(row.reserved_paise || 0);
+      storeLedger.set(key,current);
+    }
+    const storeBreakdown = [...storeLedger.values()].map(store => {
+      const netStoreSharePaise = Math.max(0, Number(store.grossSalesPaise || 0) - Number(store.commissionPaise || 0));
+      const paidPayoutPaise = Number(store.paidPayoutPaise || 0);
+      const reservedPayoutPaise = Number(store.reservedPayoutPaise || 0);
+      return {
+        ...store,
+        netStoreSharePaise,
+        paidPayoutPaise,
+        reservedPayoutPaise,
+        unpaidBalancePaise: Math.max(0, netStoreSharePaise - paidPayoutPaise - reservedPayoutPaise)
+      };
+    }).sort((a,b) => String(a.storeId).localeCompare(String(b.storeId)));
+
     const riderDeliveryCostPaise = Number(rider.rider_earning_paise || 0);
     const riderTipLiabilityPaise = totals.riderTipsPaise;
     const platformContributionPaise = totals.commissionPaise + totals.deliveryFeePaise +
@@ -6173,6 +6292,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       success:true,
       basis:"DELIVERED_ORDERS_WITH_SETTLED_PAYMENT",
       commissionRateSource:"admin/settings.commissionHistory",
+      storeBreakdown,
       totals:{
         ...totals,
         riderDeliveryCostPaise,
@@ -7434,13 +7554,46 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         }
         if (b.action === "store-payout-create") {
           const sid=id(b.storeId),amount=Math.round(Number(b.amount)*100),ref=note(b.reference);
-          if(!sid||!Number.isSafeInteger(amount)||amount<=0) return response({success:false,message:"Invalid store payout"},400);
+          const mode=String(b.mode||"UPI").toUpperCase();
+          if(!sid||!Number.isSafeInteger(amount)||amount<=0||!["UPI","CASH","BANK"].includes(mode)) {
+            return response({success:false,message:"Invalid store payout"},400);
+          }
+          if(mode==="UPI"&&!/^\d{12}$/.test(ref)) {
+            return response({success:false,message:"A valid 12-digit UPI reference is required for a Store payout"},400);
+          }
+          const store=await env.DB.prepare("SELECT id FROM stores WHERE id=? LIMIT 1").bind(sid).first();
+          if(!store) return response({success:false,message:"Store not found"},404);
+          const duplicateReference=await env.DB.prepare(
+            "SELECT id FROM store_payouts WHERE lower(payment_reference)=lower(?) AND UPPER(status)='PAID' AND payment_reference<>'' LIMIT 1"
+          ).bind(ref).first();
+          if(duplicateReference) return response({success:false,message:"This payment reference has already been recorded for a Store payout"},409);
+
+          // Never trust the Admin browser's amount calculation. Recompute the
+          // lifetime payable amount from all settled D1 orders and all payout
+          // reservations, including historical per-order commission rates.
+          const ledger=await getStoreUnpaidBalancePaise(env,sid);
+          if(amount>ledger.unpaidBalancePaise) {
+            return response({
+              success:false,
+              code:"STORE_PAYOUT_EXCEEDS_BALANCE",
+              message:"Payout exceeds the Store's available unpaid balance. Refresh the Store panel and verify pending payouts.",
+              availablePaise:ledger.unpaidBalancePaise
+            },409);
+          }
+
           const pid=crypto.randomUUID();
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO store_payouts(id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at) VALUES(?, ?, ?, 'PAID', ?, ?, ?, ?, ?, ?, ?)").bind(pid,sid,amount,ref,String(b.mode||"UPI"),note(b.adminNote),actor.id,now,now,now),
-            audit("STORE_PAYOUT_CREATED","store_payout",pid,{storeId:sid,amount_paise:amount})
-          ]);
-          return response({success:true,payoutId:pid});
+          try {
+            await env.DB.batch([
+              env.DB.prepare("INSERT INTO store_payouts(id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,paid_at,created_at,updated_at) VALUES(?, ?, ?, 'PAID', ?, ?, ?, ?, ?, ?, ?)").bind(pid,sid,amount,ref,mode,note(b.adminNote),actor.id,now,now,now),
+              audit("STORE_PAYOUT_CREATED","store_payout",pid,{storeId:sid,amount_paise:amount,ledgerBalancePaise:ledger.unpaidBalancePaise,reference:ref})
+            ]);
+          } catch(error) {
+            if(String(error?.message||error).toLowerCase().includes("unique")) {
+              return response({success:false,message:"This Store payout reference has already been recorded"},409);
+            }
+            throw error;
+          }
+          return response({success:true,payoutId:pid,availableBalanceBeforePaise:ledger.unpaidBalancePaise});
         }
         if (b.action === "payout-update") {
           const kind=String(b.kind||"").toLowerCase(),pid=id(b.payoutId),status=String(b.status||"").toUpperCase(),mode=String(b.mode||"UPI").toUpperCase();
