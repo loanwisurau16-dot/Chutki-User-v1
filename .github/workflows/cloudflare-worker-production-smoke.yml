@@ -1,6 +1,6 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy smoke validation after Paytm API + callback Worker v149; this workflow verifies the deployed production endpoint.
-# Post-deploy validation recheck: Rider finance summary + unreconciled ledger count, Worker v126.
+# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v167 and later.
+# Includes current Admin full-ledger and checkout-group sync route protection checks.
 
 on:
   push:
@@ -54,7 +54,9 @@ jobs:
             /api/admin/rider-sos \
             /api/admin/rider-security-logs \
             /api/admin/rider-earnings \
-            /api/admin/riders; do
+            /api/admin/riders \
+            /api/admin/orders?limit=1 \
+            /api/admin/financial-summary; do
             status="$(curl --silent --show-error --max-time 20 \
               --output /tmp/admin-route-response.json \
               --write-out "%{http_code}" \
