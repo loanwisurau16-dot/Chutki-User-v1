@@ -35,6 +35,10 @@ jobs:
         run: node --test cloudflare-worker/tests/admin-rider-cod-ledger.test.mjs
       - name: Encrypted pickup code and Store arrival regression tests
         run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
+      - name: Gateway attempt idempotency and partial checkout guard tests
+        run: node --test cloudflare-worker/tests/payment-attempt-idempotency.test.mjs
+      - name: Verify active gateway attempt unique index migration
+        run: grep -q "idx_payments_one_active_gateway_attempt" cloudflare-worker/migrations/0014_unique_active_gateway_attempt.sql
       - name: Customer refund idempotency and wallet-credit regression tests
         run: node --test cloudflare-worker/tests/customer-refund-idempotency.test.mjs
       - name: FIFO Rider COD settlement and Store payable allocation regression tests
