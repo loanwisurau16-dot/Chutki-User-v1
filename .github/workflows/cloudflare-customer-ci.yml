@@ -27,6 +27,8 @@ jobs:
         run: node --check cloudflare-worker/src/index.js
       - name: Automatic Rider dispatch regression tests
         run: node --test cloudflare-worker/tests/auto-rider-dispatch.test.mjs
+      - name: Rider first-sync N+1 query regression test
+        run: node --test cloudflare-worker/tests/rider-sync-startup-performance.test.mjs
       - name: Whole-checkout Rider acceptance regression tests
         run: node --test cloudflare-worker/tests/rider-accept-checkout-group.test.mjs
       - name: Checkout-group metadata contract tests for Rider, Store and Admin
