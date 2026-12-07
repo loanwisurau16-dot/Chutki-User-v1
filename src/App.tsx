@@ -258,6 +258,9 @@ export default function App() {
   );
   const cartItemsRef = useRef<CartItem[]>(cartItems);
   cartItemsRef.current = cartItems;
+  const activeTabRef = useRef<TabKey>(activeTab);
+  activeTabRef.current = activeTab;
+  const lastCustomerSyncAtRef = useRef(0);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -613,10 +616,18 @@ export default function App() {
     if (!currentUser?.uid) return;
     let cancelled = false;
     let inFlight = false;
-    const syncCustomer = async () => {
+    lastCustomerSyncAtRef.current = 0;
+    const syncCustomer = async (force = false) => {
       // Do not repeatedly download the full customer bootstrap while hidden/offline.
       // A visibility/online event below performs the refresh as soon as the app resumes.
       if (inFlight || cancelled || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const activeTabNow = activeTabRef.current;
+      const minRefreshIntervalMs = activeTabNow === 'orders' || activeTabNow === 'wallet'
+        ? 15_000
+        : 30_000;
+      const now = Date.now();
+      if (!force && now - lastCustomerSyncAtRef.current < minRefreshIntervalMs) return;
+      lastCustomerSyncAtRef.current = now;
       inFlight = true;
       try {
         const snapshot = await getCustomerBootstrap();
@@ -697,10 +708,10 @@ export default function App() {
       }
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') void syncCustomer();
+      if (document.visibilityState === 'visible') void syncCustomer(true);
     };
-    const onOnline = () => void syncCustomer();
-    void syncCustomer();
+    const onOnline = () => void syncCustomer(true);
+    void syncCustomer(true);
     const timer = window.setInterval(() => void syncCustomer(), 15000);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', onOnline);
