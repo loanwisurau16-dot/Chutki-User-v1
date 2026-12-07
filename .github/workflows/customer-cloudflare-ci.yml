@@ -7,6 +7,7 @@ on:
       - "src/**"
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/tests/**"
+      - "cloudflare-worker/tests/**"
       - "package.json"
       - "vite.config.ts"
       - "tsconfig.json"
@@ -76,6 +77,8 @@ jobs:
         run: python3 cloudflare-worker/tests/test_admin_rider_compliance.py
       - name: Test checkout quantity and multi-Store accounting helpers
         run: node --test cloudflare-worker/tests/checkout-math.test.mjs
+      - name: Test grouped Rider assignment, pass and suspension safeguards
+        run: node --test cloudflare-worker/tests/checkout-group-rider-assignment.test.mjs
 
       - name: Verify manual UPI cashback is held until Admin verification
         run: |
