@@ -1248,7 +1248,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
     FROM orders o
     WHERE o.rider_id=?
       AND LOWER(o.status)='delivered'
-      AND LOWER(COALESCE(o.payment_status,''))='cod'
+      AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
       AND o.total_paise > COALESCE((
         SELECT SUM(a.amount_paise)
         FROM rider_cod_settlement_allocations a
@@ -1278,7 +1278,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
       FROM orders o
       JOIN rider_cod_settlements s ON s.id=?
       WHERE o.id=? AND o.rider_id=? AND s.rider_id=? AND LOWER(s.status)='verified'
-        AND LOWER(o.status)='delivered' AND LOWER(COALESCE(o.payment_status,''))='cod'
+        AND LOWER(o.status)='delivered' AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
       GROUP BY o.id,s.id
       HAVING MIN(
         MAX(0,o.total_paise-COALESCE((
