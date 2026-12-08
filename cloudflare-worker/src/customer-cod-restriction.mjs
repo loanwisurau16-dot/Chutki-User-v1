@@ -28,7 +28,7 @@ export function isCustomerCodRestricted(codRestriction, customerProfile, setting
   }
 
   const rawThreshold = Number(settings?.spamAutoBlockThreshold ?? 3);
-  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 0 ? rawThreshold : 3;
+  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 1 ? Math.floor(rawThreshold) : 3;
   const spamScore = Number(customerProfile?.spamScore || 0);
   return settings?.blockCodForFlaggedUsers !== false &&
     Number.isFinite(spamScore) &&
