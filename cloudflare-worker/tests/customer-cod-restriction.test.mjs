@@ -13,6 +13,7 @@ test('automatic profile risk starts a seven-day window and expires without re-bl
   assert.ok(restriction);
   assert.equal(Date.parse(restriction.autoExpiresAt), now + sevenDays);
   assert.equal(restriction.autoRiskScore, 5);
+  assert.equal(restriction.autoProfileScore, 5);
   assert.equal(isCustomerCodRestricted(restriction, flaggedProfile, autoSettings, now, 0), true);
   assert.equal(isCustomerCodRestricted(restriction, flaggedProfile, autoSettings, now + sevenDays, 0), false);
   assert.equal(ensureAutomaticCustomerCodRestriction(restriction, flaggedProfile, 0, autoSettings, now + sevenDays + 1), null);
@@ -23,13 +24,23 @@ test('customer COD cancellation history starts a seven-day window at threshold',
   const restriction = ensureAutomaticCustomerCodRestriction({}, normalProfile, 3, autoSettings, now);
   assert.ok(restriction);
   assert.equal(Date.parse(restriction.autoExpiresAt), now + sevenDays);
+  assert.equal(restriction.autoCancellationCount, 3);
   assert.equal(isCustomerCodRestricted(restriction, normalProfile, autoSettings, now, 3), true);
   assert.equal(isCustomerCodRestricted(restriction, normalProfile, autoSettings, now + sevenDays + 1, 3), false);
 });
 
-test('a new higher risk score can start a fresh seven-day window after expiry', () => {
-  const first = ensureAutomaticCustomerCodRestriction({}, normalProfile, 3, autoSettings, now);
-  const second = ensureAutomaticCustomerCodRestriction(first, normalProfile, 4, autoSettings, now + sevenDays + 1);
+test('a new higher cancellation count renews after expiry even when profile score remains higher', () => {
+  const first = ensureAutomaticCustomerCodRestriction({}, flaggedProfile, 2, autoSettings, now);
+  const second = ensureAutomaticCustomerCodRestriction(first, flaggedProfile, 3, autoSettings, now + sevenDays + 1);
+  assert.ok(second);
+  assert.equal(second.autoProfileScore, 5);
+  assert.equal(second.autoCancellationCount, 3);
+  assert.equal(Date.parse(second.autoExpiresAt), now + sevenDays + 1 + sevenDays);
+});
+
+test('a new higher profile score can start a fresh seven-day window after expiry', () => {
+  const first = ensureAutomaticCustomerCodRestriction({}, { spamScore: 3 }, 0, autoSettings, now);
+  const second = ensureAutomaticCustomerCodRestriction(first, { spamScore: 4 }, 0, autoSettings, now + sevenDays + 1);
   assert.ok(second);
   assert.equal(second.autoRiskScore, 4);
   assert.equal(Date.parse(second.autoExpiresAt), now + sevenDays + 1 + sevenDays);
@@ -46,7 +57,7 @@ test('manual RESTRICT blocks COD regardless of the global automatic switch', () 
 });
 
 test('expired manual RESTRICT falls back to a still-active automatic restriction', () => {
-  const expiredManual = { mode: 'RESTRICT', expiresAt: new Date(now - 1).toISOString(), autoExpiresAt: new Date(now + 60000).toISOString(), autoRiskScore: 3, autoThreshold: 3 };
+  const expiredManual = { mode: 'RESTRICT', expiresAt: new Date(now - 1).toISOString(), autoExpiresAt: new Date(now + 60000).toISOString(), autoRiskScore: 3, autoProfileScore: 0, autoCancellationCount: 3, autoThreshold: 3 };
   assert.equal(isCustomerCodRestricted(expiredManual, normalProfile, autoSettings, now, 3), true);
   assert.equal(isCustomerCodRestricted(expiredManual, normalProfile, autoSettings, now + 60001, 3), false);
 });
@@ -72,4 +83,10 @@ test('live risk score combines profile score and customer cancellations safely',
   assert.equal(resolveCustomerSpamScore({ spamScore: 4 }, 2), 4);
   assert.equal(resolveCustomerSpamScore({}, -2), 0);
   assert.equal(resolveCustomerSpamScore({}, 'invalid'), 0);
+});
+
+test('new automatic risk windows respect the Admin threshold without treating null snapshots as zero', () => {
+  const thresholdZero = ensureAutomaticCustomerCodRestriction({}, normalProfile, 0, { ...autoSettings, spamAutoBlockThreshold: 0 }, now);
+  assert.ok(thresholdZero);
+  assert.equal(thresholdZero.autoThreshold, 0);
 });
