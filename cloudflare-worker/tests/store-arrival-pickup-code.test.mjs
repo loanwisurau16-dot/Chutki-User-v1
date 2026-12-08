@@ -116,3 +116,31 @@ test("Pickup verification repeats assignment, acceptance, Ready and Store arriva
     '"pickup_codes/" + orderId'
   ]) assert.ok(verify.includes(token), "Missing pickup guard: " + token);
 });
+
+
+test("Store order list bulk-loads items instead of issuing one D1 query per order", () => {
+  const start = worker.indexOf("// STORE: VIEW OWN ORDERS");
+  const end = worker.indexOf("// STORE: MARK ORDER READY FOR PICKUP", start);
+  assert.ok(start >= 0 && end > start, "Store order list route missing");
+  const route = worker.slice(start, end);
+  assert.ok(route.includes("const itemBatchSize = 50"), "Order item fetch must use bounded batches");
+  assert.ok(route.includes("WHERE order_id IN (${placeholders})"), "Order item fetch must use one IN query per bounded batch");
+  assert.ok(route.includes("await Promise.all(itemQueries)"), "Item batches should execute concurrently");
+  assert.ok(route.includes("const pickupCodeConcurrency = 8"), "Pickup-code D1 work must have bounded concurrency");
+  assert.ok(route.includes("await Promise.all(orderBatch.map(async order => {"), "Pickup-code work should not run serially per order");
+  assert.ok(route.includes("items: itemsByOrderId.get(order.id) || []"), "Each Store order must retain its own items");
+  assert.ok(route.includes("ensureStorePickupCode(env, order, store.id, authResult.user.id)"), "Existing pickup-code authorization/recovery checks must remain in use");
+});
+
+test("Store /api/auth/me response includes the authoritative Store profile in one request", () => {
+  const start = worker.indexOf('url.pathname === "/api/auth/me"');
+  const end = worker.indexOf("// AUTHENTICATED SESSION REFRESH", start);
+  assert.ok(start >= 0 && end > start, "Authenticated profile route missing");
+  const route = worker.slice(start, end);
+  assert.ok(route.includes('String(authResult.user.role || "").toLowerCase() === "store"'));
+  assert.ok(route.includes("payload.store = {"));
+  assert.ok(route.includes("FROM stores"));
+  assert.ok(route.includes('"store/" + store.id + "/profile_settings'));
+  assert.ok(route.includes("store_discount_percent"));
+  assert.ok(route.includes("store_discount_min_order"));
+});
