@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { AppLauncher } from '@capacitor/app-launcher';
 import type { CartItem, GroupedOrder, OrderRecord, Store } from '../types/bazar';
 import {
   buildShareCartUrl,
@@ -13,6 +15,45 @@ import {
   validateUpiUtr,
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
+
+type PaymentToast = (msg: string, type?: 'success' | 'danger' | 'info') => void;
+
+/**
+ * Launches a UPI URI through Android's ACTION_VIEW via Capacitor AppLauncher.
+ * Never treats the OS launch result as proof that money was transferred.
+ */
+async function openUpiPaymentApp(uri: string, showToast: PaymentToast): Promise<void> {
+  if (!/^upi:\/\/pay\?/i.test(uri)) {
+    showToast('UPI payment link is invalid. Please scan the QR code or contact Admin.', 'danger');
+    return;
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const result = await AppLauncher.openUrl({ url: uri });
+      if (result.completed) {
+        showToast(
+          'UPI app opened. Complete the payment there, then return to Chutki and submit your UTR.',
+          'info'
+        );
+      } else {
+        showToast('No UPI app opened this request. Please scan the QR code instead.', 'danger');
+      }
+    } catch {
+      showToast(
+        'Could not open a UPI app. Please install/update a UPI app or scan the QR code.',
+        'danger'
+      );
+    }
+    return;
+  }
+
+  try {
+    window.location.assign(uri);
+  } catch {
+    showToast('Could not open the UPI link. Please scan the QR code instead.', 'danger');
+  }
+}
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -138,6 +179,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [cardCvv, setCardCvv] = useState('');
   const [isSharePanelOpen, setIsSharePanelOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [isOpeningUpiApp, setIsOpeningUpiApp] = useState(false);
 
   const wasOpenRef = useRef(false);
 
@@ -291,6 +333,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     payeeName: 'Chutki',
     amount: summary.netPayable,
   });
+
+  const handleOpenUpiApp = async () => {
+    if (!verifiedUpiString || isOpeningUpiApp) return;
+    setIsOpeningUpiApp(true);
+    try {
+      await openUpiPaymentApp(verifiedUpiString, showToast);
+    } finally {
+      setIsOpeningUpiApp(false);
+    }
+  };
   const checkoutUtrCheck =
     utr.trim().length > 0 ? validateUpiUtr(utr, usedUtrs) : null;
   const hasAnyCardInput =
@@ -1026,15 +1078,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   }}
                   alt="UPI QR"
                 />
-                <a
-                  href={verifiedUpiString}
+                <button
+                  type="button"
                   id="upi-open-app-link"
                   className="btn btn-primary btn-sm"
                   style={{ width: '100%', marginBottom: '8px' }}
+                  disabled={isOpeningUpiApp}
+                  onClick={() => void handleOpenUpiApp()}
                 >
-                  <i className="fa-solid fa-mobile-screen-button" /> Open UPI App
-                  (GPay / PhonePe / Paytm)
-                </a>
+                  <i className="fa-solid fa-mobile-screen-button" />{' '}
+                  {isOpeningUpiApp ? 'Opening UPI App…' : 'Open UPI App (GPay / PhonePe / Paytm)'}
+                </button>
               </>
             ) : (
               <div className="utr-security-warning" role="alert" style={{ margin: '8px 0' }}>
@@ -1400,6 +1454,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
   const [amt, setAmt] = useState(String(minDeposit));
   const [utr, setUtr] = useState('');
   const [screenshotData, setScreenshotData] = useState('');
+  const [isOpeningUpiApp, setIsOpeningUpiApp] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -1419,6 +1474,16 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
   });
   const walletUtrCheck =
     utr.trim().length > 0 ? validateUpiUtr(utr, usedUtrs) : null;
+
+  const handleOpenWalletUpi = async () => {
+    if (!verifiedWalletUpi || isOpeningUpiApp) return;
+    setIsOpeningUpiApp(true);
+    try {
+      await openUpiPaymentApp(verifiedWalletUpi, showToast);
+    } finally {
+      setIsOpeningUpiApp(false);
+    }
+  };
 
   return (
     <div id="wallet-deposit-modal" className="sheet-backdrop" onClick={onClose}>
@@ -1477,14 +1542,16 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
                 }}
                 alt="UPI QR"
               />
-              <a
+              <button
+                type="button"
                 id="wallet-dep-upi-link"
-                href={verifiedWalletUpi}
                 className="btn btn-primary btn-sm"
                 style={{ width: '100%', marginBottom: '8px' }}
+                disabled={isOpeningUpiApp}
+                onClick={() => void handleOpenWalletUpi()}
               >
-                📲 Open UPI App & Pay
-              </a>
+                {isOpeningUpiApp ? 'Opening UPI App…' : '📲 Open UPI App & Pay'}
+              </button>
             </>
           ) : (
             <div className="utr-security-warning" role="alert" style={{ marginBottom: '8px' }}>
