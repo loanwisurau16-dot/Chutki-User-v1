@@ -30,7 +30,7 @@ export function ensureAutomaticCustomerCodRestriction(codRestriction, customerPr
   const riskScore = resolveCustomerSpamScore(customerProfile, customerCancelledCodCount);
   if (riskScore < threshold) return null;
   const currentAutoExpiry = expiryTimestamp(current.autoExpiresAt);
-  if (Number.isFinite(currentAutoExpiry) && currentAutoExpiry > now) return null;
+  const automaticWindowActive = Number.isFinite(currentAutoExpiry) && currentAutoExpiry > now;
   const previousRiskScore = Number(current.autoRiskScore);
   const previousProfileScore = Number(current.autoProfileScore);
   const previousCancellationCount = Number(current.autoCancellationCount);
@@ -54,6 +54,21 @@ export function ensureAutomaticCustomerCodRestriction(codRestriction, customerPr
   );
   if (hasPreviousSnapshot && !newRiskEvent && threshold === previousThreshold) return null;
   if (hasPreviousSnapshot && threshold !== previousThreshold && !newRiskEvent && riskScore < threshold) return null;
+
+  // A new risk event during an active window is recorded but must not extend
+  // the current seven-day expiry. It cannot trigger a second window immediately
+  // after expiry unless a still newer risk event occurs after that expiry.
+  if (automaticWindowActive) {
+    return {
+      ...current,
+      autoRiskScore: riskScore,
+      autoProfileScore: profileScore,
+      autoCancellationCount: cancellationCount,
+      autoThreshold: threshold,
+      autoLastObservedAt: now
+    };
+  }
+
   return {
     ...current,
     mode: "AUTO",
