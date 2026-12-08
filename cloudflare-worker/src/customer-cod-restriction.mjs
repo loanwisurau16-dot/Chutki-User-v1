@@ -1,3 +1,6 @@
+const AUTO_COD_RESTRICTION_DAYS = 7;
+const AUTO_COD_RESTRICTION_MS = AUTO_COD_RESTRICTION_DAYS * 24 * 60 * 60 * 1000;
+
 function expiryTimestamp(value) {
   if (value === null || value === undefined || value === "") return null;
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -8,39 +11,65 @@ function expiryTimestamp(value) {
 }
 
 /**
- * Resolve a customer's effective COD eligibility.
- * Per-customer Admin modes override the global spam-score rule:
- * - RESTRICT: force COD off until the expiry (or permanently when no expiry).
- * - ALLOW: let this customer use COD even when the automated spam rule flags them.
- * - AUTO/missing: follow the Admin-configured spam-score rule.
- *
- * This never overrides the global allowCod switch or the per-order COD amount cap.
+ * Start an automatic seven-day COD restriction when the Admin risk threshold
+ * is first reached or the risk score rises after an earlier window expires.
+ * A stored risk snapshot prevents old history from renewing the restriction
+ * forever. Manual RESTRICT and ALLOW always take precedence.
  */
-export function isCustomerCodRestricted(codRestriction, customerProfile, settings, now = Date.now()) {
-  const mode = String(codRestriction?.mode || "AUTO").trim().toUpperCase();
-
-  if (mode === "ALLOW") return false;
-
+export function ensureAutomaticCustomerCodRestriction(codRestriction, customerProfile, customerCancelledCodCount, settings, now = Date.now()) {
+  const current = codRestriction && typeof codRestriction === "object" ? codRestriction : {};
+  const mode = String(current.mode || "AUTO").trim().toUpperCase();
+  if (mode === "ALLOW") return null;
   if (mode === "RESTRICT") {
-    const expiry = expiryTimestamp(codRestriction?.expiresAt);
-    if (expiry === null || !Number.isFinite(expiry) || expiry > now) return true;
-    // A timed manual restriction has expired; the automated rule takes over again.
+    const manualExpiry = expiryTimestamp(current.expiresAt);
+    if (manualExpiry === null || !Number.isFinite(manualExpiry) || manualExpiry > now) return null;
   }
-
+  if (settings?.blockCodForFlaggedUsers === false) return null;
   const rawThreshold = Number(settings?.spamAutoBlockThreshold ?? 3);
   const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 0 ? rawThreshold : 3;
-  const spamScore = Number(customerProfile?.spamScore || 0);
-  return settings?.blockCodForFlaggedUsers !== false &&
-    Number.isFinite(spamScore) &&
-    spamScore >= threshold;
+  const riskScore = resolveCustomerSpamScore(customerProfile, customerCancelledCodCount);
+  if (riskScore < threshold) return null;
+  const currentAutoExpiry = expiryTimestamp(current.autoExpiresAt);
+  if (Number.isFinite(currentAutoExpiry) && currentAutoExpiry > now) return null;
+  const previousRiskScore = Number(current.autoRiskScore);
+  const previousThreshold = Number(current.autoThreshold);
+  const hasPreviousSnapshot = Number.isFinite(previousRiskScore) && Number.isFinite(previousThreshold);
+  if (hasPreviousSnapshot && riskScore <= previousRiskScore && threshold === previousThreshold) return null;
+  return {
+    ...current,
+    mode: "AUTO",
+    reason: "",
+    note: "",
+    expiresAt: null,
+    autoExpiresAt: new Date(now + AUTO_COD_RESTRICTION_MS).toISOString(),
+    autoRestrictedAt: now,
+    autoRiskScore: riskScore,
+    autoThreshold: threshold,
+    autoReason: `Risk score ${riskScore} reached the Admin threshold (${threshold}); automatic COD restriction lasts ${AUTO_COD_RESTRICTION_DAYS} days`
+  };
 }
 
-
 /**
- * Use the stored Admin profile score when present, while ensuring the live,
- * verifiable customer-cancelled COD history is never silently ignored.
- * Only customer-initiated COD cancellations are included by the caller.
+ * Manual restrictions are independent of the global automatic-rule switch.
+ * Automatic risk blocks are effective only while their stored seven-day
+ * expiry is active; ALLOW overrides both modes.
  */
+export function isCustomerCodRestricted(codRestriction, customerProfile, settings, now = Date.now(), customerCancelledCodCount = 0) {
+  const mode = String(codRestriction?.mode || "AUTO").trim().toUpperCase();
+  if (mode === "ALLOW") return false;
+  if (mode === "RESTRICT") {
+    const manualExpiry = expiryTimestamp(codRestriction?.expiresAt);
+    if (manualExpiry === null || !Number.isFinite(manualExpiry) || manualExpiry > now) return true;
+  }
+  if (settings?.blockCodForFlaggedUsers === false) return false;
+  const rawThreshold = Number(settings?.spamAutoBlockThreshold ?? 3);
+  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 0 ? rawThreshold : 3;
+  const riskScore = resolveCustomerSpamScore(customerProfile, customerCancelledCodCount);
+  const automaticExpiry = expiryTimestamp(codRestriction?.autoExpiresAt);
+  return Number.isFinite(automaticExpiry) && automaticExpiry > now && riskScore >= threshold;
+}
+
+/** Combine the Admin-maintained profile score and live customer COD history. */
 export function resolveCustomerSpamScore(customerProfile, customerCancelledCodCount) {
   const stored = Number(customerProfile?.spamScore);
   const history = Number(customerCancelledCodCount);
