@@ -2706,7 +2706,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [codRow, profileRow, riskRow, settingRows, publicSettingsRow] = await Promise.all([
+        const [codRow, profileRow, riskRows, settingRows, publicSettingsRow] = await Promise.all([
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/cod-restriction").first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare(
