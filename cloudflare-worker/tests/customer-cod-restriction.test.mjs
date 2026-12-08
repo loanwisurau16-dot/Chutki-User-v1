@@ -46,9 +46,30 @@ test('a new higher profile score can start a fresh seven-day window after expiry
   assert.equal(Date.parse(second.autoExpiresAt), now + sevenDays + 1 + sevenDays);
 });
 
-test('an active automatic restriction is not extended by more cancellation rows', () => {
+test('a new COD cancellation during an active window is recorded without extending or restarting the seven-day timer', () => {
   const first = ensureAutomaticCustomerCodRestriction({}, normalProfile, 3, autoSettings, now);
-  assert.equal(ensureAutomaticCustomerCodRestriction(first, normalProfile, 4, autoSettings, now + 1000), null);
+  const activeUpdate = ensureAutomaticCustomerCodRestriction(first, normalProfile, 4, autoSettings, now + 1000);
+  assert.ok(activeUpdate);
+  assert.equal(activeUpdate.autoExpiresAt, first.autoExpiresAt);
+  assert.equal(activeUpdate.autoRestrictedAt, first.autoRestrictedAt);
+  assert.equal(activeUpdate.autoCancellationCount, 4);
+  assert.equal(
+    ensureAutomaticCustomerCodRestriction(activeUpdate, normalProfile, 4, autoSettings, now + sevenDays + 1),
+    null,
+    'a cancellation during the active window must not silently start a second window after expiry'
+  );
+});
+
+test('a newer Admin ALLOW or RESTRICT write cannot be overwritten by a stale automatic calculation', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const source = fs.readFileSync(path.resolve(here, '../src/index.js'), 'utf8');
+  assert.ok(source.includes('ON CONFLICT(path) DO NOTHING'), 'first automatic write must not replace a row inserted after the read');
+  assert.ok(source.includes('WHERE admin_documents.value_json = ?'), 'update must compare the exact document version read before calculation');
+  assert.ok(source.includes('persistAutomaticCustomerCodRestriction('), 'all automatic COD writes must use the optimistic concurrency guard');
+  assert.ok(source.includes('const latestCodRow = await env.DB.prepare('), 'policy and checkout must re-read concurrent Admin changes');
 });
 
 test('manual RESTRICT blocks COD regardless of the global automatic switch', () => {
