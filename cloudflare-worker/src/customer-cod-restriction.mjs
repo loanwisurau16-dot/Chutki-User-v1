@@ -32,9 +32,28 @@ export function ensureAutomaticCustomerCodRestriction(codRestriction, customerPr
   const currentAutoExpiry = expiryTimestamp(current.autoExpiresAt);
   if (Number.isFinite(currentAutoExpiry) && currentAutoExpiry > now) return null;
   const previousRiskScore = Number(current.autoRiskScore);
+  const previousProfileScore = Number(current.autoProfileScore);
+  const previousCancellationCount = Number(current.autoCancellationCount);
   const previousThreshold = Number(current.autoThreshold);
-  const hasPreviousSnapshot = Number.isFinite(previousRiskScore) && Number.isFinite(previousThreshold);
-  if (hasPreviousSnapshot && riskScore <= previousRiskScore && threshold === previousThreshold) return null;
+  const hasPreviousSnapshot =
+    current.autoRiskScore !== null && current.autoRiskScore !== undefined &&
+    current.autoProfileScore !== null && current.autoProfileScore !== undefined &&
+    current.autoCancellationCount !== null && current.autoCancellationCount !== undefined &&
+    current.autoThreshold !== null && current.autoThreshold !== undefined &&
+    Number.isFinite(previousRiskScore) &&
+    Number.isFinite(previousProfileScore) &&
+    Number.isFinite(previousCancellationCount) &&
+    Number.isFinite(previousThreshold);
+  const profileScore = Math.max(0, Number(customerProfile?.spamScore) || 0);
+  const cancellationCount = Number.isFinite(Number(customerCancelledCodCount))
+    ? Math.max(0, Math.floor(Number(customerCancelledCodCount)))
+    : 0;
+  const newRiskEvent = hasPreviousSnapshot && (
+    profileScore > previousProfileScore ||
+    cancellationCount > previousCancellationCount
+  );
+  if (hasPreviousSnapshot && !newRiskEvent && threshold === previousThreshold) return null;
+  if (hasPreviousSnapshot && threshold !== previousThreshold && !newRiskEvent && riskScore < threshold) return null;
   return {
     ...current,
     mode: "AUTO",
@@ -44,6 +63,8 @@ export function ensureAutomaticCustomerCodRestriction(codRestriction, customerPr
     autoExpiresAt: new Date(now + AUTO_COD_RESTRICTION_MS).toISOString(),
     autoRestrictedAt: now,
     autoRiskScore: riskScore,
+    autoProfileScore: profileScore,
+    autoCancellationCount: cancellationCount,
     autoThreshold: threshold,
     autoReason: `Risk score ${riskScore} reached the Admin threshold (${threshold}); automatic COD restriction lasts ${AUTO_COD_RESTRICTION_DAYS} days`
   };
