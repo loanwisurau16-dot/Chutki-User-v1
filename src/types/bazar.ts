@@ -73,6 +73,7 @@ export interface CustomerProfile {
   totalCashbackEarned?: number;
   blocked?: boolean;
   spamScore?: number;
+  codRestrictionMode?: 'AUTO' | 'RESTRICT' | 'ALLOW';
   codBlockedUntil?: number;
   isAdmin?: boolean;
   createdAt?: number;

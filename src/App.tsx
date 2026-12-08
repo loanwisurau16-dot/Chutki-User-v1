@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getPublicCatalog, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerCodPolicy, getPublicCatalog, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -1778,17 +1778,36 @@ export default function App() {
       }
     }
 
+    // Fetch the live Admin COD override immediately before each COD checkout.
+    // Do not rely on a stale profile/bootstrap snapshot when the user has kept the app open.
+    let codPolicy: CustomerCodPolicy | null = null;
+    if (payload.paymentMode === 'COD') {
+      try {
+        codPolicy = await getCustomerCodPolicy();
+      } catch (error) {
+        triggerHaptic('error');
+        showToast(error instanceof Error ? error.message : 'Could not refresh COD permission. Please retry.', 'danger');
+        return;
+      }
+      if (codPolicy.restricted) {
+        triggerHaptic('error');
+        showToast(codPolicy.reason || 'COD is restricted for this account. Please choose UPI or Wallet.', 'danger');
+        return;
+      }
+    }
+
     const fraudCheck = evaluateOrderFraudShield({
       orders: cachedOrders,
       totalAmount: netPayableTotal,
       paymentMode: payload.paymentMode,
       customerBlocked: customerProfile?.blocked === true,
-      spamScore: customerProfile?.spamScore,
+      spamScore: codPolicy?.spamScore ?? customerProfile?.spamScore,
       strictAntiScamShield,
       codMaxOrderAmount,
       maxActiveOrdersPerUser,
       blockCodForFlaggedUsers,
       spamAutoBlockThreshold,
+      codAdminOverride: codPolicy?.mode === 'ALLOW',
     });
     if (fraudCheck.block && fraudCheck.reason) {
       triggerHaptic('error');

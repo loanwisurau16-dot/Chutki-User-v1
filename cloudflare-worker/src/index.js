@@ -2697,6 +2697,62 @@ export default {
       }
     }
 
+    // CUSTOMER COD POLICY: fresh per-user COD eligibility used by the checkout client.
+    // This is fetched at checkout time so an Admin ALLOW override applies to already-open apps.
+    if (url.pathname === "/api/customer/cod-policy" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      try {
+        const [codRow, profileRow, riskRow, settingRows, publicSettingsRow] = await Promise.all([
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/cod-restriction").first(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/profile").first(),
+          env.DB.prepare(
+            "SELECT COUNT(*) AS customer_cancelled_cod_count FROM orders " +
+            "WHERE customer_id=? AND upper(status)='CANCELLED' " +
+            "AND upper(COALESCE(cancelled_by,''))='CUSTOMER' " +
+            "AND lower(COALESCE(payment_method,'')) IN ('cod','cash')"
+          ).bind(uid).first(),
+          env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first()
+        ]);
+        let codRestriction = {}, customerProfile = {}, publicSettings = {};
+        try { codRestriction = codRow?.value_json ? JSON.parse(codRow.value_json) : {}; } catch {}
+        try { customerProfile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {}; } catch {}
+        try { publicSettings = publicSettingsRow?.value_json ? JSON.parse(publicSettingsRow.value_json) : {}; } catch {}
+        const settings = {};
+        for (const row of settingRows.results || []) {
+          try { settings[row.key] = JSON.parse(row.value); } catch { settings[row.key] = row.value; }
+        }
+        Object.assign(settings, publicSettings);
+        const customerCancelledCodOrders = Number(riskRow?.customer_cancelled_cod_count || 0);
+        const spamScore = resolveCustomerSpamScore(customerProfile, customerCancelledCodOrders);
+        const mode = ["ALLOW","RESTRICT"].includes(String(codRestriction.mode || "").toUpperCase())
+          ? String(codRestriction.mode).toUpperCase()
+          : "AUTO";
+        const restricted = isCustomerCodRestricted(codRestriction, { ...customerProfile, spamScore }, settings, Date.now());
+        return response({
+          success:true,
+          mode,
+          spamScore,
+          customerCancelledCodOrders,
+          restricted,
+          reason:restricted
+            ? (mode === "RESTRICT"
+              ? String(codRestriction.reason || "COD manually restricted by Admin")
+              : "COD restricted by the automatic customer risk rule")
+            : mode === "ALLOW"
+              ? "COD allowed by Admin override"
+              : "COD is available under automatic rules"
+        });
+      } catch (error) {
+        console.error("customer_cod_policy_failed", { customerId:uid, reason:String(error?.message || "unknown_error").slice(0,100) });
+        return response({success:false,message:"Could not verify the latest COD permission. Please retry checkout."},503);
+      }
+    }
+
     // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
     if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);

@@ -306,9 +306,9 @@ test('evaluateOrderFraudShield stops suspended accounts, active order flooding, 
 
   // COD restricted after 3+ recent COD cancellations, but prepaid UPI allowed!
   const threeCancelledCod = {
-    c1: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', createdAt: now - 10000 },
-    c2: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', createdAt: now - 20000 },
-    c3: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', createdAt: now - 30000 },
+    c1: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 10000 },
+    c2: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 20000 },
+    c3: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 30000 },
   };
   assert.equal(
     evaluateOrderFraudShield({
@@ -325,12 +325,32 @@ test('evaluateOrderFraudShield stops suspended accounts, active order flooding, 
     evaluateOrderFraudShield({
       orders: threeCancelledCod,
       totalAmount: 250,
-      paymentMode: 'UPI',
+      paymentMode: 'COD',
+      blockCodForFlaggedUsers: true,
+      spamAutoBlockThreshold: 3,
+      codAdminOverride: true,
+      now,
+    }).block,
+    false,
+    'Admin ALLOW must bypass only the automatic COD cancellation/score restriction'
+  );
+
+  const adminAndStoreCancelledCod = {
+    a1: { ...threeCancelledCod.c1, cancelledBy: 'ADMIN' },
+    a2: { ...threeCancelledCod.c2, cancelledBy: 'STORE' },
+    a3: { ...threeCancelledCod.c3, cancelledBy: 'ADMIN' },
+  };
+  assert.equal(
+    evaluateOrderFraudShield({
+      orders: adminAndStoreCancelledCod,
+      totalAmount: 250,
+      paymentMode: 'COD',
       blockCodForFlaggedUsers: true,
       spamAutoBlockThreshold: 3,
       now,
     }).block,
-    false
+    false,
+    'Admin/Store cancellations must not create a customer COD penalty'
   );
 
   // Oversized COD blocked (> codMaxOrderAmount), prepaid allowed
@@ -353,6 +373,19 @@ test('evaluateOrderFraudShield stops suspended accounts, active order flooding, 
       now,
     }).block,
     false
+  );
+
+  assert.equal(
+    evaluateOrderFraudShield({
+      orders: {},
+      totalAmount: 4500,
+      paymentMode: 'COD',
+      codMaxOrderAmount: 3000,
+      codAdminOverride: true,
+      now,
+    }).block,
+    true,
+    'Admin ALLOW must not override the global per-order COD amount cap'
   );
 });
 
