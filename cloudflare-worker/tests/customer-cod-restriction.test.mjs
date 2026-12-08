@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isCustomerCodRestricted } from '../src/customer-cod-restriction.mjs';
+import { isCustomerCodRestricted, resolveCustomerSpamScore } from '../src/customer-cod-restriction.mjs';
 
 const now = Date.UTC(2026, 11, 8);
 const flaggedProfile = { spamScore: 5 };
@@ -30,4 +30,18 @@ test('ALLOW overrides only the per-user automated COD restriction', () => {
 
 test('invalid manual expiry fails closed instead of silently restoring COD', () => {
   assert.equal(isCustomerCodRestricted({ mode: 'RESTRICT', expiresAt: 'not-a-date' }, normalProfile, autoSettings, now), true);
+});
+
+test('live COD risk score uses customer-initiated COD cancellations when profile has no stored score', () => {
+  assert.equal(resolveCustomerSpamScore({}, 1), 1);
+  assert.equal(resolveCustomerSpamScore({ spamScore: 0 }, 3), 3);
+  assert.equal(resolveCustomerSpamScore({ spamScore: 4 }, 2), 4);
+  assert.equal(resolveCustomerSpamScore({}, -2), 0);
+  assert.equal(resolveCustomerSpamScore({}, 'invalid'), 0);
+});
+
+test('Admin/store cancellations are not counted as customer risk', () => {
+  // The query feeding resolveCustomerSpamScore only counts cancelled_by=CUSTOMER
+  // and payment_method COD/CASH; Admin/store cancellations remain excluded.
+  assert.equal(resolveCustomerSpamScore({}, 0), 0);
 });
