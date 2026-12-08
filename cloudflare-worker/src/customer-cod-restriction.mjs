@@ -28,7 +28,7 @@ export function isCustomerCodRestricted(codRestriction, customerProfile, setting
   }
 
   const rawThreshold = Number(settings?.spamAutoBlockThreshold ?? 3);
-  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 0 ? rawThreshold : 3;
+  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 1 ? Math.floor(rawThreshold) : 3;
   const spamScore = Number(customerProfile?.spamScore || 0);
   return settings?.blockCodForFlaggedUsers !== false &&
     Number.isFinite(spamScore) &&
@@ -36,15 +36,43 @@ export function isCustomerCodRestricted(codRestriction, customerProfile, setting
 }
 
 
+export const AUTO_COD_RESTRICTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
- * Use the stored Admin profile score when present, while ensuring the live,
- * verifiable customer-cancelled COD history is never silently ignored.
- * Only customer-initiated COD cancellations are included by the caller.
+ * Calculate automatic COD risk using customer-cancelled COD events in a
+ * rolling seven-day window. The automatic restriction expires when enough
+ * qualifying cancellations age out of the window; a new cancellation can
+ * extend the lock only while the configured threshold remains met.
+ *
+ * cancelledAtValues must be epoch milliseconds (the Worker selects updated_at,
+ * which records when a cancellation happened, not when the order was placed).
  */
-export function resolveCustomerSpamScore(customerProfile, customerCancelledCodCount) {
-  const stored = Number(customerProfile?.spamScore);
-  const history = Number(customerCancelledCodCount);
-  const storedScore = Number.isFinite(stored) && stored > 0 ? stored : 0;
-  const historyScore = Number.isFinite(history) && history > 0 ? Math.floor(history) : 0;
-  return Math.max(storedScore, historyScore);
+export function resolveCustomerCodRiskSnapshot(cancelledAtValues, thresholdValue = 3, now = Date.now()) {
+  const rawThreshold = Number(thresholdValue ?? 3);
+  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 1
+    ? Math.floor(rawThreshold)
+    : 3;
+  const windowStart = now - AUTO_COD_RESTRICTION_WINDOW_MS;
+  const recent = (Array.isArray(cancelledAtValues) ? cancelledAtValues : [])
+    .map((value) => Number(value))
+    .filter((timestamp) =>
+      Number.isFinite(timestamp) &&
+      timestamp > windowStart &&
+      timestamp <= now
+    )
+    .sort((a, b) => b - a);
+
+  const customerCancelledCodOrders = recent.length;
+  const automaticRestrictionUntil = customerCancelledCodOrders >= threshold
+    ? recent[threshold - 1] + AUTO_COD_RESTRICTION_WINDOW_MS
+    : null;
+
+  return {
+    threshold,
+    windowDays: 7,
+    customerCancelledCodOrders,
+    spamScore: customerCancelledCodOrders,
+    automaticRestricted: automaticRestrictionUntil !== null && automaticRestrictionUntil > now,
+    automaticRestrictionUntil,
+  };
 }

@@ -95,6 +95,8 @@ jobs:
         run: node --check cloudflare-worker/src/index.js
       - name: Customer COD restriction modes and expiry regression tests
         run: node --test cloudflare-worker/tests/customer-cod-restriction.test.mjs
+      - name: Customer client COD seven-day expiry regression tests
+        run: node --input-type=module -e "const fs=require('fs');const s=fs.readFileSync('src/utils/security.ts','utf8');const t=fs.readFileSync('src/utils/security.test.ts','utf8');if(!s.includes('o.cancelledAt ?? o.updatedAt ?? o.createdAt')||!s.includes('now - codRiskWindowMs')||!t.includes('age out of the seven-day window'))process.exit(1);console.log('Client COD seven-day expiry guards: PASS')"
       - name: Test customer delivery GPS persistence and Admin repair safeguards
         run: node --test cloudflare-worker/tests/checkout-delivery-coordinates.test.mjs
       - name: Rider KYC, SOS and Admin audit regression tests

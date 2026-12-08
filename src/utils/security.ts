@@ -681,13 +681,18 @@ export function evaluateOrderFraudShield(params: {
     };
   }
 
-  const recentCodCancels = allOrders.filter(
-    (o) =>
+  const codRiskWindowMs = 7 * 24 * 3600 * 1000;
+  const recentCodCancels = allOrders.filter((o) => {
+    const cancelledAt = Number(o.cancelledAt ?? o.updatedAt ?? o.createdAt ?? 0);
+    return (
       String(o.paymentMode || '').toUpperCase() === 'COD' &&
       String(o.status || '').toUpperCase().trim() === 'CANCELLED' &&
       String(o.cancelledBy || '').toUpperCase().trim() === 'CUSTOMER' &&
-      now - Number(o.createdAt || 0) <= 7 * 24 * 3600 * 1000
-  ).length;
+      Number.isFinite(cancelledAt) &&
+      cancelledAt > now - codRiskWindowMs &&
+      cancelledAt <= now
+    );
+  }).length;
 
   const threshold = Math.max(1, Number(params.spamAutoBlockThreshold || 3));
   const userSpamScore = Number(params.spamScore || 0);
