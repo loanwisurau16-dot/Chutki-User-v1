@@ -75,6 +75,8 @@ jobs:
 
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Customer COD restriction modes and expiry regression tests
+        run: node --test cloudflare-worker/tests/customer-cod-restriction.test.mjs
       - name: Test customer delivery GPS persistence and Admin repair safeguards
         run: node --test cloudflare-worker/tests/checkout-delivery-coordinates.test.mjs
       - name: Rider KYC, SOS and Admin audit regression tests
