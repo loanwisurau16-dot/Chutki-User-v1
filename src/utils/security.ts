@@ -645,6 +645,7 @@ export function evaluateOrderFraudShield(params: {
   maxActiveOrdersPerUser?: number;
   blockCodForFlaggedUsers?: boolean;
   spamAutoBlockThreshold?: number;
+  codAdminOverride?: boolean;
   now?: number;
 }): OrderFraudShieldResult {
   const now = params.now ?? Date.now();
@@ -684,6 +685,7 @@ export function evaluateOrderFraudShield(params: {
     (o) =>
       String(o.paymentMode || '').toUpperCase() === 'COD' &&
       String(o.status || '').toUpperCase().trim() === 'CANCELLED' &&
+      String(o.cancelledBy || '').toUpperCase().trim() === 'CUSTOMER' &&
       now - Number(o.createdAt || 0) <= 7 * 24 * 3600 * 1000
   ).length;
 
@@ -692,6 +694,7 @@ export function evaluateOrderFraudShield(params: {
 
   if (params.paymentMode === 'COD' && params.strictAntiScamShield !== false) {
     if (
+      params.codAdminOverride !== true &&
       params.blockCodForFlaggedUsers !== false &&
       (userSpamScore >= threshold || recentCodCancels >= threshold)
     ) {
