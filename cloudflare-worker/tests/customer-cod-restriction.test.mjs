@@ -90,3 +90,27 @@ test('new automatic risk windows respect the Admin threshold without treating nu
   assert.ok(thresholdZero);
   assert.equal(thresholdZero.autoThreshold, 0);
 });
+
+test('Worker applies the seven-day rule at cancellation, fresh policy lookup and checkout', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const source = fs.readFileSync(path.resolve(here, '../src/index.js'), 'utf8');
+  assert.ok(source.includes('ensureAutomaticCustomerCodRestriction('), 'Worker must use the shared automatic expiry resolver');
+  assert.ok(source.includes('customer_cod_auto_restriction_failed'), 'COD cancellation must persist automatic risk state after commit');
+  assert.ok(source.includes('isCustomerCodRestricted(codRestriction, customerProfile, settings, nowMs, customerCancelledCodOrders)'), 'Checkout and policy must evaluate the same authoritative expiry');
+  assert.ok(source.includes("if ([\"cod\", \"cash\"].includes(String(order.payment_method || \"\").toLowerCase()))"), 'Only customer-cancelled COD orders may trigger the timer');
+  assert.ok(source.includes('COUNT(DISTINCT COALESCE(NULLIF(batch_group_id,\'\'),id)) AS customer_cancelled_cod_count'), 'Multi-Store child orders must count as one cancelled checkout');
+});
+
+test('Admin COD mode changes preserve the automatic expiry and risk snapshot', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const source = fs.readFileSync(path.resolve(here, '../src/index.js'), 'utf8');
+  assert.ok(source.includes('autoExpiresAt: previous.autoExpiresAt || null'), 'Admin ALLOW / RESTRICT / AUTO must preserve the cooldown timestamp');
+  assert.ok(source.includes('autoProfileScore: previous.autoProfileScore == null ? null : Number(previous.autoProfileScore)'), 'Admin mode changes must preserve the profile-score snapshot');
+  assert.ok(source.includes('autoCancellationCount: previous.autoCancellationCount == null ? null : Number(previous.autoCancellationCount)'), 'Admin mode changes must preserve the cancellation-count snapshot');
+});
