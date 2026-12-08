@@ -25,6 +25,28 @@ function unb64(value) {
 }
 
 
+/**
+ * Optimistic D1 write for automatic COD state.
+ * An auto-rule calculation must never overwrite a newer Admin ALLOW/RESTRICT
+ * action or a more recent automatic risk snapshot computed concurrently.
+ */
+async function persistAutomaticCustomerCodRestriction(env, uid, previousValueJson, restriction, actorId) {
+  const path = "customer/" + uid + "/cod-restriction";
+  const now = new Date().toISOString();
+  const valueJson = JSON.stringify(restriction);
+  const insert = "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ";
+  const statement = previousValueJson == null
+    ? env.DB.prepare(insert + "ON CONFLICT(path) DO NOTHING")
+        .bind(path, valueJson, actorId || uid, now, now)
+    : env.DB.prepare(
+        insert +
+        "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at " +
+        "WHERE admin_documents.value_json = ?"
+      ).bind(path, valueJson, actorId || uid, now, now, previousValueJson);
+  const result = await statement.run();
+  return Number(result?.meta?.changes || 0) === 1;
+}
+
 async function saveEncryptedPickupCode(env, orderId, code, actorId, now) {
   const envelope = await encryptPickupCode(env.JWT_SECRET, orderId, code);
   await env.DB.prepare(
