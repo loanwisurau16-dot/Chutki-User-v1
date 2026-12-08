@@ -2558,10 +2558,42 @@ export default {
     return authResult.error;
   }
 
-  return response({
+  const payload = {
     success: true,
     user: authResult.user
-  });
+  };
+
+  // A Store's verified identity and approval snapshot are returned together.
+  // This removes a second round-trip during app startup without bypassing
+  // email-verification or Admin-approval checks.
+  if (String(authResult.user.role || "").toLowerCase() === "store") {
+    const store = await env.DB.prepare(`
+      SELECT id, owner_id, name, address, latitude, longitude, status, created_at,
+             phone, cuisine, upi_id, hours, image_url, location_link, admin_note,
+             approved, is_open, suspended, updated_at
+      FROM stores
+      WHERE owner_id = ?
+      LIMIT 1
+    `).bind(authResult.user.id).first();
+
+    if (!store) {
+      return response({ success: false, message: "Store profile not found" }, 404);
+    }
+
+    const settingsRow = await env.DB.prepare(
+      "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
+    ).bind("store/" + store.id + "/profile_settings").first();
+    let profileSettings = {};
+    try { profileSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+
+    payload.store = {
+      ...store,
+      store_discount_percent: Math.max(0, Math.min(80, Number(profileSettings.storeDiscountPercent) || 0)),
+      store_discount_min_order: Math.max(0, Math.min(10000, Number(profileSettings.storeDiscountMinOrder) || 0))
+    };
+  }
+
+  return response(payload);
  }
 
 
@@ -5177,28 +5209,66 @@ if (
       LIMIT 100
     `).bind(store.id).all();
 
-    const orders = [];
+    const orderRows = result.results || [];
+    const itemsByOrderId = new Map();
 
-    for (const order of result.results || []) {
-      const itemResult = await env.DB.prepare(`
-        SELECT
-          product_id,
-          product_name,
-          quantity,
-          unit_price_paise
-        FROM order_items
-        WHERE order_id = ?
-      `).bind(order.id).all();
+    // Fetch order items in bounded batches instead of one D1 round-trip per order.
+    // At the 100-order page limit this is at most two queries, run concurrently.
+    const itemBatchSize = 50;
+    const itemQueries = [];
+    for (let offset = 0; offset < orderRows.length; offset += itemBatchSize) {
+      const orderIdBatch = orderRows.slice(offset, offset + itemBatchSize)
+        .map(order => String(order.id || ""))
+        .filter(Boolean);
+      if (orderIdBatch.length === 0) continue;
+      const placeholders = orderIdBatch.map(() => "?").join(",");
+      itemQueries.push(
+        env.DB.prepare(`
+          SELECT order_id, product_id, product_name, quantity, unit_price_paise
+          FROM order_items
+          WHERE order_id IN (${placeholders})
+        `).bind(...orderIdBatch).all()
+      );
+    }
 
-      const pickupCode = await ensureStorePickupCode(env, order, store.id, authResult.user.id);
+    const itemQueryResults = await Promise.all(itemQueries);
+    for (const itemQueryResult of itemQueryResults) {
+      for (const item of itemQueryResult.results || []) {
+        const orderId = String(item.order_id || "");
+        if (!orderId) continue;
+        const items = itemsByOrderId.get(orderId) || [];
+        items.push({
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: item.quantity,
+          unit_price_paise: item.unit_price_paise
+        });
+        itemsByOrderId.set(orderId, items);
+      }
+    }
+
+    // Keep D1 pickup-code work bounded. The original ownership, order-state,
+    // cancellation-lock and encrypted-code checks remain inside ensureStorePickupCode.
+    const pickupCodesByOrderId = new Map();
+    const pickupCodeConcurrency = 8;
+    for (let offset = 0; offset < orderRows.length; offset += pickupCodeConcurrency) {
+      const orderBatch = orderRows.slice(offset, offset + pickupCodeConcurrency);
+      await Promise.all(orderBatch.map(async order => {
+        const pickupCode = await ensureStorePickupCode(env, order, store.id, authResult.user.id);
+        pickupCodesByOrderId.set(order.id, pickupCode);
+      }));
+    }
+
+    const orders = orderRows.map(order => {
+      const pickupCode = pickupCodesByOrderId.get(order.id) ?? null;
       const { pickup_code_hash: _pickupCodeHash, ...storeOrder } = order;
-      orders.push({
+      return {
         ...storeOrder,
         rider_accepted: !!order.rider_accepted_at,
         pickup_code: pickupCode,
-        items: itemResult.results || []
-      });
-    }
+        items: itemsByOrderId.get(order.id) || []
+      };
+    });
 
     return response({
       success: true,
