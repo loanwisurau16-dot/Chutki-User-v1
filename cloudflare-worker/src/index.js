@@ -8762,8 +8762,10 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             restoredBy: mode === "ALLOW" ? actorId : (previous.restoredBy || ""),
             autoExpiresAt: previous.autoExpiresAt || null,
             autoRestrictedAt: previous.autoRestrictedAt || null,
-            autoRiskScore: Number.isFinite(Number(previous.autoRiskScore)) ? Number(previous.autoRiskScore) : null,
-            autoThreshold: Number.isFinite(Number(previous.autoThreshold)) ? Number(previous.autoThreshold) : null,
+            autoRiskScore: previous.autoRiskScore == null ? null : Number(previous.autoRiskScore),
+            autoProfileScore: previous.autoProfileScore == null ? null : Number(previous.autoProfileScore),
+            autoCancellationCount: previous.autoCancellationCount == null ? null : Number(previous.autoCancellationCount),
+            autoThreshold: previous.autoThreshold == null ? null : Number(previous.autoThreshold),
             autoReason: String(previous.autoReason || ""),
             updatedAt: nowMs,
             updatedBy: actorId
