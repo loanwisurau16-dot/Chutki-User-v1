@@ -6,7 +6,7 @@ import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-c
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
-import { isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
+import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -2710,7 +2710,7 @@ export default {
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/cod-restriction").first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare(
-            "SELECT COUNT(*) AS customer_cancelled_cod_count FROM orders " +
+            "SELECT COUNT(DISTINCT COALESCE(NULLIF(batch_group_id,''),id)) AS customer_cancelled_cod_count FROM orders " +
             "WHERE customer_id=? AND upper(status)='CANCELLED' " +
             "AND upper(COALESCE(cancelled_by,''))='CUSTOMER' " +
             "AND lower(COALESCE(payment_method,'')) IN ('cod','cash')"
@@ -2729,20 +2729,35 @@ export default {
         Object.assign(settings, publicSettings);
         const customerCancelledCodOrders = Number(riskRow?.customer_cancelled_cod_count || 0);
         const spamScore = resolveCustomerSpamScore(customerProfile, customerCancelledCodOrders);
+        const nowMs = Date.now();
+        const nextAutomaticRestriction = ensureAutomaticCustomerCodRestriction(
+          codRestriction, customerProfile, customerCancelledCodOrders, settings, nowMs
+        );
+        if (nextAutomaticRestriction) {
+          const updatedAt = new Date(nowMs).toISOString();
+          await env.DB.prepare(
+            "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+            "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+          ).bind("customer/"+uid+"/cod-restriction",JSON.stringify(nextAutomaticRestriction),uid,updatedAt,updatedAt).run();
+          codRestriction = nextAutomaticRestriction;
+        }
         const mode = ["ALLOW","RESTRICT"].includes(String(codRestriction.mode || "").toUpperCase())
           ? String(codRestriction.mode).toUpperCase()
           : "AUTO";
-        const restricted = isCustomerCodRestricted(codRestriction, { ...customerProfile, spamScore }, settings, Date.now());
+        const restricted = isCustomerCodRestricted(codRestriction, customerProfile, settings, nowMs, customerCancelledCodOrders);
+        const manualStillActive = mode === "RESTRICT" && (!codRestriction.expiresAt || !Number.isFinite(Date.parse(codRestriction.expiresAt)) || Date.parse(codRestriction.expiresAt) > nowMs);
         return response({
           success:true,
           mode,
           spamScore,
           customerCancelledCodOrders,
           restricted,
+          autoExpiresAt:codRestriction.autoExpiresAt || null,
+          manualExpiresAt:codRestriction.expiresAt || null,
           reason:restricted
-            ? (mode === "RESTRICT"
+            ? (manualStillActive
               ? String(codRestriction.reason || "COD manually restricted by Admin")
-              : "COD restricted by the automatic customer risk rule")
+              : String(codRestriction.autoReason || "COD restricted by the automatic customer risk rule"))
             : mode === "ALLOW"
               ? "COD allowed by Admin override"
               : "COD is available under automatic rules"
@@ -3054,7 +3069,7 @@ export default {
                 "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
               ).bind("customer/"+uid+"/cod-restriction").first(),
               env.DB.prepare(
-                "SELECT COUNT(*) AS customer_cancelled_cod_count FROM orders " +
+                "SELECT COUNT(DISTINCT COALESCE(NULLIF(batch_group_id,''),id)) AS customer_cancelled_cod_count FROM orders " +
                 "WHERE customer_id=? AND upper(status)='CANCELLED' " +
                 "AND upper(COALESCE(cancelled_by,''))='CUSTOMER' " +
                 "AND lower(COALESCE(payment_method,'')) IN ('cod','cash')"
@@ -3064,9 +3079,20 @@ export default {
             try { codRestriction = codRestrictionRow?.value_json ? JSON.parse(codRestrictionRow.value_json) : {}; } catch {}
             // Only customer-initiated COD cancellations count toward automatic COD risk.
             // Admin/store cancellations are excluded so the customer is not penalized for operator errors.
-            const customerSpamScore = resolveCustomerSpamScore(customerProfile, codRiskRow?.customer_cancelled_cod_count);
-            const codRiskProfile = { ...customerProfile, spamScore: customerSpamScore };
-            if (isCustomerCodRestricted(codRestriction, codRiskProfile, settings, Date.now())) {
+            const customerCancelledCodOrders = Number(codRiskRow?.customer_cancelled_cod_count || 0);
+            const nowMs = Date.now();
+            const nextAutomaticRestriction = ensureAutomaticCustomerCodRestriction(
+              codRestriction, customerProfile, customerCancelledCodOrders, settings, nowMs
+            );
+            if (nextAutomaticRestriction) {
+              const updatedAt = new Date(nowMs).toISOString();
+              await env.DB.prepare(
+                "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+                "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+              ).bind("customer/"+uid+"/cod-restriction",JSON.stringify(nextAutomaticRestriction),uid,updatedAt,updatedAt).run();
+              codRestriction = nextAutomaticRestriction;
+            }
+            if (isCustomerCodRestricted(codRestriction, customerProfile, settings, nowMs, customerCancelledCodOrders)) {
               return response({
                 success:false,
                 code:"CUSTOMER_COD_RESTRICTED",
@@ -3290,7 +3316,7 @@ export default {
           }
 
           const order = await env.DB.prepare(
-            "SELECT id, store_id, status, cancellation_locked FROM orders WHERE id = ? AND customer_id = ? LIMIT 1"
+            "SELECT id, store_id, status, cancellation_locked, payment_method FROM orders WHERE id = ? AND customer_id = ? LIMIT 1"
           ).bind(orderId, uid).first();
           if (!order || Number(order.cancellation_locked) === 1 ||
               !["placed", "accepted"].includes(String(order.status || "").toLowerCase())) {
@@ -3348,6 +3374,47 @@ export default {
           if (Number(results[0]?.meta?.changes || 0) !== 1 ||
               Number(results[1]?.meta?.changes || 0) !== 1) {
             return response({ success: false, message: "Order can no longer be cancelled" }, 409);
+          }
+          // Only customer-originated COD cancellations count toward automatic risk.
+          // Admin/store cancellations and prepaid cancellations are excluded.
+          if (["cod", "cash"].includes(String(order.payment_method || "").toLowerCase())) {
+            try {
+              const [riskRow, codRow, profileRow, settingRows, publicSettings] = await Promise.all([
+                env.DB.prepare(
+                  "SELECT COUNT(DISTINCT COALESCE(NULLIF(batch_group_id,''),id)) AS customer_cancelled_cod_count FROM orders " +
+                  "WHERE customer_id=? AND upper(status)='CANCELLED' " +
+                  "AND upper(COALESCE(cancelled_by,''))='CUSTOMER' " +
+                  "AND lower(COALESCE(payment_method,'')) IN ('cod','cash')"
+                ).bind(uid).first(),
+                env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/cod-restriction").first(),
+                env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind("customer/"+uid+"/profile").first(),
+                env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
+                getPublicSettings()
+              ]);
+              let currentRestriction = {}, currentProfile = {};
+              try { currentRestriction = codRow?.value_json ? JSON.parse(codRow.value_json) : {}; } catch {}
+              try { currentProfile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {}; } catch {}
+              const riskSettings = {};
+              for (const row of settingRows.results || []) {
+                try { riskSettings[row.key] = parseSetting(row.value); } catch { riskSettings[row.key] = row.value; }
+              }
+              Object.assign(riskSettings, publicSettings || {});
+              const nextAutomaticRestriction = ensureAutomaticCustomerCodRestriction(
+                currentRestriction, currentProfile, riskRow?.customer_cancelled_cod_count, riskSettings, Date.now()
+              );
+              if (nextAutomaticRestriction) {
+                const updatedAt = new Date().toISOString();
+                await env.DB.prepare(
+                  "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
+                  "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+                ).bind("customer/"+uid+"/cod-restriction",JSON.stringify(nextAutomaticRestriction),uid,updatedAt,updatedAt).run();
+              }
+            } catch (error) {
+              // Cancellation already committed. Checkout/policy will recheck the same D1 history.
+              console.error("customer_cod_auto_restriction_failed", {
+                customerId:uid, reason:String(error?.message || "unknown_error").slice(0,100)
+              });
+            }
           }
           return response({ success: true, inventoryRestored: true });
         }
@@ -8693,6 +8760,11 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             restrictedBy: mode === "RESTRICT" ? actorId : (previous.restrictedBy || ""),
             restoredAt: mode === "ALLOW" ? nowMs : (previous.restoredAt || null),
             restoredBy: mode === "ALLOW" ? actorId : (previous.restoredBy || ""),
+            autoExpiresAt: previous.autoExpiresAt || null,
+            autoRestrictedAt: previous.autoRestrictedAt || null,
+            autoRiskScore: Number.isFinite(Number(previous.autoRiskScore)) ? Number(previous.autoRiskScore) : null,
+            autoThreshold: Number.isFinite(Number(previous.autoThreshold)) ? Number(previous.autoThreshold) : null,
+            autoReason: String(previous.autoReason || ""),
             updatedAt: nowMs,
             updatedBy: actorId
           };
@@ -8971,7 +9043,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows, unreconciledRiderEarnings] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
-          env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise,profile.value_json AS profile_json,cod.value_json AS cod_restriction_json,(SELECT COUNT(*) FROM orders risk WHERE risk.customer_id=u.id AND upper(risk.status)='CANCELLED' AND upper(COALESCE(risk.cancelled_by,''))='CUSTOMER' AND lower(COALESCE(risk.payment_method,'')) IN ('cod','cash')) AS customer_cancelled_cod_count FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id LEFT JOIN admin_documents profile ON profile.path='customer/'||u.id||'/profile' LEFT JOIN admin_documents cod ON cod.path='customer/'||u.id||'/cod-restriction' WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
+          env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise,profile.value_json AS profile_json,cod.value_json AS cod_restriction_json,(SELECT COUNT(DISTINCT COALESCE(NULLIF(risk.batch_group_id,''),risk.id)) FROM orders risk WHERE risk.customer_id=u.id AND upper(risk.status)='CANCELLED' AND upper(COALESCE(risk.cancelled_by,''))='CUSTOMER' AND lower(COALESCE(risk.payment_method,'')) IN ('cod','cash')) AS customer_cancelled_cod_count FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id LEFT JOIN admin_documents profile ON profile.path='customer/'||u.id||'/profile' LEFT JOIN admin_documents cod ON cod.path='customer/'||u.id||'/cod-restriction' WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT cs.id,cs.rider_id,u.name AS rider_name,u.phone AS rider_phone,cs.amount_paise,cs.payment_reference,cs.rider_note,cs.status,cs.admin_note,cs.created_at,cs.updated_at FROM rider_cod_settlements cs LEFT JOIN users u ON u.id=cs.rider_id ORDER BY cs.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT sp.id,sp.store_id,s.name AS store_name,sp.amount_paise,sp.status,sp.payment_reference,sp.payment_mode,sp.admin_note,sp.created_at,sp.paid_at FROM store_payouts sp LEFT JOIN stores s ON s.id=sp.store_id ORDER BY sp.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
@@ -9025,6 +9097,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           return {
             ...row,
             customer_cancelled_cod_count: Number(row.customer_cancelled_cod_count || 0),
+            profile_spam_score: Math.max(0, Number(profile.spamScore || 0)),
             spam_score: resolveCustomerSpamScore(profile, row.customer_cancelled_cod_count),
             spam_score_source: Number(profile.spamScore || 0) >= Number(row.customer_cancelled_cod_count || 0) ? "PROFILE" : "CUSTOMER_CANCELLED_COD",
             cod_restriction: codRestriction
