@@ -60,6 +60,7 @@ jobs:
         run: |
           npm install @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0 \
             @capacitor/app@^6.0.0 \
+            @capacitor/app-launcher@^6.0.0 \
             @codetrix-studio/capacitor-google-auth@^3.3.6 \
             @capacitor/geolocation@^6.0.0 \
             @capacitor/local-notifications@^6.0.0 \
