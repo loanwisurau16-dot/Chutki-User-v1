@@ -2756,12 +2756,19 @@ export default {
           codRestriction, customerProfile, customerCancelledCodOrders, settings, nowMs
         );
         if (nextAutomaticRestriction) {
-          const updatedAt = new Date(nowMs).toISOString();
-          await env.DB.prepare(
-            "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
-            "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
-          ).bind("customer/"+uid+"/cod-restriction",JSON.stringify(nextAutomaticRestriction),uid,updatedAt,updatedAt).run();
-          codRestriction = nextAutomaticRestriction;
+          const saved = await persistAutomaticCustomerCodRestriction(
+            env, uid, codRow?.value_json ?? null, nextAutomaticRestriction, uid
+          );
+          if (saved) {
+            codRestriction = nextAutomaticRestriction;
+          } else {
+            // An Admin override or a newer risk snapshot won the race. Re-read
+            // the authoritative record rather than returning stale eligibility.
+            const latestCodRow = await env.DB.prepare(
+              "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
+            ).bind("customer/"+uid+"/cod-restriction").first();
+            try { codRestriction = latestCodRow?.value_json ? JSON.parse(latestCodRow.value_json) : {}; } catch { codRestriction = {}; }
+          }
         }
         const mode = ["ALLOW","RESTRICT"].includes(String(codRestriction.mode || "").toUpperCase())
           ? String(codRestriction.mode).toUpperCase()
@@ -3107,12 +3114,18 @@ export default {
               codRestriction, customerProfile, customerCancelledCodOrders, settings, nowMs
             );
             if (nextAutomaticRestriction) {
-              const updatedAt = new Date(nowMs).toISOString();
-              await env.DB.prepare(
-                "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
-                "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
-              ).bind("customer/"+uid+"/cod-restriction",JSON.stringify(nextAutomaticRestriction),uid,updatedAt,updatedAt).run();
-              codRestriction = nextAutomaticRestriction;
+              const saved = await persistAutomaticCustomerCodRestriction(
+                env, uid, codRestrictionRow?.value_json ?? null, nextAutomaticRestriction, uid
+              );
+              if (saved) {
+                codRestriction = nextAutomaticRestriction;
+              } else {
+                // Respect a concurrently committed Admin override or newer snapshot.
+                const latestCodRow = await env.DB.prepare(
+                  "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
+                ).bind("customer/"+uid+"/cod-restriction").first();
+                try { codRestriction = latestCodRow?.value_json ? JSON.parse(latestCodRow.value_json) : {}; } catch { codRestriction = {}; }
+              }
             }
             if (isCustomerCodRestricted(codRestriction, customerProfile, settings, nowMs, customerCancelledCodOrders)) {
               return response({
@@ -3425,11 +3438,9 @@ export default {
                 currentRestriction, currentProfile, riskRow?.customer_cancelled_cod_count, riskSettings, Date.now()
               );
               if (nextAutomaticRestriction) {
-                const updatedAt = new Date().toISOString();
-                await env.DB.prepare(
-                  "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) " +
-                  "ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
-                ).bind("customer/"+uid+"/cod-restriction",JSON.stringify(nextAutomaticRestriction),uid,updatedAt,updatedAt).run();
+                await persistAutomaticCustomerCodRestriction(
+                  env, uid, codRow?.value_json ?? null, nextAutomaticRestriction, uid
+                );
               }
             } catch (error) {
               // Cancellation already committed. Checkout/policy will recheck the same D1 history.
