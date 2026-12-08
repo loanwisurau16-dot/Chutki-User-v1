@@ -1791,7 +1791,13 @@ export default function App() {
       }
       if (codPolicy.restricted) {
         triggerHaptic('error');
-        showToast(codPolicy.reason || 'COD is restricted for this account. Please choose UPI or Wallet.', 'danger');
+        const expiryMessage = codPolicy.mode === 'AUTO' && codPolicy.automaticRestrictionUntil
+          ? ` Automatic COD access should restore after ${new Date(codPolicy.automaticRestrictionUntil).toLocaleString()} if no new cancellations keep the threshold met.`
+          : '';
+        showToast(
+          `${codPolicy.reason || 'COD is restricted for this account. Please choose UPI or Wallet.'}${expiryMessage}`,
+          'danger'
+        );
         return;
       }
     }
