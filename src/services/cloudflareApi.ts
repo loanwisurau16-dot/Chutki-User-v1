@@ -438,6 +438,8 @@ export interface CustomerCodPolicy {
   mode: 'AUTO' | 'RESTRICT' | 'ALLOW';
   spamScore: number;
   customerCancelledCodOrders: number;
+  automaticRestrictionUntil: number | null;
+  restrictionWindowDays: 7;
   restricted: boolean;
   reason: string;
 }
