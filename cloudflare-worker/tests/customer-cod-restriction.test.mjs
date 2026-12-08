@@ -45,3 +45,10 @@ test('Admin/store cancellations are not counted as customer risk', () => {
   // and payment_method COD/CASH; Admin/store cancellations remain excluded.
   assert.equal(resolveCustomerSpamScore({}, 0), 0);
 });
+
+test('the existing Admin threshold auto-restricts only after repeated customer COD cancellations', () => {
+  const score2 = resolveCustomerSpamScore({}, 2);
+  const score3 = resolveCustomerSpamScore({}, 3);
+  assert.equal(isCustomerCodRestricted({ mode: 'AUTO' }, { spamScore: score2 }, autoSettings, now), false);
+  assert.equal(isCustomerCodRestricted({ mode: 'AUTO' }, { spamScore: score3 }, autoSettings, now), true);
+});
