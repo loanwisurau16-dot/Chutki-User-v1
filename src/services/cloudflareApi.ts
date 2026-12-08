@@ -433,6 +433,19 @@ export async function customerGoogleLogin(idToken: string) {
 export const getCustomerBootstrap = () =>
   cloudflareRequest<CustomerBootstrap>("/api/customer/bootstrap");
 
+export interface CustomerCodPolicy {
+  success: true;
+  mode: 'AUTO' | 'RESTRICT' | 'ALLOW';
+  spamScore: number;
+  customerCancelledCodOrders: number;
+  restricted: boolean;
+  reason: string;
+}
+
+export const getCustomerCodPolicy = () =>
+  cloudflareRequest<CustomerCodPolicy>("/api/customer/cod-policy", { cache: "no-store" });
+
+
 export const getPublicCatalog = () =>
   cloudflareRequest<Pick<CustomerBootstrap, "stores" | "menus"> & { success: true }>("/api/catalog/public", { cache: "no-store" });
 
