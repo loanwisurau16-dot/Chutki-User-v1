@@ -6,7 +6,7 @@ import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-c
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
-import { isCustomerCodRestricted } from "./customer-cod-restriction.mjs";
+import { isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -2993,16 +2993,28 @@ export default {
           if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
           if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount??3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
           if(mode==="COD") {
-            const codRestrictionRow = await env.DB.prepare(
-              "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
-            ).bind("customer/"+uid+"/cod-restriction").first();
+            const [codRestrictionRow, codRiskRow] = await Promise.all([
+              env.DB.prepare(
+                "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
+              ).bind("customer/"+uid+"/cod-restriction").first(),
+              env.DB.prepare(
+                "SELECT COUNT(*) AS customer_cancelled_cod_count FROM orders " +
+                "WHERE customer_id=? AND upper(status)='CANCELLED' " +
+                "AND upper(COALESCE(cancelled_by,''))='CUSTOMER' " +
+                "AND lower(COALESCE(payment_method,'')) IN ('cod','cash')"
+              ).bind(uid).first()
+            ]);
             let codRestriction = {};
             try { codRestriction = codRestrictionRow?.value_json ? JSON.parse(codRestrictionRow.value_json) : {}; } catch {}
-            if (isCustomerCodRestricted(codRestriction, customerProfile, settings, Date.now())) {
+            // Only customer-initiated COD cancellations count toward automatic COD risk.
+            // Admin/store cancellations are excluded so the customer is not penalized for operator errors.
+            const customerSpamScore = resolveCustomerSpamScore(customerProfile, codRiskRow?.customer_cancelled_cod_count);
+            const codRiskProfile = { ...customerProfile, spamScore: customerSpamScore };
+            if (isCustomerCodRestricted(codRestriction, codRiskProfile, settings, Date.now())) {
               return response({
                 success:false,
                 code:"CUSTOMER_COD_RESTRICTED",
-                message:"Cash on Delivery is restricted for this account. Please choose UPI or Wallet."
+                message:"Cash on Delivery is restricted for this account due to repeated customer-cancelled COD orders. Please choose UPI or Wallet."
               },403);
             }
           }
@@ -8903,7 +8915,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows, unreconciledRiderEarnings] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
-          env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise,profile.value_json AS profile_json,cod.value_json AS cod_restriction_json FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id LEFT JOIN admin_documents profile ON profile.path='customer/'||u.id||'/profile' LEFT JOIN admin_documents cod ON cod.path='customer/'||u.id||'/cod-restriction' WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
+          env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise,profile.value_json AS profile_json,cod.value_json AS cod_restriction_json,(SELECT COUNT(*) FROM orders risk WHERE risk.customer_id=u.id AND upper(risk.status)='CANCELLED' AND upper(COALESCE(risk.cancelled_by,''))='CUSTOMER' AND lower(COALESCE(risk.payment_method,'')) IN ('cod','cash')) AS customer_cancelled_cod_count FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id LEFT JOIN admin_documents profile ON profile.path='customer/'||u.id||'/profile' LEFT JOIN admin_documents cod ON cod.path='customer/'||u.id||'/cod-restriction' WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT cs.id,cs.rider_id,u.name AS rider_name,u.phone AS rider_phone,cs.amount_paise,cs.payment_reference,cs.rider_note,cs.status,cs.admin_note,cs.created_at,cs.updated_at FROM rider_cod_settlements cs LEFT JOIN users u ON u.id=cs.rider_id ORDER BY cs.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT sp.id,sp.store_id,s.name AS store_name,sp.amount_paise,sp.status,sp.payment_reference,sp.payment_mode,sp.admin_note,sp.created_at,sp.paid_at FROM store_payouts sp LEFT JOIN stores s ON s.id=sp.store_id ORDER BY sp.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
@@ -8956,7 +8968,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           try { codRestriction = row.cod_restriction_json ? JSON.parse(row.cod_restriction_json) : {}; } catch {}
           return {
             ...row,
-            spam_score: Number(profile.spamScore || 0),
+            customer_cancelled_cod_count: Number(row.customer_cancelled_cod_count || 0),
+            spam_score: resolveCustomerSpamScore(profile, row.customer_cancelled_cod_count),
+            spam_score_source: Number(profile.spamScore || 0) >= Number(row.customer_cancelled_cod_count || 0) ? "PROFILE" : "CUSTOMER_CANCELLED_COD",
             cod_restriction: codRestriction
           };
         });
