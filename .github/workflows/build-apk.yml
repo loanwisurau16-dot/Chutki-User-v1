@@ -6,6 +6,10 @@ on:
       - main
       - master
       - feature/cloudflare-d1-customer-migration
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
