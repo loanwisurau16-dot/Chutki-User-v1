@@ -204,7 +204,11 @@ jobs:
       # =========================================================================
       - name: Set Chutki App Logo Icons (Safe-Zone Adjusted)
         run: |
-          sudo apt-get update -y && sudo apt-get install -y imagemagick
+          # GitHub-hosted Ubuntu images usually include ImageMagick. Avoid a full apt index
+          # refresh on every build; install the package only when convert is truly missing.
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get install -y imagemagick
+          fi
 
           SRC_ICON="public/assets/aistudio/IMG-20261115-WA0008_6f19703a.jpg"
           if [ ! -f "$SRC_ICON" ]; then
