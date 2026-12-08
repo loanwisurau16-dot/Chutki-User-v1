@@ -306,9 +306,9 @@ test('evaluateOrderFraudShield stops suspended accounts, active order flooding, 
 
   // COD restricted after 3+ recent COD cancellations, but prepaid UPI allowed!
   const threeCancelledCod = {
-    c1: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 10000 },
-    c2: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 20000 },
-    c3: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 30000 },
+    c1: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 10000, cancelledAt: now - 10000 },
+    c2: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 20000, cancelledAt: now - 20000 },
+    c3: { customerUid: 'u1', restaurantId: 's1', items: [], totalAmount: 200, paymentMode: 'COD', status: 'CANCELLED', cancelledBy: 'CUSTOMER', createdAt: now - 30000, cancelledAt: now - 30000 },
   };
   assert.equal(
     evaluateOrderFraudShield({
@@ -334,6 +334,37 @@ test('evaluateOrderFraudShield stops suspended accounts, active order flooding, 
     false,
     'Admin ALLOW must bypass only the automatic COD cancellation/score restriction'
   );
+  assert.equal(
+    evaluateOrderFraudShield({
+      orders: threeCancelledCod,
+      totalAmount: 250,
+      paymentMode: 'COD',
+      blockCodForFlaggedUsers: true,
+      spamAutoBlockThreshold: 3,
+      now: now + 8 * 24 * 3600 * 1000,
+    }).block,
+    false,
+    'Automatic COD restriction clears when cancellation timestamps age out of the seven-day window'
+  );
+
+  const oldOrdersRecentlyCancelled = {
+    c1: { ...threeCancelledCod.c1, createdAt: now - 20 * 24 * 3600 * 1000, cancelledAt: now - 1000 },
+    c2: { ...threeCancelledCod.c2, createdAt: now - 20 * 24 * 3600 * 1000, cancelledAt: now - 2000 },
+    c3: { ...threeCancelledCod.c3, createdAt: now - 20 * 24 * 3600 * 1000, cancelledAt: now - 3000 },
+  };
+  assert.equal(
+    evaluateOrderFraudShield({
+      orders: oldOrdersRecentlyCancelled,
+      totalAmount: 250,
+      paymentMode: 'COD',
+      blockCodForFlaggedUsers: true,
+      spamAutoBlockThreshold: 3,
+      now,
+    }).block,
+    true,
+    'The rolling window uses the cancellation time rather than order creation time'
+  );
+
 
   const adminAndStoreCancelledCod = {
     a1: { ...threeCancelledCod.c1, cancelledBy: 'ADMIN' },
