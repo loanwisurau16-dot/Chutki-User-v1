@@ -1,5 +1,5 @@
 name: Cloudflare Worker Production Smoke
-# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v175 and later.
+# Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v179 (Store startup: combined auth/profile and batched order items).
 # Includes Admin full-ledger Store payout, checkout-group and protected-route checks.
 
 on:
