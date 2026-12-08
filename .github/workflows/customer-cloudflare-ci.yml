@@ -73,6 +73,24 @@ jobs:
       - name: Customer web build
         run: npm run build
 
+      - name: Verify live customer COD policy and Admin ALLOW override wiring
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const worker = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+          const app = fs.readFileSync('src/App.tsx', 'utf8');
+          const api = fs.readFileSync('src/services/cloudflareApi.ts', 'utf8');
+          const security = fs.readFileSync('src/utils/security.ts', 'utf8');
+          assert.ok(worker.includes('/api/customer/cod-policy'), 'Worker must expose authenticated live COD policy');
+          assert.ok(worker.includes('isCustomerCodRestricted(codRestriction'), 'COD policy must use authoritative restriction resolver');
+          assert.ok(worker.includes("codRestriction.mode") || worker.includes('codRestriction.mode'), 'COD policy must read Admin restriction mode');
+          assert.ok(api.includes('/api/customer/cod-policy') && api.includes('cache: "no-store"'), 'Client must fetch fresh COD policy without stale cache');
+          assert.ok(app.includes('getCustomerCodPolicy()') && app.includes("codAdminOverride: codPolicy?.mode === 'ALLOW'"), 'Checkout must use fresh Admin ALLOW override');
+          assert.ok(security.includes('params.codAdminOverride !== true'), 'Fraud shield must bypass only automatic COD risk gate for Admin ALLOW');
+          assert.ok(security.includes("String(o.cancelledBy || '').toUpperCase().trim() === 'CUSTOMER'"), 'Only customer-originated COD cancellations may count');
+          console.log('Live COD policy endpoint and Admin ALLOW checkout wiring: PASS');
+          NODE
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
       - name: Customer COD restriction modes and expiry regression tests
