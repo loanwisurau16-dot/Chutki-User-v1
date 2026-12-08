@@ -34,3 +34,17 @@ export function isCustomerCodRestricted(codRestriction, customerProfile, setting
     Number.isFinite(spamScore) &&
     spamScore >= threshold;
 }
+
+
+/**
+ * Use the stored Admin profile score when present, while ensuring the live,
+ * verifiable customer-cancelled COD history is never silently ignored.
+ * Only customer-initiated COD cancellations are included by the caller.
+ */
+export function resolveCustomerSpamScore(customerProfile, customerCancelledCodCount) {
+  const stored = Number(customerProfile?.spamScore);
+  const history = Number(customerCancelledCodCount);
+  const storedScore = Number.isFinite(stored) && stored > 0 ? stored : 0;
+  const historyScore = Number.isFinite(history) && history > 0 ? Math.floor(history) : 0;
+  return Math.max(storedScore, historyScore);
+}
