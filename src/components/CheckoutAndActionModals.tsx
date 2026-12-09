@@ -965,22 +965,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
             </div>
           )}
-            <div
-              id="checkout-gps-status"
-              style={{
-                background: '#e8f5e9',
-                border: '1px solid #a7f3d0',
-                borderRadius: '8px',
-                padding: '5px 9px',
-                fontSize: '0.72rem',
-                color: '#065f46',
-                fontWeight: 800,
-                marginBottom: '6px',
-              }}
-            >
-              <i className="fa-solid fa-satellite" /> Doorstep GPS Attached
-            </div>
-          )}
           <label
             htmlFor="checkout-phone"
             style={{
