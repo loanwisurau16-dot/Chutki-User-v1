@@ -171,22 +171,6 @@ export default function App() {
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
 
-  const savedProfileDeliveryPin = useMemo<DeliveryPin | null>(() => {
-    if (customerProfile?.lat == null || customerProfile?.lng == null) return null;
-    const lat = Number(customerProfile.lat);
-    const lng = Number(customerProfile.lng);
-    const addressKey = normalizeDeliveryAddress(customerProfile.address);
-    if (!addressKey || !isValidDeliveryPin(lat, lng)) return null;
-    return {
-      lat,
-      lng,
-      addressKey,
-      label: 'Saved profile delivery pin',
-      locationLink: customerProfile.locationLink || `https://www.google.com/maps?q=${lat},${lng}`,
-      source: 'PROFILE',
-    };
-  }, [customerProfile?.address, customerProfile?.lat, customerProfile?.lng, customerProfile?.locationLink]);
-
   // Customer state loaded from Cloudflare D1
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
   const [checkoutDeliveryPin, setCheckoutDeliveryPin] = useState<DeliveryPin | null>(null);
@@ -206,6 +190,22 @@ export default function App() {
   >({});
   const [myFeedbacks, setMyFeedbacks] = useState<Record<string, FeedbackItem>>({});
   const [settings, setSettings] = useState<AdminSettings>(DEFAULT_ADMIN_SETTINGS);
+
+  const savedProfileDeliveryPin = useMemo<DeliveryPin | null>(() => {
+    if (customerProfile?.lat == null || customerProfile?.lng == null) return null;
+    const lat = Number(customerProfile.lat);
+    const lng = Number(customerProfile.lng);
+    const addressKey = normalizeDeliveryAddress(customerProfile.address);
+    if (!addressKey || !isValidDeliveryPin(lat, lng)) return null;
+    return {
+      lat,
+      lng,
+      addressKey,
+      label: 'Saved profile delivery pin',
+      locationLink: customerProfile.locationLink || `https://www.google.com/maps?q=${lat},${lng}`,
+      source: 'PROFILE',
+    };
+  }, [customerProfile?.address, customerProfile?.lat, customerProfile?.lng, customerProfile?.locationLink]);
 
   // Navigation & filter states
   const [activeTab, setActiveTab] = useState<TabKey>(() => {
