@@ -39,13 +39,15 @@ test('Customer fast orders endpoint returns the same card fields and joins items
   assert.ok(route.includes('orders[row.id].items.push'), 'joined item rows must be grouped back into each order card');
 });
 
-test('Orders tab uses the lightweight no-store endpoint on a bounded five-second foreground poll', () => {
+test('Orders tab uses adaptive fast foreground polling without catalog reloads', () => {
   assert.ok(api.includes('"/api/customer/orders"'), 'API client must call the dedicated endpoint');
   assert.ok(api.includes('{ cache: "no-store" }'), 'status data must bypass stale browser caches');
   assert.ok(app.includes('getCustomerOrders'), 'App must use the lightweight API client');
-  assert.ok(app.includes('window.setInterval(refresh, 5_000)'), 'Orders tab must refresh every five seconds');
+  assert.ok(app.includes("const pollIntervalMs = hasActiveCustomerOrders ? 2_000 : 5_000;"), 'active orders must refresh every two seconds while idle views stay at five seconds');
+  assert.ok(app.includes('window.setInterval(refresh, pollIntervalMs)'), 'Orders tab must use the adaptive polling interval');
   assert.ok(app.includes("activeTab !== 'orders'"), 'polling must stop outside the Orders tab');
   assert.ok(app.includes("document.visibilityState !== 'visible'"), 'hidden apps must not generate polling traffic');
+  assert.ok(app.includes('hasActiveCustomerOrders') && app.includes("status !== 'DELIVERED' && status !== 'CANCELLED'"), 'polling cadence must slow down only when all cached orders are terminal');
 });
 
 test('local checkout and cancellation force an immediate order refresh', () => {
