@@ -10,7 +10,7 @@ import { DurableObject } from "cloudflare:workers";
 export class CustomerOrderEvents extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname !== "/connect" || request.method !== "GET") {
+    if (!["/connect", "/api/customer/orders/live"].includes(url.pathname) || request.method !== "GET") {
       return new Response("Not found", { status: 404 });
     }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
