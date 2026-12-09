@@ -2797,6 +2797,99 @@ export default {
       }
     }
 
+    // CUSTOMER ORDERS FAST PATH: small, customer-scoped read model for the live Orders tab.
+    // Keep this separate from bootstrap so frequent status refreshes never reload the full catalog.
+    if (url.pathname === "/api/customer/orders" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      try {
+        const result = await env.DB.prepare(`
+          SELECT
+            o.id,o.customer_id,o.store_id,o.rider_id,o.status,
+            o.subtotal_paise,o.delivery_fee_paise,o.total_paise,
+            o.payment_status,o.payment_method,o.created_at,o.updated_at,
+            o.delivery_latitude,o.delivery_longitude,o.transaction_id,
+            o.payment_reference,o.cancelled_by,o.cancel_reason,
+            u.phone AS customer_phone,
+            profile.value_json AS profile_json,
+            meta.value_json AS order_meta_json,
+            oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise
+          FROM (
+            SELECT id,customer_id,store_id,rider_id,status,
+              subtotal_paise,delivery_fee_paise,total_paise,payment_status,
+              payment_method,created_at,updated_at,delivery_latitude,
+              delivery_longitude,transaction_id,payment_reference,
+              cancelled_by,cancel_reason
+            FROM orders
+            WHERE customer_id=?
+            ORDER BY created_at DESC
+            LIMIT 200
+          ) o
+          JOIN users u ON u.id=o.customer_id AND u.role='customer'
+          LEFT JOIN admin_documents profile
+            ON profile.path='customer/'||o.customer_id||'/profile'
+          LEFT JOIN admin_documents meta
+            ON meta.path='order_meta/'||o.id
+          LEFT JOIN order_items oi ON oi.order_id=o.id
+          ORDER BY o.created_at DESC
+        `).bind(uid).all();
+
+        const orders = {};
+        for (const row of result.results || []) {
+          if (!orders[row.id]) {
+            let profile = {}, meta = {};
+            try { profile = row.profile_json ? JSON.parse(row.profile_json) : {}; } catch {}
+            try { meta = row.order_meta_json ? JSON.parse(row.order_meta_json) : {}; } catch {}
+            orders[row.id] = {
+              orderId:row.id,
+              batchGroupId:meta.batchGroupId || row.id,
+              customerUid:uid,
+              restaurantId:row.store_id,
+              deliveryUid:row.rider_id || null,
+              status:row.status,
+              deliverySlot:"EXPRESS_15",
+              subtotalAmount:Number(row.subtotal_paise || 0)/100,
+              deliveryCharge:Number(row.delivery_fee_paise || 0)/100,
+              totalAmount:Number(row.total_paise || 0)/100,
+              paymentStatus:row.payment_status,
+              paymentMode:row.payment_method || "",
+              transactionId:row.transaction_id || row.payment_reference || "",
+              items:[],
+              createdAt:Date.parse(row.created_at) || Date.now(),
+              updatedAt:Date.parse(row.updated_at) || Date.now(),
+              customerLat:row.delivery_latitude,
+              customerLng:row.delivery_longitude,
+              address:meta.address || profile.address || "",
+              phone:meta.phone || row.customer_phone || profile.phone || "",
+              locationLink:meta.locationLink || "",
+              deliveryOtp:meta.deliveryOtp || "",
+              riderTip:Number(meta.riderTipPaise || 0)/100,
+              cancelledBy:row.cancelled_by || "",
+              cancelReason:row.cancel_reason || ""
+            };
+          }
+          if (row.product_id) {
+            orders[row.id].items.push({
+              itemId:row.product_id,
+              name:row.product_name,
+              qty:Number(row.quantity || 0),
+              price:Number(row.unit_price_paise || 0)/100
+            });
+          }
+        }
+        return response({success:true,orders,serverTime:Date.now()});
+      } catch (error) {
+        console.error("customer_orders_fast_sync_failed", {
+          customerId:uid,
+          reason:String(error?.message || "unknown_error").slice(0,100)
+        });
+        return response({success:false,message:"Could not refresh your orders. Please retry."},503);
+      }
+    }
+
     // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
     if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);

@@ -93,6 +93,8 @@ jobs:
           NODE
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Customer fast order card refresh and bounded read-model regression tests
+        run: node --test cloudflare-worker/tests/customer-orders-fast-path.test.mjs
       - name: Customer COD restriction modes and expiry regression tests
         run: node --test cloudflare-worker/tests/customer-cod-restriction.test.mjs
       - name: Test customer delivery GPS persistence and Admin repair safeguards
