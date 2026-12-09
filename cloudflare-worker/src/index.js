@@ -3393,6 +3393,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
+          scheduleCustomerOrderChanges(env, orderRows.map(order => order.id), ctx);
           return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
@@ -3644,6 +3645,7 @@ export default {
               });
             }
           }
+          scheduleCustomerOrderChanges(env, [orderId], ctx);
           return response({ success: true, inventoryRestored: true });
         }
 
@@ -4825,6 +4827,7 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
     const dispatchResult = await dispatchUnassignedOrders(env);
+    scheduleCustomerOrderChanges(env, [orderId, ...(dispatchResult.assignedOrders || []).map(item => item.orderId)], ctx);
     const assignment = await env.DB.prepare(
       "SELECT o.rider_id,o.rider_accepted_at,u.name AS rider_name,u.phone AS rider_phone " +
       "FROM orders o LEFT JOIN users u ON u.id=o.rider_id WHERE o.id=? AND o.store_id=? LIMIT 1"
@@ -4900,6 +4903,7 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({ success: true, order_id: orderId, status: "cancelled", inventoryRestored: true });
   } catch {
     return response({ success: false, message: "Could not reject order" }, 500);
@@ -5759,6 +5763,7 @@ if (
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    scheduleCustomerOrderChanges(env, [orderId, ...(dispatchResult.assignedOrders || []).map(item => item.orderId)], ctx);
     const visiblePickupCode = pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash);
     if (!visiblePickupCode) return response({ success: false, message: "Pickup code could not be recovered securely. Reissue it and retry." }, 500);
     return response({
@@ -5882,6 +5887,7 @@ if (
       return response({ success: false, message: "Pickup verification state changed. Refresh and retry." }, 409);
     }
 
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({
       success: true,
       message: "Pickup verified successfully. Rider cancellation is now locked.",
@@ -6824,6 +6830,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    scheduleCustomerOrderChanges(env, [orderId, ...(dispatchResult.assignedOrders || []).map(item => item.orderId)], ctx);
     const visiblePickupCode = isPickupIssue
       ? (pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash))
       : null;
@@ -7370,6 +7377,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           }
         }
 
+        scheduleCustomerOrderChanges(env, groupRows.map(row => row.id), ctx);
         return response({
           success: true,
           message: "Complete checkout assigned to one Rider",
@@ -7856,6 +7864,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       } catch {
         return response({success:false,message:"Checkout group changed while accepting. No orders were accepted; refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, expandedIds, ctx);
       return response({success:true,acceptedOrderIds:expandedIds,acceptedAt:now});
     }
     // RIDER: PASS A PRE-PICKUP TRIP TO THE NEXT AVAILABLE APPROVED RIDER.
@@ -7963,6 +7972,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       }catch{
         return response({success:false,message:"Checkout group reassignment failed atomically. No orders were reassigned; refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, ids, ctx);
       return response({success:true,reassigned:true,reassignedTo:next.id,reassignedOrderIds:ids,checkoutGroups:[...groups.keys()]});
     }
     // RIDER: START THE DELIVERY LEG AFTER VERIFIED PICKUP.
@@ -8000,6 +8010,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       } catch {
         return response({success:false,message:"Transit update failed atomically. Refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, ids, ctx);
       return response({success:true,status:"out_for_delivery",orderIds:ids});
     }
 
@@ -8136,6 +8147,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       }catch(error){
         return response({success:false,message:"Delivery could not be completed; order state was not changed. Refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, prepared.map(order => order.id), ctx);
       return response({
         success:true,
         checkoutGroupId:groupId,
@@ -9105,6 +9117,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(out[0]?.meta?.changes!==1 || out[1]?.meta?.changes!==1) {
             return response({success:false,message:"Order changed; refresh and retry"},409);
           }
+          scheduleCustomerOrderChanges(env, [oid], ctx);
           return response({success:true,refunded:refund,inventoryRestored:restoreInventory});
         }
 
@@ -9189,6 +9202,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
           const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
           const dispatchResult = approve ? await dispatchUnassignedOrders(env) : { assignedCount: 0 };
+          scheduleCustomerOrderChanges(env, groupRows.map(row => row.id), ctx);
           return response({success:true,orderCount:groupRows.length,batchGroupId:reviewGroupKey,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
         }
         if (b.action === "feedback-resolve") {
