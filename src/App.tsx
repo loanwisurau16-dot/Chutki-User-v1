@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerCodPolicy, getPublicCatalog, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerOrders, getCustomerCodPolicy, getPublicCatalog, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -178,6 +178,7 @@ export default function App() {
   const [cachedOrders, setCachedOrders] = useState<
     Record<string, Omit<OrderRecord, 'orderId'>>
   >({});
+  const [ordersHydrated, setOrdersHydrated] = useState(false);
   const [walletTransactions, setWalletTransactions] = useState<
     Record<string, WalletTransaction>
   >({});
@@ -261,6 +262,40 @@ export default function App() {
   const activeTabRef = useRef<TabKey>(activeTab);
   activeTabRef.current = activeTab;
   const lastCustomerSyncAtRef = useRef(0);
+  const orderRefreshInFlightRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
+
+  const refreshCustomerOrders = useCallback(async (force = false) => {
+    const uid = activeUid;
+    if (!uid || !ordersHydratedRef.current) return;
+    if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+
+    const existing = orderRefreshInFlightRef.current;
+    if (existing?.uid === uid) {
+      await existing.promise;
+      if (!force) return;
+      const newer = orderRefreshInFlightRef.current;
+      if (newer?.uid === uid) return newer.promise;
+    }
+
+    const promise = (async () => {
+      try {
+        const snapshot = await getCustomerOrders();
+        // A slow response from an old account must never overwrite the current session.
+        if (cloudflareSession.getUser()?.uid !== uid) return;
+        setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+      } catch (error) {
+        console.warn('[Chutki] Fast order refresh failed; next poll will retry.', error);
+      }
+    })();
+    orderRefreshInFlightRef.current = { uid, promise };
+    try {
+      await promise;
+    } finally {
+      if (orderRefreshInFlightRef.current?.promise === promise) {
+        orderRefreshInFlightRef.current = null;
+      }
+    }
+  }, [activeUid]);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -622,9 +657,13 @@ export default function App() {
       // A visibility/online event below performs the refresh as soon as the app resumes.
       if (inFlight || cancelled || document.visibilityState !== 'visible' || !navigator.onLine) return;
       const activeTabNow = activeTabRef.current;
-      const minRefreshIntervalMs = activeTabNow === 'orders' || activeTabNow === 'wallet'
-        ? 15_000
-        : 30_000;
+      // Orders have their own small read endpoint. Keep this full bootstrap slow
+      // while Orders is open so it does not compete with live status refreshes.
+      const minRefreshIntervalMs = activeTabNow === 'orders'
+        ? 60_000
+        : activeTabNow === 'wallet'
+          ? 15_000
+          : 30_000;
       const now = Date.now();
       if (!force && now - lastCustomerSyncAtRef.current < minRefreshIntervalMs) return;
       lastCustomerSyncAtRef.current = now;
@@ -664,7 +703,11 @@ export default function App() {
         setCustomerProfile(profile);
         setStores(catalogStores as Record<string, Store>);
         setAllMenus(catalogMenus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
-        setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+        // Bootstrap supplies the initial order snapshot once. Thereafter the
+        // lightweight Orders endpoint is the sole owner of live order state.
+        if (!ordersHydratedRef.current) {
+          setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+        }
         setWalletTransactions(snapshot.walletTransactions as unknown as Record<string, WalletTransaction>);
         setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
         const extra = snapshot as CustomerBootstrap & {
@@ -673,7 +716,10 @@ export default function App() {
         };
         setDeliveryPartners(extra.deliveryPartners || {});
         setMyFeedbacks(extra.feedbacks || {});
-        ordersHydratedRef.current = true;
+        if (!ordersHydratedRef.current) {
+          ordersHydratedRef.current = true;
+          setOrdersHydrated(true);
+        }
       } catch (error) {
         if (!cancelled) {
           console.error('[Chutki] Customer bootstrap failed:', error);
@@ -721,8 +767,35 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onOnline);
       ordersHydratedRef.current = false;
+      setOrdersHydrated(false);
+      orderRefreshInFlightRef.current = null;
     };
   }, [currentUser?.uid]);
+
+  // Refresh only the customer's compact order read model while the Orders tab
+  // is visible. The five-second fallback catches Store/Rider/Admin status changes;
+  // local checkout/cancel actions trigger an immediate forced refresh below.
+  useEffect(() => {
+    if (!activeUid || activeTab !== 'orders' || !ordersHydrated) return;
+    let disposed = false;
+    const refresh = () => {
+      if (!disposed) void refreshCustomerOrders();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 5_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const onOnline = () => refresh();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [activeUid, activeTab, ordersHydrated, refreshCustomerOrders]);
 
 
   const navStateRef = useRef({
@@ -1878,6 +1951,7 @@ export default function App() {
       setIsCheckoutOpen(false);
       setMenuStoreId(null);
       switchNav('orders');
+      await refreshCustomerOrders(true);
       triggerHaptic('success');
       const serverCashback = Number(checkout.cashbackPaise || 0) / 100;
       if (serverCashback > 0) {
@@ -2204,6 +2278,7 @@ export default function App() {
       await Promise.all(targetGroup.orders.map((o) =>
         customerAction('cancel_order', { orderId: o.orderId, reason: cleanReason })
       ));
+      await refreshCustomerOrders(true);
       setCancelGroupKey(null);
       triggerHaptic('warning');
       showToast('Order Cancelled', 'info');
