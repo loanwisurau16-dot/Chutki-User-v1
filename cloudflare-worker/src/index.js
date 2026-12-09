@@ -7,6 +7,8 @@ import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
+import { CustomerOrderEvents } from "./customer-order-events.mjs";
+export { CustomerOrderEvents };
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -1038,6 +1040,29 @@ async function makeToken(user, secret, sessionIssuedAt = Math.floor(Date.now() /
   return input + "." + b64(new Uint8Array(signature));
 }
 
+async function makeCustomerOrdersSocketTicket(user, secret) {
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = now + 90;
+  const header = b64(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload = b64(encoder.encode(JSON.stringify({
+    sub: user.id,
+    role: "customer",
+    tv: Number(user.token_version || 0),
+    iat: now,
+    exp: expiresAt,
+    max_exp: expiresAt,
+    typ: "customer_orders_ws"
+  })));
+  const input = header + "." + payload;
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(input));
+  return input + "." + b64(new Uint8Array(signature));
+}
+
 async function verifyToken(token, secret, allowExpired = false) {
   try {
     const parts = token.split(".");
@@ -1669,8 +1694,39 @@ async function checkRiderOperationalAccess(user, env) {
      return { assignedCount: 0, assignedOrders: [], error: true };
    }
  }
+async function publishCustomerOrderChanges(env, orderIds) {
+  if (!env?.ORDER_EVENTS || !Array.isArray(orderIds) || !orderIds.length) return 0;
+  const ids = [...new Set(orderIds
+    .map(value => String(value || "").trim())
+    .filter(value => value.length > 0 && value.length <= 100))].slice(0, 40);
+  if (!ids.length) return 0;
+
+  const placeholders = ids.map(() => "?").join(",");
+  const result = await env.DB.prepare(
+    `SELECT DISTINCT customer_id FROM orders WHERE id IN (${placeholders}) AND customer_id IS NOT NULL`
+  ).bind(...ids).all();
+  const customerIds = [...new Set((result.results || [])
+    .map(row => String(row.customer_id || "").trim())
+    .filter(Boolean))];
+
+  const deliveries = await Promise.all(customerIds.map(async customerId => {
+    const room = env.ORDER_EVENTS.getByName(customerId);
+    return room.publishOrderChanged();
+  }));
+  return deliveries.reduce((sum, count) => sum + Number(count || 0), 0);
+}
+
+function scheduleCustomerOrderChanges(env, orderIds, ctx) {
+  const publish = publishCustomerOrderChanges(env, orderIds).catch(error => {
+    console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160));
+    return 0;
+  });
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(publish);
+  else void publish;
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     // Compatibility adapter for the original Kotlin Rider app payload naming.
     const incoming = new URL(request.url);
     const aliases = {
@@ -2795,6 +2851,52 @@ export default {
         console.error("customer_cod_policy_failed", { customerId:uid, reason:String(error?.message || "unknown_error").slice(0,100) });
         return response({success:false,message:"Could not verify the latest COD permission. Please retry checkout."},503);
       }
+    }
+
+    // CUSTOMER ORDER LIVE CHANNEL: issue a short-lived ticket without putting the
+    // long-lived customer JWT in a WebSocket URL or browser subprotocol.
+    if (url.pathname === "/api/customer/orders/live-ticket" && request.method === "POST") {
+      if (!env.ORDER_EVENTS) return response({ success: false, message: "Live order updates are not configured" }, 503);
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const ticket = await makeCustomerOrdersSocketTicket(authResult.user, env.JWT_SECRET);
+      return response({ success: true, ticket, expiresInSeconds: 90 });
+    }
+
+    // The ticket arrives as a WebSocket subprotocol because browsers cannot set
+    // Authorization headers on WebSocket constructors. It is validated before
+    // the request reaches the per-customer Durable Object. The order room only
+    // broadcasts a generic invalidation signal, never order or personal data.
+    if (url.pathname === "/api/customer/orders/live" && request.method === "GET") {
+      if (!env.ORDER_EVENTS) return response({ success: false, message: "Live order updates are not configured" }, 503);
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return response({ success: false, message: "WebSocket upgrade required" }, 426);
+      }
+      const offeredProtocols = String(request.headers.get("Sec-WebSocket-Protocol") || "")
+        .split(",").map(value => value.trim()).filter(Boolean);
+      const ticketProtocol = offeredProtocols.find(value => value.startsWith("ticket."));
+      if (!offeredProtocols.includes("chutki-orders-v1") || !ticketProtocol) {
+        return response({ success: false, message: "Customer order WebSocket ticket is required" }, 401);
+      }
+      const ticket = ticketProtocol.slice("ticket.".length);
+      const ticketPayload = await verifyToken(ticket, env.JWT_SECRET);
+      if (!ticketPayload || ticketPayload.typ !== "customer_orders_ws" ||
+          String(ticketPayload.role || "").toLowerCase() !== "customer") {
+        return response({ success: false, message: "Customer order WebSocket ticket is invalid or expired" }, 401);
+      }
+      const authRequest = new Request(url.toString(), {
+        method: "GET",
+        headers: { Authorization: "Bearer " + ticket }
+      });
+      const authResult = await getAuthUser(authRequest, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+
+      const room = env.ORDER_EVENTS.getByName(authResult.user.id);
+      return room.fetch(request);
     }
 
     // CUSTOMER ORDERS FAST PATH: small, customer-scoped read model for the live Orders tab.
