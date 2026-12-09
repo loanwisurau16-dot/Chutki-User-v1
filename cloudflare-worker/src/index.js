@@ -2812,7 +2812,7 @@ export default {
             o.subtotal_paise,o.delivery_fee_paise,o.total_paise,
             o.payment_status,o.payment_method,o.created_at,o.updated_at,
             o.delivery_latitude,o.delivery_longitude,o.transaction_id,
-            o.payment_reference,o.cancelled_by,o.cancel_reason,
+            o.payment_reference,o.cancelled_by,o.cancel_reason,o.order_notes,
             u.phone AS customer_phone,
             profile.value_json AS profile_json,
             meta.value_json AS order_meta_json,
@@ -2822,7 +2822,7 @@ export default {
               subtotal_paise,delivery_fee_paise,total_paise,payment_status,
               payment_method,created_at,updated_at,delivery_latitude,
               delivery_longitude,transaction_id,payment_reference,
-              cancelled_by,cancel_reason
+              cancelled_by,cancel_reason,order_notes
             FROM orders
             WHERE customer_id=?
             ORDER BY created_at DESC
@@ -2850,7 +2850,7 @@ export default {
               restaurantId:row.store_id,
               deliveryUid:row.rider_id || null,
               status:row.status,
-              deliverySlot:"EXPRESS_15",
+              deliverySlot:row.order_notes || "EXPRESS_15",
               subtotalAmount:Number(row.subtotal_paise || 0)/100,
               deliveryCharge:Number(row.delivery_fee_paise || 0)/100,
               totalAmount:Number(row.total_paise || 0)/100,
