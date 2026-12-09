@@ -20,6 +20,16 @@ export function normalizeDeliveryAddress(value: unknown): string {
   return String(value || "").toLocaleLowerCase("en-IN").replace(/\s+/g, " ").trim();
 }
 
+export function getDeliveryPinCacheKey(address: unknown): string {
+  const normalized = normalizeDeliveryAddress(address);
+  let hash = 2166136261;
+  for (let index = 0; index < normalized.length; index += 1) {
+    hash ^= normalized.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `chutki_photon_pin_v1_${(hash >>> 0).toString(16)}`;
+}
+
 export function isValidDeliveryPin(lat: unknown, lng: unknown): boolean {
   const latitude = Number(lat);
   const longitude = Number(lng);
