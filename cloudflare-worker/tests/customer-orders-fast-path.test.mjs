@@ -30,7 +30,7 @@ test('Customer fast orders endpoint returns the same card fields and joins items
     'subtotalAmount:', 'deliveryCharge:', 'totalAmount:', 'paymentStatus:',
     'paymentMode:', 'transactionId:', 'items:', 'createdAt:', 'updatedAt:',
     'customerLat:', 'customerLng:', 'address:', 'phone:', 'deliveryOtp:',
-    'cancelledBy:', 'cancelReason:'
+    'deliverySlot:row.order_notes || "EXPRESS_15"', 'cancelledBy:', 'cancelReason:'
   ]) {
     assert.ok(route.includes(field), `order response must preserve ${field}`);
   }
