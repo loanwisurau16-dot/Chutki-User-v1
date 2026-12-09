@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  getDeliveryPinCacheKey,
   isValidDeliveryPin,
   normalizeDeliveryAddress,
   parsePhotonFeatures,
@@ -73,4 +74,12 @@ test("empty and irrelevant geocoder responses do not create a delivery pin", () 
       properties: { country: "India" },
     },
   ], "11k, Oxiguri"), []);
+});
+
+test("manual address geocoder cache key is stable without storing the raw address in the key", () => {
+  const first = getDeliveryPinCacheKey("11K, Oxiguri, Gossaigaon");
+  const second = getDeliveryPinCacheKey(" 11k,  oxiguri, gossaigaon ");
+  assert.equal(first, second);
+  assert.match(first, /^chutki_photon_pin_v1_[0-9a-f]+$/);
+  assert.ok(!first.includes("oxiguri"));
 });
