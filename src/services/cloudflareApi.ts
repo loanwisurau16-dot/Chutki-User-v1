@@ -23,6 +23,12 @@ export interface CustomerBootstrap {
   feedbacks?: Record<string, Record<string, unknown>>;
 }
 
+export interface CustomerOrdersSnapshot {
+  success: true;
+  orders: Record<string, Record<string, unknown>>;
+  serverTime?: number;
+}
+
 
 export interface NormalizedCustomerCatalog {
   stores: Record<string, Record<string, unknown>>;
@@ -432,6 +438,10 @@ export async function customerGoogleLogin(idToken: string) {
 
 export const getCustomerBootstrap = () =>
   cloudflareRequest<CustomerBootstrap>("/api/customer/bootstrap");
+
+// Lightweight status polling for the Orders tab; avoids reloading catalog, menus and wallet.
+export const getCustomerOrders = () =>
+  cloudflareRequest<CustomerOrdersSnapshot>("/api/customer/orders", { cache: "no-store" });
 
 export interface CustomerCodPolicy {
   success: true;
