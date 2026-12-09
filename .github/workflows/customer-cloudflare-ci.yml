@@ -69,6 +69,10 @@ jobs:
 
       - name: TypeScript check
         run: npm run lint
+      - name: Customer manual delivery pin parsing and validation tests
+        run: npx tsx --test src/utils/deliveryLocation.test.ts
+      - name: Customer checkout delivery coordinates and manual pin flow regression tests
+        run: node --test cloudflare-worker/tests/checkout-delivery-coordinates.test.mjs
 
       - name: Customer web build
         run: npm run build

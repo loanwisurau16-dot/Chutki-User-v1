@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const worker = fs.readFileSync(path.resolve(here, "../src/index.js"), "utf8");
+const customerApp = fs.readFileSync(path.resolve(here, "../../src/App.tsx"), "utf8");
+const checkoutUi = fs.readFileSync(path.resolve(here, "../../src/components/CheckoutAndActionModals.tsx"), "utf8");
 
 const checkoutStart = worker.indexOf('if (action === "checkout")');
 const checkoutEnd = worker.indexOf('if (action === "favorite_item"', checkoutStart);
@@ -65,4 +67,15 @@ test("Rider completion still calculates earnings only from saved order and Store
   assert.ok(route.includes("s.latitude AS store_lat") && route.includes("s.longitude AS store_lng"));
   assert.ok(route.includes("Order delivery coordinates are missing"));
   assert.ok(!route.includes("rider_latitude") && !route.includes("rider_longitude"));
+});
+
+test("manual checkout address must attach a matching pin before Place Order", () => {
+  assert.ok(checkoutUi.includes("https://photon.komoot.io/api/"), "manual address lookup must be user-triggered through Photon");
+  assert.ok(checkoutUi.includes("onClick={() => onFetchGps(address)}"), "Current GPS must be pinned to the address currently in the form");
+  assert.ok(checkoutUi.includes("!matchingDeliveryPin"), "Place Order must stay disabled without a pin matching the typed address");
+  assert.ok(checkoutUi.includes("parsePhotonFeatures(data.features, cleanAddress)"), "manual address results must be validated before selection");
+  assert.ok(checkoutUi.includes("lat: matchingDeliveryPin?.lat") && checkoutUi.includes("lng: matchingDeliveryPin?.lng"), "the selected map pin must be included in the checkout request");
+  assert.ok(customerApp.includes("lat: deliveryLatitude") && customerApp.includes("lng: deliveryLongitude"), "App must send the selected pin coordinates to the Worker");
+  assert.ok(customerApp.includes("normalizeDeliveryAddress(address)"), "saved GPS pins must be matched to the exact normalized delivery address");
+  assert.ok(!customerApp.includes("lat: detectedLat,\n        lng: detectedLng"), "Home's live sorting GPS must not silently become a manual delivery pin");
 });
