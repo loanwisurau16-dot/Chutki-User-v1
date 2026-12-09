@@ -268,6 +268,13 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(0);
+  const hasActiveCustomerOrders = useMemo(
+    () => Object.values(cachedOrders).some((order) => {
+      const status = normalizeOrderStatus(order.status);
+      return status !== 'DELIVERED' && status !== 'CANCELLED';
+    }),
+    [cachedOrders]
+  );
   const orderSnapshotRef = useRef<Record<string, OrderSnapshotState> | null>(null);
   const ordersHydratedRef = useRef(false);
   const prevUidForSnapshotRef = useRef<string | null>(null);
@@ -795,16 +802,18 @@ export default function App() {
   }, [currentUser?.uid]);
 
   // Refresh only the customer's compact order read model while the Orders tab
-  // is visible. The five-second fallback catches Store/Rider/Admin status changes;
-  // local checkout/cancel actions trigger an immediate forced refresh below.
+  // is visible. Active orders get a two-second status refresh; idle/past-order
+  // views stay at five seconds to avoid unnecessary D1 traffic.
+  // Local checkout/cancel actions still trigger an immediate forced refresh.
   useEffect(() => {
     if (!activeUid || activeTab !== 'orders' || !ordersHydrated) return;
     let disposed = false;
     const refresh = () => {
       if (!disposed) void refreshCustomerOrders();
     };
+    const pollIntervalMs = hasActiveCustomerOrders ? 2_000 : 5_000;
     refresh();
-    const timer = window.setInterval(refresh, 5_000);
+    const timer = window.setInterval(refresh, pollIntervalMs);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') refresh();
     };
@@ -817,7 +826,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onOnline);
     };
-  }, [activeUid, activeTab, ordersHydrated, refreshCustomerOrders]);
+  }, [activeUid, activeTab, ordersHydrated, hasActiveCustomerOrders, refreshCustomerOrders]);
 
 
   const navStateRef = useRef({
