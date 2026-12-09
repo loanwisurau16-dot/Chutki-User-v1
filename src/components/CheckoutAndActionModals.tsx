@@ -273,7 +273,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     try {
       // Photon is called only after the customer explicitly taps this button.
       // No keystroke autocomplete or background address lookup is performed.
-      const query = /\\bindia\\b/i.test(cleanAddress)
+      const query = /\bindia\b/i.test(cleanAddress)
         ? cleanAddress
         : `${cleanAddress}, Assam, India`;
       const params = new URLSearchParams({ q: query, limit: '5', lang: 'en' });
@@ -855,15 +855,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 className={
                   isFetchingGps
                     ? 'fa-solid fa-satellite-dish fa-spin'
-                    : hasGpsAttached
+                    : matchingDeliveryPin
                       ? 'fa-solid fa-circle-check'
                       : 'fa-solid fa-location-crosshairs'
                 }
               />{' '}
               {isFetchingGps
                 ? 'Pinpointing...'
-                : hasGpsAttached
-                  ? 'GPS Attached'
+                : matchingDeliveryPin
+                  ? 'Pin Attached'
                   : 'Use Current GPS'}
             </button>
           </div>
