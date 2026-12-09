@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerOrders, getCustomerCodPolicy, getPublicCatalog, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerOrders, subscribeCustomerOrderUpdates, getCustomerCodPolicy, getPublicCatalog, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -185,6 +185,7 @@ export default function App() {
     Record<string, Omit<OrderRecord, 'orderId'>>
   >({});
   const [ordersHydrated, setOrdersHydrated] = useState(false);
+  const [customerOrderSocketConnected, setCustomerOrderSocketConnected] = useState(false);
   const [walletTransactions, setWalletTransactions] = useState<
     Record<string, WalletTransaction>
   >({});
@@ -806,12 +807,33 @@ export default function App() {
   // views stay at five seconds to avoid unnecessary D1 traffic.
   // Local checkout/cancel actions still trigger an immediate forced refresh.
   useEffect(() => {
+    if (!activeUid || activeTab !== 'orders' || !ordersHydrated) {
+      setCustomerOrderSocketConnected(false);
+      return;
+    }
+    let disposed = false;
+    const unsubscribe = subscribeCustomerOrderUpdates(
+      () => {
+        if (!disposed) void refreshCustomerOrders(true);
+      },
+      (connected) => {
+        if (!disposed) setCustomerOrderSocketConnected(connected);
+      },
+    );
+    return () => {
+      disposed = true;
+      unsubscribe();
+      setCustomerOrderSocketConnected(false);
+    };
+  }, [activeUid, activeTab, ordersHydrated, refreshCustomerOrders]);
+
+  useEffect(() => {
     if (!activeUid || activeTab !== 'orders' || !ordersHydrated) return;
     let disposed = false;
     const refresh = () => {
       if (!disposed) void refreshCustomerOrders();
     };
-    const pollIntervalMs = hasActiveCustomerOrders ? 2_000 : 5_000;
+    const pollIntervalMs = customerOrderSocketConnected ? 60_000 : hasActiveCustomerOrders ? 2_000 : 5_000;
     refresh();
     const timer = window.setInterval(refresh, pollIntervalMs);
     const onVisibilityChange = () => {
@@ -826,7 +848,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onOnline);
     };
-  }, [activeUid, activeTab, ordersHydrated, hasActiveCustomerOrders, refreshCustomerOrders]);
+  }, [activeUid, activeTab, ordersHydrated, hasActiveCustomerOrders, customerOrderSocketConnected, refreshCustomerOrders]);
 
 
   const navStateRef = useRef({
