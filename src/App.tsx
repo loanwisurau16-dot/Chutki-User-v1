@@ -59,6 +59,11 @@ import {
   type OrderSnapshotState,
 } from './utils/notifications';
 import { triggerHaptic } from './utils/haptics';
+import {
+  isValidDeliveryPin,
+  normalizeDeliveryAddress,
+  type DeliveryPin,
+} from './utils/deliveryLocation';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import {
   checkAccount30DayAutoDeleteStatus,
@@ -166,8 +171,25 @@ export default function App() {
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
 
+  const savedProfileDeliveryPin = useMemo<DeliveryPin | null>(() => {
+    if (customerProfile?.lat == null || customerProfile?.lng == null) return null;
+    const lat = Number(customerProfile.lat);
+    const lng = Number(customerProfile.lng);
+    const addressKey = normalizeDeliveryAddress(customerProfile.address);
+    if (!addressKey || !isValidDeliveryPin(lat, lng)) return null;
+    return {
+      lat,
+      lng,
+      addressKey,
+      label: 'Saved profile delivery pin',
+      locationLink: customerProfile.locationLink || `https://www.google.com/maps?q=${lat},${lng}`,
+      source: 'PROFILE',
+    };
+  }, [customerProfile?.address, customerProfile?.lat, customerProfile?.lng, customerProfile?.locationLink]);
+
   // Customer state loaded from Cloudflare D1
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
+  const [checkoutDeliveryPin, setCheckoutDeliveryPin] = useState<DeliveryPin | null>(null);
   const [stores, setStores] = useState<Record<string, Store>>({});
   const [allMenus, setAllMenus] = useState<
     Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>
@@ -1447,7 +1469,12 @@ export default function App() {
     );
   };
 
-  const handleCheckoutGps = () => {
+  const handleCheckoutGps = (addressForPin: string) => {
+    const addressKey = normalizeDeliveryAddress(addressForPin);
+    if (addressKey.length < 6) {
+      showToast('Enter your delivery address before attaching the GPS pin.', 'danger');
+      return;
+    }
     if (!navigator.geolocation) {
       showToast('GPS unavailable.', 'danger');
       return;
@@ -1461,6 +1488,10 @@ export default function App() {
         setDetectedLat(lat);
         setDetectedLng(lng);
         setDetectedLocationLink(link);
+        setCheckoutDeliveryPin({
+          lat, lng, locationLink: link, addressKey,
+          label: 'Current GPS location', source: 'GPS',
+        });
         try {
           const resp = await fetch(
             `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1`
@@ -1522,6 +1553,11 @@ export default function App() {
         setDetectedLng(lng);
         setDetectedLocationLink(link);
         let newAddress = customerProfile?.address || 'Gossaigaon';
+        setCheckoutDeliveryPin({
+          lat, lng, locationLink: link,
+          addressKey: normalizeDeliveryAddress(newAddress),
+          label: 'Saved profile GPS location', source: 'GPS',
+        });
         try {
           const resp = await fetch(
             `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1`
@@ -1625,6 +1661,9 @@ export default function App() {
     cardNumber?: string;
     cardExpiry?: string;
     cardCvv?: string;
+    lat?: number;
+    lng?: number;
+    locationLink?: string;
   }) => {
     if (isPlacingOrder || !activeUid) return;
     if (maintenanceMode) {
@@ -1714,6 +1753,21 @@ export default function App() {
     const address = sanitizeInputBounded(payload.address, 220);
     const phone = payload.phone.replace(/\D/g, '').slice(-10);
     const utr = payload.utr.replace(/\D/g, '').slice(0, 12);
+    const addressKey = normalizeDeliveryAddress(address);
+    const fallbackDeliveryPin = [checkoutDeliveryPin, savedProfileDeliveryPin]
+      .find((pin) => pin && pin.addressKey === addressKey);
+    const deliveryLatitude = payload.lat ?? fallbackDeliveryPin?.lat;
+    const deliveryLongitude = payload.lng ?? fallbackDeliveryPin?.lng;
+    const deliveryLocationLink = payload.locationLink ||
+      fallbackDeliveryPin?.locationLink ||
+      (deliveryLatitude != null && deliveryLongitude != null
+        ? `https://www.google.com/maps?q=${deliveryLatitude},${deliveryLongitude}`
+        : '');
+    if (!isValidDeliveryPin(deliveryLatitude, deliveryLongitude)) {
+      triggerHaptic('error');
+      showToast('Delivery map pin missing. Tap Use Current GPS or Find map pin for address, then select the correct location.', 'danger');
+      return;
+    }
 
     if (address.length < 6) {
       triggerHaptic('error');
@@ -1902,7 +1956,7 @@ export default function App() {
     const checkoutFingerprint = JSON.stringify({
       items: verifiedCartItems.map((item) => ({ storeId: item.storeId, itemId: item.itemId, qty: item.qty })),
       address, phone, paymentMode: payload.paymentMode, utr,
-      lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
+      lat: deliveryLatitude, lng: deliveryLongitude, locationLink: deliveryLocationLink,
       deliverySlot, riderTip: cleanTip, couponCode: effectiveCouponCode,
       expectedTotalPaise: Math.round(netPayableTotal * 100),
     });
@@ -1937,9 +1991,9 @@ export default function App() {
         utr,
         paymentScreenshot: payload.paymentMode === 'UPI' ? payload.screenshotData : '',
         idempotencyKey: checkoutAttempt.key,
-        lat: detectedLat,
-        lng: detectedLng,
-        locationLink: detectedLocationLink,
+        lat: deliveryLatitude,
+        lng: deliveryLongitude,
+        locationLink: deliveryLocationLink,
         deliverySlot,
         riderTip: cleanTip,
         couponCode: effectiveCouponCode,
@@ -3150,7 +3204,7 @@ export default function App() {
           minOrderAmount={minOrderAmount}
           initialAddress={customerProfile?.address || ''}
           initialPhone={customerProfile?.phone || ''}
-          hasGpsAttached={Boolean(detectedLat && detectedLng)}
+          deliveryPins={[checkoutDeliveryPin, savedProfileDeliveryPin].filter((pin): pin is DeliveryPin => Boolean(pin))}
           isFetchingGps={isFetchingCheckoutGps}
           isPlacingOrder={isPlacingOrder}
           isActivatingPlus={isActivatingPlus}
