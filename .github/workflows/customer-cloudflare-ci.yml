@@ -69,6 +69,8 @@ jobs:
 
       - name: TypeScript check
         run: npm run lint
+      - name: Customer manual delivery pin parsing and validation tests
+        run: npx tsx --test src/utils/deliveryLocation.test.ts
 
       - name: Customer web build
         run: npm run build
