@@ -16,6 +16,7 @@ import {
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
 import {
+  getDeliveryPinCacheKey,
   normalizeDeliveryAddress,
   parsePhotonFeatures,
   type DeliveryPin,
@@ -273,6 +274,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     try {
       // Photon is called only after the customer explicitly taps this button.
       // No keystroke autocomplete or background address lookup is performed.
+      const cacheKey = getDeliveryPinCacheKey(cleanAddress);
+      const addressKey = normalizeDeliveryAddress(cleanAddress);
+      try {
+        const cachedRaw = localStorage.getItem(cacheKey);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as { addressKey?: string; features?: unknown };
+          if (cached.addressKey === addressKey && Array.isArray(cached.features)) {
+            const cachedCandidates = parsePhotonFeatures(cached.features, cleanAddress);
+            if (cachedCandidates.length > 0) {
+              setAddressPinResults(cachedCandidates);
+              return;
+            }
+          }
+        }
+      } catch {
+        // Invalid or unavailable local cache falls through to a fresh explicit search.
+      }
+
       const query = /\bindia\b/i.test(cleanAddress)
         ? cleanAddress
         : `${cleanAddress}, Assam, India`;
@@ -288,6 +307,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (candidates.length === 0) {
         setAddressPinError('No usable map location was found. Try adding a road, village or nearby landmark, or use Current GPS.');
         return;
+      }
+      try {
+        if (Array.isArray(data.features)) {
+          localStorage.setItem(cacheKey, JSON.stringify({
+            addressKey,
+            features: data.features.slice(0, 5),
+          }));
+        }
+      } catch {
+        // Local cache is optional; the validated current response remains usable.
       }
       setAddressPinResults(candidates);
     } catch (error) {
