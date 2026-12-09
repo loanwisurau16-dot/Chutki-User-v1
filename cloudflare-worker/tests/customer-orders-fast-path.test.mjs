@@ -8,6 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const worker = fs.readFileSync(path.join(root, 'cloudflare-worker/src/index.js'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
 const api = fs.readFileSync(path.join(root, 'src/services/cloudflareApi.ts'), 'utf8');
+const ordersIndexMigration = fs.readFileSync(path.join(root, 'cloudflare-worker/migrations/0015_customer_orders_fast_path_index.sql'), 'utf8');
 
 test('Customer fast orders endpoint is authenticated and restricted to the caller', () => {
   const start = worker.indexOf('if (url.pathname === "/api/customer/orders"');
@@ -52,4 +53,10 @@ test('local checkout and cancellation force an immediate order refresh', () => {
   const occurrences = app.match(/await refreshCustomerOrders\(true\);/g) || [];
   assert.equal(occurrences.length, 2, 'checkout and confirmed cancellation must each force a refresh');
   assert.ok(app.includes('if (!ordersHydratedRef.current) {\n          setCachedOrders(snapshot.orders'), 'bootstrap should only seed the initial order snapshot');
+});
+
+
+test('Customer fast-order lookup has a customer-scoped newest-first D1 index', () => {
+  assert.ok(ordersIndexMigration.includes('CREATE INDEX IF NOT EXISTS idx_orders_customer_created_desc'), 'customer order refresh migration must create the composite index');
+  assert.ok(ordersIndexMigration.includes('ON orders(customer_id, created_at DESC)'), 'composite index must match WHERE customer_id and ORDER BY created_at DESC');
 });
