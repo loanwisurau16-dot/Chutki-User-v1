@@ -1470,7 +1470,8 @@ export default function App() {
   };
 
   const handleCheckoutGps = (addressForPin: string) => {
-    const addressKey = normalizeDeliveryAddress(addressForPin);
+    const address = sanitizeInputBounded(addressForPin, 220);
+    const addressKey = normalizeDeliveryAddress(address);
     if (addressKey.length < 6) {
       showToast('Enter your delivery address before attaching the GPS pin.', 'danger');
       return;
@@ -1481,54 +1482,29 @@ export default function App() {
     }
     setIsFetchingCheckoutGps(true);
     navigator.geolocation.getCurrentPosition(
-      async (pos) => {
+      (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
         const link = `https://www.google.com/maps?q=${lat},${lng}`;
+        const pin: DeliveryPin = {
+          lat, lng, locationLink: link, addressKey,
+          label: 'Current GPS location', source: 'GPS',
+        };
+        setCheckoutDeliveryPin(pin);
         setDetectedLat(lat);
         setDetectedLng(lng);
         setDetectedLocationLink(link);
-        setCheckoutDeliveryPin({
-          lat, lng, locationLink: link, addressKey,
-          label: 'Current GPS location', source: 'GPS',
-        });
-        try {
-          const resp = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1`
-          );
-          const data = (await resp.json()) as {
-            address?: {
-              house_number?: string;
-              road?: string;
-              suburb?: string;
-              village?: string;
-              town?: string;
-              city?: string;
-            };
-          };
-          if (data?.address) {
-            const addr = data.address;
-            const area = addr.village || addr.town || addr.city || 'Gossaigaon';
-            const built =
-              [addr.house_number, addr.road || addr.suburb, area]
-                .filter(Boolean)
-                .join(', ') || 'Gossaigaon';
-            setCustomerProfile((prev) => ({
-              ...(prev || {}),
-              lat,
-              lng,
-              locationLink: link,
-              address: built,
-            }));
-          } else {
-            setCustomerProfile((prev) => ({ ...(prev || {}), lat, lng, locationLink: link }));
-          }
-        } catch {
-          setCustomerProfile((prev) => ({ ...(prev || {}), lat, lng, locationLink: link }));
-        } finally {
-          setIsFetchingCheckoutGps(false);
-        }
-        showToast('📍 Doorstep GPS Fixed!', 'success');
+        // Preserve the address the customer typed; do not replace it with a reverse-geocoded area name.
+        setCustomerProfile((prev) => ({
+          ...(prev || {}),
+          lat, lng, locationLink: link, address,
+        }));
+        // Save this explicit address + GPS pair for the customer's next checkout.
+        void customerAction('profile_patch', { address, lat, lng, locationLink: link })
+          .catch((error) => console.warn('[Chutki] Could not persist checkout GPS pin.', error));
+        setIsFetchingCheckoutGps(false);
+        triggerHaptic('success');
+        showToast('📍 Delivery GPS pin attached to this address.', 'success');
       },
       (err) => {
         setIsFetchingCheckoutGps(false);
