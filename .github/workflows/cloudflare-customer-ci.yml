@@ -29,6 +29,10 @@ jobs:
         run: node --test cloudflare-worker/tests/customer-cod-restriction.test.mjs
       - name: Customer fast order card refresh and bounded read-model regression tests
         run: node --test cloudflare-worker/tests/customer-orders-fast-path.test.mjs
+      - name: Customer live order WebSocket, Durable Object and fallback regression tests
+        run: node --test cloudflare-worker/tests/customer-order-realtime.test.mjs
+      - name: Customer order Durable Object module syntax check
+        run: node --check cloudflare-worker/src/customer-order-events.mjs
       - name: Automatic Rider dispatch regression tests
         run: node --test cloudflare-worker/tests/auto-rider-dispatch.test.mjs
       - name: Rider first-sync N+1 query regression test

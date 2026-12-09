@@ -443,6 +443,146 @@ export const getCustomerBootstrap = () =>
 export const getCustomerOrders = () =>
   cloudflareRequest<CustomerOrdersSnapshot>("/api/customer/orders", { cache: "no-store" });
 
+/**
+ * Subscribe to customer-only order invalidation signals. The socket never
+ * receives order details; callers re-fetch the authenticated D1 snapshot.
+ */
+export function subscribeCustomerOrderUpdates(
+  onUpdate: () => void,
+  onConnectionChange?: (connected: boolean) => void,
+): () => void {
+  const ownerUid = cloudflareSession.getUser()?.uid;
+  if (!ownerUid || typeof window === "undefined" || typeof WebSocket === "undefined") {
+    onConnectionChange?.(false);
+    return () => {};
+  }
+
+  let disposed = false;
+  let connecting = false;
+  let reconnectDelayMs = 1_000;
+  let reconnectTimer: number | null = null;
+  let socket: WebSocket | null = null;
+
+  const canConnect = () =>
+    !disposed &&
+    navigator.onLine &&
+    document.visibilityState === "visible" &&
+    cloudflareSession.getUser()?.uid === ownerUid;
+
+  const clearReconnect = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const queueReconnect = () => {
+    if (!canConnect() || reconnectTimer !== null) return;
+    const delay = reconnectDelayMs;
+    reconnectDelayMs = Math.min(30_000, Math.max(1_000, reconnectDelayMs * 2));
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, delay);
+  };
+
+  const stopSocket = () => {
+    const current = socket;
+    socket = null;
+    if (current && current.readyState < WebSocket.CLOSING) {
+      try { current.close(1000, "Customer Orders tab inactive"); } catch {}
+    }
+    onConnectionChange?.(false);
+  };
+
+  const connect = async () => {
+    if (!canConnect() || connecting || socket) return;
+    connecting = true;
+    clearReconnect();
+    try {
+      const result = await cloudflareRequest<{ success: true; ticket: string }>(
+        "/api/customer/orders/live-ticket",
+        { method: "POST", body: "{}" },
+      );
+      if (!canConnect() || !result.ticket) return;
+
+      const socketUrl = apiBase()
+        .replace(/^https:/i, "wss:")
+        .replace(/^http:/i, "ws:") + "/api/customer/orders/live";
+      const current = new WebSocket(socketUrl, [
+        "chutki-orders-v1",
+        "ticket." + result.ticket,
+      ]);
+      socket = current;
+
+      current.onopen = () => {
+        if (disposed || socket !== current) return;
+        reconnectDelayMs = 1_000;
+        onConnectionChange?.(true);
+        // Recover any transition that happened while this client was offline.
+        onUpdate();
+      };
+      current.onmessage = (event) => {
+        if (disposed || socket !== current) return;
+        try {
+          const message = JSON.parse(String(event.data)) as { type?: string };
+          if (message.type === "orders_changed") onUpdate();
+        } catch {
+          // Ignore unknown or malformed notification frames.
+        }
+      };
+      current.onerror = () => {
+        // onclose owns the reconnect path; avoid parallel retries here.
+        try { current.close(); } catch {}
+      };
+      current.onclose = () => {
+        if (socket === current) socket = null;
+        onConnectionChange?.(false);
+        queueReconnect();
+      };
+    } catch {
+      onConnectionChange?.(false);
+      queueReconnect();
+    } finally {
+      connecting = false;
+    }
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === "visible" && navigator.onLine) {
+      clearReconnect();
+      void connect();
+    } else {
+      clearReconnect();
+      stopSocket();
+    }
+  };
+  const handleOnline = () => {
+    if (document.visibilityState === "visible") {
+      clearReconnect();
+      void connect();
+    }
+  };
+  const handleOffline = () => {
+    clearReconnect();
+    stopSocket();
+  };
+
+  document.addEventListener("visibilitychange", handleVisibility);
+  window.addEventListener("online", handleOnline);
+  window.addEventListener("offline", handleOffline);
+  void connect();
+
+  return () => {
+    disposed = true;
+    clearReconnect();
+    document.removeEventListener("visibilitychange", handleVisibility);
+    window.removeEventListener("online", handleOnline);
+    window.removeEventListener("offline", handleOffline);
+    stopSocket();
+  };
+}
+
 export interface CustomerCodPolicy {
   success: true;
   mode: 'AUTO' | 'RESTRICT' | 'ALLOW';

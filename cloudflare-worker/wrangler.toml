@@ -1,0 +1,25 @@
+name = "chutki-api"
+main = "src/index.js"
+compatibility_date = "2026-11-27"
+
+# Shared production API. The D1 database is preserved; no SQL migration is
+# needed for the realtime notification channel.
+[[d1_databases]]
+binding = "DB"
+database_name = "chutki-production"
+database_id = "abcb8897-0059-4a36-be4b-7ad661c0f71b"
+
+[[durable_objects.bindings]]
+name = "ORDER_EVENTS"
+class_name = "CustomerOrderEvents"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CustomerOrderEvents"]
+
+[vars]
+ALLOWED_ORIGINS = ""
+GOOGLE_CLIENT_ID = "396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpcn3.apps.googleusercontent.com"
+
+# JWT_SECRET and provider credentials must be uploaded as Worker secrets.
+# Never put secret values in this file or in Git.

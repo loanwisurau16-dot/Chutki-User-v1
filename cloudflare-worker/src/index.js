@@ -7,6 +7,8 @@ import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
+import { CustomerOrderEvents } from "./customer-order-events.mjs";
+export { CustomerOrderEvents };
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -230,6 +232,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     const cashbackStatements = await buildPaytmCashbackStatements(env, order, now);
     if (cashbackStatements.length) await env.DB.batch(cashbackStatements);
     await dispatchUnassignedOrders(env);
+    try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, alreadyVerified: true };
   }
   const config = getPaytmConfig(env);
@@ -268,6 +271,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     ];
     await env.DB.batch(statements);
     await dispatchUnassignedOrders(env);
+    try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
   }
   if (state === "TXN_FAILURE") {
@@ -277,6 +281,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
       env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','refunded')")
         .bind(now, order.customer_id, order.batch_group_id)
     ]);
+    try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
     return { found: true, status: "TXN_FAILURE", orderId: payment.order_id, message: String(info.resultMsg || "Payment failed").slice(0, 180) };
   }
   await env.DB.prepare("UPDATE payments SET status='pending' WHERE id=? AND status NOT IN ('success','failed','amount_mismatch')").bind(payment.id).run();
@@ -632,6 +637,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     ...cashbackStatements
   ]);
   await dispatchUnassignedOrders(env);
+  try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
   let meta = {};
@@ -1035,6 +1041,29 @@ async function makeToken(user, secret, sessionIssuedAt = Math.floor(Date.now() /
     "HMAC", key, encoder.encode(input)
   );
 
+  return input + "." + b64(new Uint8Array(signature));
+}
+
+async function makeCustomerOrdersSocketTicket(user, secret) {
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = now + 90;
+  const header = b64(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload = b64(encoder.encode(JSON.stringify({
+    sub: user.id,
+    role: "customer",
+    tv: Number(user.token_version || 0),
+    iat: now,
+    exp: expiresAt,
+    max_exp: expiresAt,
+    typ: "customer_orders_ws"
+  })));
+  const input = header + "." + payload;
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(input));
   return input + "." + b64(new Uint8Array(signature));
 }
 
@@ -1669,8 +1698,39 @@ async function checkRiderOperationalAccess(user, env) {
      return { assignedCount: 0, assignedOrders: [], error: true };
    }
  }
+async function publishCustomerOrderChanges(env, orderIds) {
+  if (!env?.ORDER_EVENTS || !Array.isArray(orderIds) || !orderIds.length) return 0;
+  const ids = [...new Set(orderIds
+    .map(value => String(value || "").trim())
+    .filter(value => value.length > 0 && value.length <= 100))].slice(0, 40);
+  if (!ids.length) return 0;
+
+  const placeholders = ids.map(() => "?").join(",");
+  const result = await env.DB.prepare(
+    `SELECT DISTINCT customer_id FROM orders WHERE id IN (${placeholders}) AND customer_id IS NOT NULL`
+  ).bind(...ids).all();
+  const customerIds = [...new Set((result.results || [])
+    .map(row => String(row.customer_id || "").trim())
+    .filter(Boolean))];
+
+  const deliveries = await Promise.all(customerIds.map(async customerId => {
+    const room = env.ORDER_EVENTS.getByName(customerId);
+    return room.publishOrderChanged();
+  }));
+  return deliveries.reduce((sum, count) => sum + Number(count || 0), 0);
+}
+
+function scheduleCustomerOrderChanges(env, orderIds, ctx) {
+  const publish = publishCustomerOrderChanges(env, orderIds).catch(error => {
+    console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160));
+    return 0;
+  });
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(publish);
+  else void publish;
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     // Compatibility adapter for the original Kotlin Rider app payload naming.
     const incoming = new URL(request.url);
     const aliases = {
@@ -2797,6 +2857,52 @@ export default {
       }
     }
 
+    // CUSTOMER ORDER LIVE CHANNEL: issue a short-lived ticket without putting the
+    // long-lived customer JWT in a WebSocket URL or browser subprotocol.
+    if (url.pathname === "/api/customer/orders/live-ticket" && request.method === "POST") {
+      if (!env.ORDER_EVENTS) return response({ success: false, message: "Live order updates are not configured" }, 503);
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const ticket = await makeCustomerOrdersSocketTicket(authResult.user, env.JWT_SECRET);
+      return response({ success: true, ticket, expiresInSeconds: 90 });
+    }
+
+    // The ticket arrives as a WebSocket subprotocol because browsers cannot set
+    // Authorization headers on WebSocket constructors. It is validated before
+    // the request reaches the per-customer Durable Object. The order room only
+    // broadcasts a generic invalidation signal, never order or personal data.
+    if (url.pathname === "/api/customer/orders/live" && request.method === "GET") {
+      if (!env.ORDER_EVENTS) return response({ success: false, message: "Live order updates are not configured" }, 503);
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return response({ success: false, message: "WebSocket upgrade required" }, 426);
+      }
+      const offeredProtocols = String(request.headers.get("Sec-WebSocket-Protocol") || "")
+        .split(",").map(value => value.trim()).filter(Boolean);
+      const ticketProtocol = offeredProtocols.find(value => value.startsWith("ticket."));
+      if (!offeredProtocols.includes("chutki-orders-v1") || !ticketProtocol) {
+        return response({ success: false, message: "Customer order WebSocket ticket is required" }, 401);
+      }
+      const ticket = ticketProtocol.slice("ticket.".length);
+      const ticketPayload = await verifyToken(ticket, env.JWT_SECRET);
+      if (!ticketPayload || ticketPayload.typ !== "customer_orders_ws" ||
+          String(ticketPayload.role || "").toLowerCase() !== "customer") {
+        return response({ success: false, message: "Customer order WebSocket ticket is invalid or expired" }, 401);
+      }
+      const authRequest = new Request(url.toString(), {
+        method: "GET",
+        headers: { Authorization: "Bearer " + ticket }
+      });
+      const authResult = await getAuthUser(authRequest, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+
+      const room = env.ORDER_EVENTS.getByName(authResult.user.id);
+      return room.fetch(request);
+    }
+
     // CUSTOMER ORDERS FAST PATH: small, customer-scoped read model for the live Orders tab.
     // Keep this separate from bootstrap so frequent status refreshes never reload the full catalog.
     if (url.pathname === "/api/customer/orders" && request.method === "GET") {
@@ -3291,6 +3397,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
+          scheduleCustomerOrderChanges(env, orderRows.map(order => order.id), ctx);
           return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
@@ -3542,6 +3649,7 @@ export default {
               });
             }
           }
+          scheduleCustomerOrderChanges(env, [orderId], ctx);
           return response({ success: true, inventoryRestored: true });
         }
 
@@ -4723,6 +4831,7 @@ if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
     const dispatchResult = await dispatchUnassignedOrders(env);
+    scheduleCustomerOrderChanges(env, [orderId, ...(dispatchResult.assignedOrders || []).map(item => item.orderId)], ctx);
     const assignment = await env.DB.prepare(
       "SELECT o.rider_id,o.rider_accepted_at,u.name AS rider_name,u.phone AS rider_phone " +
       "FROM orders o LEFT JOIN users u ON u.id=o.rider_id WHERE o.id=? AND o.store_id=? LIMIT 1"
@@ -4798,6 +4907,7 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({ success: true, order_id: orderId, status: "cancelled", inventoryRestored: true });
   } catch {
     return response({ success: false, message: "Could not reject order" }, 500);
@@ -5657,6 +5767,7 @@ if (
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    scheduleCustomerOrderChanges(env, [orderId, ...(dispatchResult.assignedOrders || []).map(item => item.orderId)], ctx);
     const visiblePickupCode = pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash);
     if (!visiblePickupCode) return response({ success: false, message: "Pickup code could not be recovered securely. Reissue it and retry." }, 500);
     return response({
@@ -5780,6 +5891,7 @@ if (
       return response({ success: false, message: "Pickup verification state changed. Refresh and retry." }, 409);
     }
 
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({
       success: true,
       message: "Pickup verified successfully. Rider cancellation is now locked.",
@@ -5863,6 +5975,7 @@ if (
     } catch (error) {
       return response({ success: false, message: "Delivery could not be completed; order state was not changed. Refresh and retry." }, 409);
     }
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({ success: true, order_id: orderId, status: "delivered", earningPaise: earning });
   } catch (error) {
     return response({ success: false, message: "Could not complete delivery" }, 500);
@@ -6722,6 +6835,7 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
     }
 
     const dispatchResult = await dispatchUnassignedOrders(env);
+    scheduleCustomerOrderChanges(env, [orderId, ...(dispatchResult.assignedOrders || []).map(item => item.orderId)], ctx);
     const visiblePickupCode = isPickupIssue
       ? (pickupCode || await getEncryptedPickupCode(env, orderId, pickupCodeHash))
       : null;
@@ -7268,6 +7382,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           }
         }
 
+        scheduleCustomerOrderChanges(env, groupRows.map(row => row.id), ctx);
         return response({
           success: true,
           message: "Complete checkout assigned to one Rider",
@@ -7754,6 +7869,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       } catch {
         return response({success:false,message:"Checkout group changed while accepting. No orders were accepted; refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, expandedIds, ctx);
       return response({success:true,acceptedOrderIds:expandedIds,acceptedAt:now});
     }
     // RIDER: PASS A PRE-PICKUP TRIP TO THE NEXT AVAILABLE APPROVED RIDER.
@@ -7861,6 +7977,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       }catch{
         return response({success:false,message:"Checkout group reassignment failed atomically. No orders were reassigned; refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, ids, ctx);
       return response({success:true,reassigned:true,reassignedTo:next.id,reassignedOrderIds:ids,checkoutGroups:[...groups.keys()]});
     }
     // RIDER: START THE DELIVERY LEG AFTER VERIFIED PICKUP.
@@ -7898,6 +8015,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       } catch {
         return response({success:false,message:"Transit update failed atomically. Refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, ids, ctx);
       return response({success:true,status:"out_for_delivery",orderIds:ids});
     }
 
@@ -8034,6 +8152,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       }catch(error){
         return response({success:false,message:"Delivery could not be completed; order state was not changed. Refresh and retry."},409);
       }
+      scheduleCustomerOrderChanges(env, prepared.map(order => order.id), ctx);
       return response({
         success:true,
         checkoutGroupId:groupId,
@@ -8162,6 +8281,7 @@ if (riderPickupMatch && request.method === "POST") {
     } catch (error) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({
       success: true,
       message: "Pickup verified successfully. Rider cancellation is now locked.",
@@ -9003,6 +9123,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(out[0]?.meta?.changes!==1 || out[1]?.meta?.changes!==1) {
             return response({success:false,message:"Order changed; refresh and retry"},409);
           }
+          scheduleCustomerOrderChanges(env, [oid], ctx);
           return response({success:true,refunded:refund,inventoryRestored:restoreInventory});
         }
 
@@ -9087,6 +9208,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
           const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
           const dispatchResult = approve ? await dispatchUnassignedOrders(env) : { assignedCount: 0 };
+          scheduleCustomerOrderChanges(env, groupRows.map(row => row.id), ctx);
           return response({success:true,orderCount:groupRows.length,batchGroupId:reviewGroupKey,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
         }
         if (b.action === "feedback-resolve") {
