@@ -873,6 +873,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             className="form-input"
             style={{ padding: '0.6rem', marginBottom: '6px' }}
             placeholder="House/Flat No, Landmark, Road name..."
+            maxLength={220}
             value={address}
             onChange={(e) => {
               setAddress(e.target.value);
@@ -1568,6 +1569,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <>
               <i className="fa-solid fa-spinner fa-spin" /> Placing Order...
             </>
+          ) : !matchingDeliveryPin ? (
+            'Attach Delivery Map Pin'
           ) : hasClosedStore ? (
             'Remove Closed Store Items'
           ) : belowMinOrder ? (
