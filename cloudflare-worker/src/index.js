@@ -232,6 +232,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     const cashbackStatements = await buildPaytmCashbackStatements(env, order, now);
     if (cashbackStatements.length) await env.DB.batch(cashbackStatements);
     await dispatchUnassignedOrders(env);
+    try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, alreadyVerified: true };
   }
   const config = getPaytmConfig(env);
