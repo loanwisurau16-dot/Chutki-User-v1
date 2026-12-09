@@ -15,6 +15,11 @@ import {
   validateUpiUtr,
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
+import {
+  normalizeDeliveryAddress,
+  parsePhotonFeatures,
+  type DeliveryPin,
+} from '../utils/deliveryLocation';
 
 type PaymentToast = (msg: string, type?: 'success' | 'danger' | 'info') => void;
 
@@ -85,13 +90,13 @@ interface CheckoutModalProps {
   minOrderAmount?: number;
   initialAddress: string;
   initialPhone: string;
-  hasGpsAttached: boolean;
+  deliveryPins?: DeliveryPin[];
   isFetchingGps: boolean;
   isPlacingOrder: boolean;
   isActivatingPlus?: boolean;
   onClose: () => void;
   onUpdateCart: (itemId: string, storeId: string, change: number) => void;
-  onFetchGps: () => void;
+  onFetchGps: (address: string) => void;
   onActivatePlus: () => void;
   onPlaceOrder: (payload: {
     address: string;
@@ -107,6 +112,9 @@ interface CheckoutModalProps {
     cardNumber?: string;
     cardExpiry?: string;
     cardCvv?: string;
+    lat?: number;
+    lng?: number;
+    locationLink?: string;
   }) => void;
   showToast: (msg: string, type?: 'success' | 'danger' | 'info') => void;
 }
@@ -141,7 +149,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   minOrderAmount = 0,
   initialAddress,
   initialPhone,
-  hasGpsAttached,
+  deliveryPins = [],
   isFetchingGps,
   isPlacingOrder,
   isActivatingPlus = false,
@@ -180,6 +188,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [isSharePanelOpen, setIsSharePanelOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [isOpeningUpiApp, setIsOpeningUpiApp] = useState(false);
+  const [resolvedAddressPin, setResolvedAddressPin] = useState<DeliveryPin | null>(null);
+  const [addressPinResults, setAddressPinResults] = useState<DeliveryPin[]>([]);
+  const [isResolvingAddressPin, setIsResolvingAddressPin] = useState(false);
+  const [addressPinError, setAddressPinError] = useState('');
+  const addressPinSearchInFlightRef = useRef(false);
+
+  const currentAddressKey = normalizeDeliveryAddress(address);
+  const matchingDeliveryPin =
+    (resolvedAddressPin?.addressKey === currentAddressKey ? resolvedAddressPin : null) ||
+    deliveryPins.find((pin) => pin.addressKey === currentAddressKey) ||
+    null;
 
   const wasOpenRef = useRef(false);
 
@@ -198,6 +217,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setCardNumber('');
       setCardExpiry('');
       setCardCvv('');
+      setResolvedAddressPin(null);
+      setAddressPinResults([]);
+      setAddressPinError('');
       setIsSharePanelOpen(false);
       setShareCopied(false);
       setPaymentMode(defaultPayMode);
@@ -234,6 +256,49 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setDeliverySlot('EXPRESS_15');
     }
   }, [allowScheduledDelivery, deliverySlot]);
+
+  const handleFindAddressPin = async () => {
+    const cleanAddress = address.trim();
+    if (cleanAddress.length < 6) {
+      setAddressPinError('Enter the full delivery address first.');
+      return;
+    }
+    if (addressPinSearchInFlightRef.current) return;
+
+    addressPinSearchInFlightRef.current = true;
+    setIsResolvingAddressPin(true);
+    setAddressPinError('');
+    setAddressPinResults([]);
+    setResolvedAddressPin(null);
+    try {
+      // Photon is called only after the customer explicitly taps this button.
+      // No keystroke autocomplete or background address lookup is performed.
+      const query = /\\bindia\\b/i.test(cleanAddress)
+        ? cleanAddress
+        : `${cleanAddress}, Assam, India`;
+      const params = new URLSearchParams({ q: query, limit: '5', lang: 'en' });
+      const response = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) {
+        throw new Error(`Map search is temporarily unavailable (${response.status}).`);
+      }
+      const data = await response.json() as { features?: unknown };
+      const candidates = parsePhotonFeatures(data.features, cleanAddress);
+      if (candidates.length === 0) {
+        setAddressPinError('No usable map location was found. Try adding a road, village or nearby landmark, or use Current GPS.');
+        return;
+      }
+      setAddressPinResults(candidates);
+    } catch (error) {
+      setAddressPinError(error instanceof Error
+        ? error.message
+        : 'Could not search this address. Use Current GPS and retry.');
+    } finally {
+      addressPinSearchInFlightRef.current = false;
+      setIsResolvingAddressPin(false);
+    }
+  };
 
   const couponMinThreshold = cmsCouponMinOrder > 0 ? cmsCouponMinOrder : 100;
   useEffect(() => {
@@ -780,7 +845,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               className="btn btn-outline btn-sm"
               id="btn-checkout-gps"
               disabled={isFetchingGps}
-              onClick={onFetchGps}
+              onClick={() => onFetchGps(address)}
               style={{
                 color: 'var(--brand-green)',
                 borderColor: 'var(--brand-green)',
@@ -809,10 +874,96 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             style={{ padding: '0.6rem', marginBottom: '6px' }}
             placeholder="House/Flat No, Landmark, Road name..."
             value={address}
-            onChange={(e) => setAddress(e.target.value)}
+            onChange={(e) => {
+              setAddress(e.target.value);
+              setResolvedAddressPin(null);
+              setAddressPinResults([]);
+              setAddressPinError('');
+            }}
             required
           />
-          {hasGpsAttached && (
+          <div style={{ display: 'flex', gap: '8px', margin: '4px 0 7px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={isResolvingAddressPin || address.trim().length < 6}
+              onClick={() => void handleFindAddressPin()}
+              style={{ color: 'var(--brand-green)', borderColor: 'var(--brand-green)' }}
+            >
+              <i className={isResolvingAddressPin ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-map-location-dot'} />{' '}
+              {isResolvingAddressPin ? 'Finding map pin...' : 'Find map pin for address'}
+            </button>
+          </div>
+          {!matchingDeliveryPin && (
+            <div style={{ fontSize: '0.69rem', lineHeight: 1.45, color: '#92400e', marginBottom: '7px' }}>
+              Address text alone is not a delivery pin. Use Current GPS or find and select a map result below.
+              Tapping Find map pin sends this address to Photon (OpenStreetMap-based search) to find map candidates.
+            </div>
+          )}
+          {addressPinError && (
+            <div role="alert" style={{ color: '#b91c1c', fontSize: '0.72rem', marginBottom: '7px' }}>
+              {addressPinError}
+            </div>
+          )}
+          {addressPinResults.length > 0 && (
+            <div style={{ border: '1px solid var(--border)', borderRadius: '10px', padding: '8px', marginBottom: '8px' }}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 800, marginBottom: '6px', color: '#475569' }}>
+                CHOOSE THE RESULT THAT MATCHES YOUR DELIVERY LOCATION
+              </div>
+              {addressPinResults.map((candidate, index) => (
+                <button
+                  key={`${candidate.lat},${candidate.lng},${index}`}
+                  type="button"
+                  onClick={() => {
+                    setResolvedAddressPin(candidate);
+                    setAddressPinResults([]);
+                    setAddressPinError('');
+                    showToast('Delivery map pin attached. Check the map location before placing your order.', 'success');
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'block',
+                    textAlign: 'left',
+                    border: '1px solid var(--border)',
+                    borderRadius: '8px',
+                    background: '#fff',
+                    padding: '9px',
+                    marginBottom: '6px',
+                    color: '#1f2937',
+                  }}
+                >
+                  <strong style={{ display: 'block', fontSize: '0.75rem' }}>{candidate.label}</strong>
+                  <span style={{ fontSize: '0.65rem', color: '#64748b' }}>
+                    {candidate.lat.toFixed(5)}, {candidate.lng.toFixed(5)} · Select this pin
+                  </span>
+                </button>
+              ))}
+              <div style={{ fontSize: '0.65rem', color: '#64748b' }}>
+                Map search: <a href="https://photon.komoot.io/" target="_blank" rel="noreferrer">Photon</a> · © OpenStreetMap contributors.
+                Results may identify a road or locality rather than the exact doorstep.
+              </div>
+            </div>
+          )}
+          {matchingDeliveryPin && (
+            <div
+              id="checkout-gps-status"
+              style={{
+                background: '#e8f5e9',
+                border: '1px solid #a7f3d0',
+                borderRadius: '8px',
+                padding: '7px 9px',
+                fontSize: '0.72rem',
+                color: '#065f46',
+                fontWeight: 800,
+                marginBottom: '7px',
+              }}
+            >
+              <i className="fa-solid fa-location-dot" /> Delivery pin attached: {matchingDeliveryPin.label}
+              <div style={{ fontWeight: 600, marginTop: '3px' }}>
+                <a href={matchingDeliveryPin.locationLink} target="_blank" rel="noreferrer">Check pin on map</a>
+              </div>
+            </div>
+          )}
             <div
               id="checkout-gps-status"
               style={{
@@ -1386,6 +1537,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           disabled={
             isPlacingOrder ||
             availablePayModes.length === 0 ||
+            !matchingDeliveryPin ||
             hasClosedStore ||
             belowMinOrder
           }
@@ -1404,6 +1556,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               cardNumber,
               cardExpiry,
               cardCvv,
+              lat: matchingDeliveryPin?.lat,
+              lng: matchingDeliveryPin?.lng,
+              locationLink: matchingDeliveryPin?.locationLink,
             })
           }
           id="btn-place-order"
