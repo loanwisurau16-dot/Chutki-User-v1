@@ -269,6 +269,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
       ...cashbackStatements
     ];
     await env.DB.batch(statements);
+    void publishCustomerOrderChanges(env, [payment.order_id]).catch(error => console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)));
     await dispatchUnassignedOrders(env);
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
   }
@@ -5971,6 +5972,7 @@ if (
     } catch (error) {
       return response({ success: false, message: "Delivery could not be completed; order state was not changed. Refresh and retry." }, 409);
     }
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({ success: true, order_id: orderId, status: "delivered", earningPaise: earning });
   } catch (error) {
     return response({ success: false, message: "Could not complete delivery" }, 500);
@@ -8276,6 +8278,7 @@ if (riderPickupMatch && request.method === "POST") {
     } catch (error) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
     }
+    scheduleCustomerOrderChanges(env, [orderId], ctx);
     return response({
       success: true,
       message: "Pickup verified successfully. Rider cancellation is now locked.",
