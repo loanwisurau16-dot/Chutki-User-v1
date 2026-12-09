@@ -43,7 +43,7 @@ test('Orders tab uses adaptive fast foreground polling without catalog reloads',
   assert.ok(api.includes('"/api/customer/orders"'), 'API client must call the dedicated endpoint');
   assert.ok(api.includes('{ cache: "no-store" }'), 'status data must bypass stale browser caches');
   assert.ok(app.includes('getCustomerOrders'), 'App must use the lightweight API client');
-  assert.ok(app.includes("const pollIntervalMs = hasActiveCustomerOrders ? 2_000 : 5_000;"), 'active orders must refresh every two seconds while idle views stay at five seconds');
+  assert.ok(app.includes("const pollIntervalMs = customerOrderSocketConnected ? 60_000 : hasActiveCustomerOrders ? 2_000 : 5_000;"), "active orders keep two-second polling as a fallback and switch to a 60-second safety refresh only while the socket is connected");
   assert.ok(app.includes('window.setInterval(refresh, pollIntervalMs)'), 'Orders tab must use the adaptive polling interval');
   assert.ok(app.includes("activeTab !== 'orders'"), 'polling must stop outside the Orders tab');
   assert.ok(app.includes("document.visibilityState !== 'visible'"), 'hidden apps must not generate polling traffic');
