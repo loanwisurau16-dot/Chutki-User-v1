@@ -269,8 +269,8 @@ async function syncPaytmPayment(env, gatewayOrderId) {
       ...cashbackStatements
     ];
     await env.DB.batch(statements);
-    void publishCustomerOrderChanges(env, [payment.order_id]).catch(error => console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)));
     await dispatchUnassignedOrders(env);
+    void publishCustomerOrderChanges(env, [payment.order_id]).catch(error => console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)));
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
   }
   if (state === "TXN_FAILURE") {
@@ -635,6 +635,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     ...cashbackStatements
   ]);
   await dispatchUnassignedOrders(env);
+  void publishCustomerOrderChanges(env, [payment.order_id]).catch(error => console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)));
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
   let meta = {};
