@@ -271,7 +271,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
     ];
     await env.DB.batch(statements);
     await dispatchUnassignedOrders(env);
-    void publishCustomerOrderChanges(env, [payment.order_id]).catch(error => console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)));
+    try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
     return { found: true, status: "TXN_SUCCESS", orderId: payment.order_id, txnId, amountPaise: returnedPaise };
   }
   if (state === "TXN_FAILURE") {
@@ -281,6 +281,7 @@ async function syncPaytmPayment(env, gatewayOrderId) {
       env.DB.prepare("UPDATE orders SET payment_status='failed',updated_at=? WHERE customer_id=? AND batch_group_id=? AND payment_method='PAYTM' AND LOWER(COALESCE(payment_status,'')) NOT IN ('verified','refunded')")
         .bind(now, order.customer_id, order.batch_group_id)
     ]);
+    try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
     return { found: true, status: "TXN_FAILURE", orderId: payment.order_id, message: String(info.resultMsg || "Payment failed").slice(0, 180) };
   }
   await env.DB.prepare("UPDATE payments SET status='pending' WHERE id=? AND status NOT IN ('success','failed','amount_mismatch')").bind(payment.id).run();
