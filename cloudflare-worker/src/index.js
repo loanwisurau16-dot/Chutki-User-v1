@@ -636,7 +636,7 @@ async function syncFamGatewayPayment(env,gatewayOrderId) {
     ...cashbackStatements
   ]);
   await dispatchUnassignedOrders(env);
-  void publishCustomerOrderChanges(env, [payment.order_id]).catch(error => console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)));
+  try { await publishCustomerOrderChanges(env, [payment.order_id]); } catch (error) { console.warn("CUSTOMER_ORDER_PUSH_FAILED", String(error?.message || error).slice(0, 160)); }
 
   const latest = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(metaPath).first();
   let meta = {};
