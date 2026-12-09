@@ -992,6 +992,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <div style={{ fontWeight: 600, marginTop: '3px' }}>
                 <a href={matchingDeliveryPin.locationLink} target="_blank" rel="noreferrer">Check pin on map</a>
               </div>
+              {matchingDeliveryPin.source === 'PHOTON' && (
+                <div style={{ fontSize: '0.64rem', fontWeight: 600, marginTop: '3px' }}>
+                  Map data search: Photon · © OpenStreetMap contributors.
+                </div>
+              )}
             </div>
           )}
           <label
