@@ -7382,6 +7382,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             u.current_latitude, u.current_longitude, u.created_at,
             rp.vehicle_type, rp.vehicle_number, rp.upi_id,
             rp.approved, rp.suspended, rp.admin_note, rp.last_seen,
+            COALESCE(rp.online,0) AS duty_requested_online,
             CASE
               WHEN COALESCE(rp.online,0)=1
                 AND rp.last_seen IS NOT NULL
