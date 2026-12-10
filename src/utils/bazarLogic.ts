@@ -1078,6 +1078,7 @@ export interface DerivedGroupStatus {
   s4: boolean;
   isAllDelivered: boolean;
   isAllCancelled: boolean;
+  isAllTerminal: boolean;
 }
 
 export function normalizeOrderStatus(status?: string): string {
@@ -1090,8 +1091,12 @@ export function normalizeOrderStatus(status?: string): string {
 
 export function deriveGroupOrderStatus(group: GroupedOrder): DerivedGroupStatus {
   const normalizedStatuses = group.orders.map((o) => normalizeOrderStatus(o.status));
-  const isAllDelivered = normalizedStatuses.every((s) => s === 'DELIVERED');
-  const isAllCancelled = normalizedStatuses.every((s) => s === 'CANCELLED');
+  const isAllDelivered = normalizedStatuses.length > 0 &&
+    normalizedStatuses.every((s) => s === 'DELIVERED');
+  const isAllCancelled = normalizedStatuses.length > 0 &&
+    normalizedStatuses.every((s) => s === 'CANCELLED');
+  const isAllTerminal = normalizedStatuses.length > 0 &&
+    normalizedStatuses.every((s) => s === 'DELIVERED' || s === 'CANCELLED');
   const isAnyOut = normalizedStatuses.some((s) => s === 'OUT_FOR_DELIVERY');
   const isAnyReady = normalizedStatuses.some(
     (s) => s === 'READY_FOR_PICKUP' || s === 'PICKED_UP'
@@ -1110,7 +1115,8 @@ export function deriveGroupOrderStatus(group: GroupedOrder): DerivedGroupStatus 
     status = 'DELIVERED';
     stepProgressWidth = '100%';
     s2 = s3 = s4 = true;
-  } else if (isAllCancelled) {
+  } else if (isAllCancelled || isAllTerminal) {
+    // A mixed DELIVERED + CANCELLED multi-Store checkout is closed too.
     status = 'CANCELLED';
   } else if (isAnyOut) {
     status = 'OUT_FOR_DELIVERY';
@@ -1142,6 +1148,7 @@ export function deriveGroupOrderStatus(group: GroupedOrder): DerivedGroupStatus 
     s4,
     isAllDelivered,
     isAllCancelled,
+    isAllTerminal,
   };
 }
 
@@ -1360,11 +1367,13 @@ export type OrderFilterSegment = 'ACTIVE' | 'DELIVERED' | 'CANCELLED';
 export const PAST_ORDER_STATUSES = ['DELIVERED', 'CANCELLED'] as const;
 
 export function getActiveOrderGroups(groupedOrders: GroupedOrder[]): GroupedOrder[] {
-  return groupedOrders.filter((group) => {
-    const derived = deriveGroupOrderStatus(group);
-    if (derived.isAllCancelled || derived.isAllDelivered) return false;
-    return true;
-  });
+  return groupedOrders.filter((group) => !deriveGroupOrderStatus(group).isAllTerminal);
+}
+
+export function getCancellableOrdersForGroup(group: GroupedOrder): GroupedOrder['orders'] {
+  return group.orders.filter((order) =>
+    ['PLACED', 'ACCEPTED'].includes(normalizeOrderStatus(order.status))
+  );
 }
 
 export function getPastOrdersFromCache(
