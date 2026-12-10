@@ -24,6 +24,7 @@ import {
   formatDistanceKmLabel,
   generateDeliveryQrToken,
   getActiveOrderGroups,
+  getCancellableOrdersForGroup,
   getAvailableDeliverySlots,
   getPastOrdersFromCache,
   getProductStockInfo,
@@ -175,6 +176,76 @@ test('groups multi-store orders and derives stepper status', () => {
   assert.equal(derived.stepProgressWidth, '70%');
   assert.equal(derived.s3, true);
   assert.equal(derived.s4, false);
+});
+
+test('mixed terminal multi-Store groups leave Active and are not cancellable', () => {
+  const grouped = groupCustomerOrders({
+    o_cancelled: {
+      batchGroupId: 'COMBO_TERMINAL',
+      customerUid: 'u1',
+      restaurantId: 's1',
+      items: [],
+      totalAmount: 100,
+      status: 'CANCELLED',
+      createdAt: 1000,
+    },
+    o_delivered: {
+      batchGroupId: 'COMBO_TERMINAL',
+      customerUid: 'u1',
+      restaurantId: 's2',
+      items: [],
+      totalAmount: 50,
+      status: 'DELIVERED',
+      createdAt: 1000,
+    },
+  });
+
+  assert.equal(grouped.length, 1);
+  const derived = deriveGroupOrderStatus(grouped[0]);
+  assert.equal(derived.isAllTerminal, true);
+  assert.equal(derived.isAllCancelled, false);
+  assert.equal(derived.status, 'CANCELLED');
+  assert.equal(getActiveOrderGroups(grouped).length, 0);
+  assert.equal(getCancellableOrdersForGroup(grouped[0]).length, 0);
+});
+
+test('partially closed multi-Store groups keep only PLACED/ACCEPTED Store orders cancellable', () => {
+  const grouped = groupCustomerOrders({
+    o_cancelled: {
+      batchGroupId: 'COMBO_PARTIAL',
+      customerUid: 'u1',
+      restaurantId: 's1',
+      items: [],
+      totalAmount: 100,
+      status: 'CANCELLED',
+      createdAt: 1000,
+    },
+    o_accepted: {
+      batchGroupId: 'COMBO_PARTIAL',
+      customerUid: 'u1',
+      restaurantId: 's2',
+      items: [],
+      totalAmount: 50,
+      status: 'ACCEPTED',
+      createdAt: 1000,
+    },
+    o_delivered: {
+      batchGroupId: 'COMBO_PARTIAL',
+      customerUid: 'u1',
+      restaurantId: 's3',
+      items: [],
+      totalAmount: 25,
+      status: 'DELIVERED',
+      createdAt: 1000,
+    },
+  });
+
+  assert.equal(grouped.length, 1);
+  assert.equal(getActiveOrderGroups(grouped).length, 1);
+  assert.deepEqual(
+    getCancellableOrdersForGroup(grouped[0]).map((order) => order.orderId),
+    ['o_accepted']
+  );
 });
 
 test('getPastOrdersFromCache filters DELIVERED and CANCELLED orders newest-first', () => {
