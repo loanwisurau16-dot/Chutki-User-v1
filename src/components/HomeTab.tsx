@@ -16,6 +16,13 @@ import { PushPermissionBanner } from './PWAControls';
 import type { PushPermissionState } from '../hooks/usePushNotifications';
 import { triggerHaptic } from '../utils/haptics';
 
+const STORE_PRESET_EMOJI: Record<string, string> = {
+  'preset:grocery': '🛒',
+  'preset:vegetables': '🥬',
+  'preset:fruits': '🍎',
+  'preset:general': '🏪',
+};
+
 interface HomeTabProps {
   settings: AdminSettings;
   freeDeliveryMinOrder: number;
@@ -560,17 +567,34 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   onClick={() => onOpenStoreModal(sId)}
                 >
                   <div className="store-mini-thumb-wrap">
-                    <img
-                      src={s.imageUrl || DEFAULT_STORE_IMG}
-                      className="store-mini-thumb"
-                      loading="lazy"
-                      onError={(e) => {
-                        if (e.currentTarget.src !== DEFAULT_STORE_IMG) {
-                          e.currentTarget.src = DEFAULT_STORE_IMG;
-                        }
-                      }}
-                      alt={s.name || 'Store'}
-                    />
+                    {STORE_PRESET_EMOJI[String(s.imageUrl || '')] ? (
+                      <div
+                        className="store-mini-thumb"
+                        role="img"
+                        aria-label={`${s.name || 'Store'} icon`}
+                        style={{
+                          display: 'grid',
+                          placeItems: 'center',
+                          fontSize: '30px',
+                          background: '#eaf7ed',
+                          border: '1px solid #cce8d2',
+                        }}
+                      >
+                        {STORE_PRESET_EMOJI[String(s.imageUrl || '')]}
+                      </div>
+                    ) : (
+                      <img
+                        src={s.imageUrl || DEFAULT_STORE_IMG}
+                        className="store-mini-thumb"
+                        loading="lazy"
+                        onError={(e) => {
+                          if (e.currentTarget.src !== DEFAULT_STORE_IMG) {
+                            e.currentTarget.src = DEFAULT_STORE_IMG;
+                          }
+                        }}
+                        alt={s.name || 'Store'}
+                      />
+                    )}
                   </div>
                   <div style={{ flex: 1, minWidth: 0, paddingRight: allowFavoriteStores && onToggleFavoriteStore ? '34px' : undefined }}>
                     <div
