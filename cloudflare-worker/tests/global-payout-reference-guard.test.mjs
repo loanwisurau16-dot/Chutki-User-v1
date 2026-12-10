@@ -74,6 +74,21 @@ test("Generic Rider payout update uses the global reference ledger before markin
   assert.ok(rider.includes("await env.DB.batch(statements)"));
 });
 
+test("Generic UPI payout update accepts exactly 12 numeric UTR digits", () => {
+  const route = sliceBetween(
+    'if (b.action === "payout-update")',
+    'if (b.action === "cod-settlement-record")'
+  );
+  const validator = String.raw`if(status==="PAID" && mode==="UPI" && !/^\\d{12}$/.test(paymentReference))`;
+  assert.ok(route.includes(validator), "UPI payout validation must use a single-escaped digit matcher");
+  const twelveDigits = String.raw`/^\\d{12}$/`;
+  const matcher = new RegExp(twelveDigits.slice(1, -1));
+  assert.equal(matcher.test("634489670672"), true, "A valid 12-digit UTR must pass");
+  assert.equal(matcher.test("63448967067"), false, "An 11-digit reference must fail");
+  assert.equal(matcher.test("6344896706723"), false, "A 13-digit reference must fail");
+  assert.equal(matcher.test("63448967A672"), false, "A non-numeric reference must fail");
+});
+
 test("Generic Store payout update only transitions reviewable states and rejects changes after terminal state", () => {
   const route = sliceBetween(
     'if (b.action === "payout-update")',
