@@ -3,7 +3,17 @@ import unittest
 import uuid
 
 
-COD = "(LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))"
+COD = """(
+  LOWER(COALESCE(o.payment_status,''))='cod'
+  OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+  OR (
+    LOWER(COALESCE(o.payment_status,''))='pending'
+    AND NULLIF(TRIM(COALESCE(o.payment_method,'')),'') IS NULL
+    AND NULLIF(TRIM(COALESCE(o.transaction_id,'')),'') IS NULL
+    AND NULLIF(TRIM(COALESCE(o.payment_reference,'')),'') IS NULL
+    AND NOT EXISTS(SELECT 1 FROM payments legacy_payment WHERE legacy_payment.order_id=o.id)
+  )
+)"""
  
 REMAINING_COD_SQL = """
 SELECT MAX(0,
@@ -17,8 +27,7 @@ SELECT MAX(0,
     FROM orders o
     WHERE o.rider_id=? AND LOWER(o.status)='delivered'
       AND (
-        LOWER(COALESCE(o.payment_status,''))='cod'
-        OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+        """ + COD + """
         OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
       )
   ),0)
@@ -43,8 +52,7 @@ SELECT COALESCE(SUM(o.total_paise),0)
 FROM orders o
 WHERE o.rider_id=? AND LOWER(o.status)='delivered'
   AND (
-    LOWER(COALESCE(o.payment_status,''))='cod'
-    OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+    """ + COD + """
     OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
   )
 """
@@ -81,16 +89,16 @@ HAVING MIN(
 """
 
 MARK_FULLY_SETTLED = """
-UPDATE orders
+UPDATE orders AS o
 SET payment_status='paid'
-WHERE rider_id=?
-  AND LOWER(status)='delivered'
-  AND LOWER(COALESCE(payment_status,''))<>'refunded'
+WHERE o.rider_id=?
+  AND LOWER(o.status)='delivered'
+  AND LOWER(COALESCE(o.payment_status,''))<>'refunded'
   AND """ + COD + """
-  AND total_paise<=COALESCE((
+  AND o.total_paise<=COALESCE((
     SELECT SUM(all_alloc.amount_paise)
     FROM rider_cod_settlement_allocations all_alloc
-    WHERE all_alloc.order_id=orders.id
+    WHERE all_alloc.order_id=o.id
   ),0)
 """
 
@@ -114,7 +122,9 @@ def create_db():
         status TEXT NOT NULL,
         payment_status TEXT NOT NULL,
         payment_method TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        transaction_id TEXT,
+        payment_reference TEXT
       );
       CREATE TABLE rider_cod_settlements(
         id TEXT PRIMARY KEY,
@@ -184,7 +194,7 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
     def test_completed_legacy_cod_settlement_does_not_block_future_cod_deposits(self):
         db = create_db()
         db.execute(
-            "INSERT INTO orders VALUES('legacy-cod','rider-1',100000,'delivered','cod','','2026-12-01T10:00:00Z')"
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES('legacy-cod','rider-1',100000,'delivered','cod','','2026-12-01T10:00:00Z')"
         )
         db.execute(
             "INSERT INTO rider_cod_settlements VALUES('legacy-deposit','rider-1',100000,'pending')"
@@ -199,7 +209,7 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
         self.assertEqual(remaining_cod_paise(db, "rider-1"), 0)
 
         db.execute(
-            "INSERT INTO orders VALUES('new-cod','rider-1',50000,'delivered','cod','COD','2026-12-02T10:00:00Z')"
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES('new-cod','rider-1',50000,'delivered','cod','COD','2026-12-02T10:00:00Z')"
         )
         self.assertEqual(remaining_cod_paise(db, "rider-1"), 50000)
         self.assertEqual(total_cod_collected_paise(db, "rider-1"), 150000)
@@ -212,7 +222,7 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
     def test_refunded_cod_order_never_reenters_store_payable_after_later_cash_handover(self):
         db = create_db()
         db.execute(
-            "INSERT INTO orders VALUES('refunded-cod','rider-1',60000,'delivered','refunded','COD','2026-12-01T10:00:00Z')"
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES('refunded-cod','rider-1',60000,'delivered','refunded','COD','2026-12-01T10:00:00Z')"
         )
         db.execute(
             "INSERT INTO rider_cod_settlements VALUES('partial-before-refund','rider-1',25000,'verified')"
@@ -237,7 +247,7 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
     def test_legacy_verified_settlement_without_order_allocations_is_reserved_once(self):
         db = create_db()
         db.execute(
-            "INSERT INTO orders VALUES('legacy-order','rider-1',40000,'delivered','cod','CASH','2026-12-01T10:00:00Z')"
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES('legacy-order','rider-1',40000,'delivered','cod','CASH','2026-12-01T10:00:00Z')"
         )
         db.execute(
             "INSERT INTO rider_cod_settlements VALUES('legacy-verified','rider-1',25000,'verified')"
@@ -247,7 +257,7 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
     def test_fifo_allocation_across_orders_and_partial_then_full_order_payment(self):
         db = create_db()
         db.executemany(
-            "INSERT INTO orders VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES(?,?,?,?,?,?,?)",
             [
                 ("order-1", "rider-1", 80000, "delivered", "cod", "COD", "2026-12-01T10:00:00Z"),
                 ("order-2", "rider-1", 70000, "delivered", "cod", "COD", "2026-12-01T11:00:00Z"),
@@ -284,7 +294,7 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
     def test_excess_settlement_rolls_back_status_and_allocations(self):
         db = create_db()
         db.execute(
-            "INSERT INTO orders VALUES('order-1','rider-1',50000,'delivered','cod','COD','2026-12-01T10:00:00Z')"
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES('order-1','rider-1',50000,'delivered','cod','COD','2026-12-01T10:00:00Z')"
         )
         db.execute(
             "INSERT INTO rider_cod_settlements VALUES('deposit-too-large','rider-1',60000,'pending')"
@@ -304,20 +314,55 @@ class RiderCodSettlementAllocationTests(unittest.TestCase):
             "cod",
         )
 
-    def test_unknown_blank_payment_method_is_not_treated_as_cod(self):
+    def test_legacy_pending_null_method_without_online_evidence_is_counted_as_cod(self):
+        db = create_db()
+        db.executemany(
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES(?,?,?,?,?,?,?)",
+            [
+                ("legacy-55-a", "rider-1", 5500, "delivered", "pending", None, "2026-11-29T10:00:00Z"),
+                ("legacy-55-b", "rider-1", 5500, "delivered", "pending", None, "2026-11-29T11:00:00Z"),
+                ("legacy-110", "rider-1", 11000, "delivered", "pending", None, "2026-11-29T12:00:00Z"),
+            ],
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 22000)
+        self.assertEqual(total_cod_collected_paise(db, "rider-1"), 22000)
+        db.execute("INSERT INTO rider_cod_settlements VALUES('deposit','rider-1',22000,'pending')")
+        self.assertEqual(verify_and_allocate(db, "deposit"), 22000)
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 0)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM rider_cod_settlement_allocations WHERE settlement_id='deposit'").fetchone()[0],
+            3,
+        )
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM orders WHERE rider_id='rider-1' AND payment_status='paid'").fetchone()[0],
+            3,
+        )
+
+    def test_legacy_pending_null_method_with_gateway_payment_row_is_not_cod(self):
         db = create_db()
         db.execute(
-            "INSERT INTO orders VALUES('legacy','rider-1',22000,'delivered','pending','','2026-12-01T10:00:00Z')"
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at) VALUES('online-pending','rider-1',22000,'delivered','pending',NULL,'2026-12-01T10:00:00Z')"
         )
         db.execute(
-            "INSERT INTO rider_cod_settlements VALUES('deposit','rider-1',1000,'pending')"
+            "INSERT INTO payments(id,order_id,gateway,amount_paise) VALUES('gateway-attempt','online-pending','PAYTM',22000)"
         )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 0)
+        self.assertEqual(total_cod_collected_paise(db, "rider-1"), 0)
+        db.execute("INSERT INTO rider_cod_settlements VALUES('deposit','rider-1',1000,'pending')")
         with self.assertRaises(sqlite3.IntegrityError):
             verify_and_allocate(db, "deposit")
         self.assertEqual(
-            db.execute("SELECT payment_status FROM orders WHERE id='legacy'").fetchone()[0],
+            db.execute("SELECT payment_status FROM orders WHERE id='online-pending'").fetchone()[0],
             "pending",
         )
+
+    def test_legacy_pending_null_method_with_transaction_reference_is_not_cod(self):
+        db = create_db()
+        db.execute(
+            "INSERT INTO orders(id,rider_id,total_paise,status,payment_status,payment_method,created_at,transaction_id) VALUES('online-ref','rider-1',22000,'delivered','pending',NULL,'2026-12-01T10:00:00Z','TXN-ONLINE-123')"
+        )
+        self.assertEqual(remaining_cod_paise(db, "rider-1"), 0)
+
 
 
 if __name__ == "__main__":
