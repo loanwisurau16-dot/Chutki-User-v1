@@ -25,15 +25,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Build the current Cloudflare/D1 Customer app source, but keep this
-      # workflow in the legacy update-channel repository so existing installs
-      # continue checking the same update.json URL and signing-key cache.
-      - name: Checkout latest Customer app source
+      - name: Checkout Code
         uses: actions/checkout@v4
-        with:
-          repository: loanwisurau16-dot/Chutki-user-cloud
-          ref: main
-          token: ${{ github.token }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
