@@ -97,6 +97,8 @@ jobs:
           NODE
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Store opening hours, IST schedule, manual override and icon preset tests
+        run: node --test cloudflare-worker/tests/store-operating-hours.test.mjs
       - name: Admin Store payout UPI read-model regression test
         run: node --test cloudflare-worker/tests/admin-store-payout-upi.test.mjs
       - name: Customer fast order card refresh and bounded read-model regression tests
