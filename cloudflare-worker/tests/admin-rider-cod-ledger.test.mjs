@@ -107,7 +107,7 @@ test("Admin COD handovers use unique references and the exact allocated COD ledg
     "Invalid or excessive cash handovers must roll back atomically");
 });
 
-test("Both Admin verification routes and Rider verification use the allocation helper", () => {
+test("Admin verification uses FIFO allocation while Rider deposits reserve the shared COD balance", () => {
   const directRecord = adminActionsRoute.slice(
     adminActionsRoute.indexOf('if (b.action === "cod-settlement-record")'),
     adminActionsRoute.indexOf('if (b.action === "cod-settlement")')
@@ -116,14 +116,12 @@ test("Both Admin verification routes and Rider verification use the allocation h
     adminActionsRoute.indexOf('if (b.action === "cod-settlement")'),
     adminActionsRoute.indexOf('if (b.action === "rider-cod-restriction")')
   );
-  const riderReview = sliceBetween(
-    'if (url.pathname === "/api/rider/cod-settlements"',
-    "// PHASE 11: RIDER SOS"
-  );
+  const riderReview = riderCodRoute;
   assert.ok(directRecord.includes("appendCodSettlementAllocationStatements(env,statements,rid,riderId,amount,now)"));
   assert.ok(review.includes("appendCodSettlementAllocationStatements(env,statements,sid,settlement.rider_id"));
-  assert.ok(riderReview.includes("appendCodSettlementAllocationStatements(env,statements,id,authResult.user.id"));
   assert.ok(review.includes("Only pending COD settlements can be reviewed"));
+  assert.ok(riderReview.includes("riderCodRemainingBalanceSql()"),
+    "Rider deposit reservation must use the exact same balance classifier as Admin");
 });
 
 test("Admin COD settlement verified_by uses the Admin users.id foreign key, not email", () => {
