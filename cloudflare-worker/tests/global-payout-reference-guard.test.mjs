@@ -79,9 +79,10 @@ test("Generic UPI payout update accepts exactly 12 numeric UTR digits", () => {
     'if (b.action === "payout-update")',
     'if (b.action === "cod-settlement-record")'
   );
-  const validator = 'if(status==="PAID" && mode==="UPI" && !/^\\d{12}$/.test(paymentReference))';
+  const validator = 'if(status==="PAID" && mode==="UPI" && !/^' +
+    String.fromCharCode(92) + 'd{12}$/.test(paymentReference))';
   assert.ok(route.includes(validator), "UPI payout validation must use a single-escaped digit matcher");
-  const matcher = /^\\d{12}$/;
+  const matcher = new RegExp("^[0-9]{12}$");
   assert.equal(matcher.test("634489670672"), true, "A valid 12-digit UTR must pass");
   assert.equal(matcher.test("63448967067"), false, "An 11-digit reference must fail");
   assert.equal(matcher.test("6344896706723"), false, "A 13-digit reference must fail");
