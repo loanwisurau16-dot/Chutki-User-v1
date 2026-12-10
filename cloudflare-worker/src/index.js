@@ -4000,10 +4000,7 @@ if (
       count: (result.results || []).length
     });
   } catch (error) {
-    return response({
-      success: false,
-      message: "Could not fetch rider earnings"
-    }, 500);
+    return adminD1ReadFailure(error, "Could not fetch rider earnings", "rider-earnings");
   }
 }
 // ADMIN: CREATE STORE OWNER
@@ -6642,7 +6639,7 @@ if (
           .bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "RIDER_SOS_" + action.toUpperCase(), "rider_sos", id, JSON.stringify({ status, action }), now).run();
         return response({ success: true, status, action, message: action === "false_alarm" ? "SOS marked as false alarm" : `SOS marked ${status}` });
       } catch (error) {
-        return response({ success: false, message: "Could not review SOS event" }, 500);
+        return adminD1ReadFailure(error, "Could not review SOS event", "rider-sos");
       }
     }
 
@@ -7523,7 +7520,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         }
         return response({ success: true, riderId, status: nextStatus, reviewedAt: now });
       } catch (error) {
-        return response({ success: false, message: "Could not process Rider KYC review" }, 500);
+        return adminD1ReadFailure(error, "Could not process Rider KYC review", "rider-kyc");
       }
     }
 
