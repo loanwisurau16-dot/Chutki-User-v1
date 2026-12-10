@@ -166,8 +166,8 @@ def verify_and_allocate(db, settlement_id):
         ).fetchone()
         rider_id, amount = settlement
         eligible = db.execute(
-            "SELECT id FROM orders WHERE rider_id=? AND LOWER(status)='delivered' AND " + COD +
-            " AND total_paise>COALESCE((SELECT SUM(a.amount_paise) FROM rider_cod_settlement_allocations a WHERE a.order_id=orders.id),0) ORDER BY created_at,id",
+            "SELECT o.id FROM orders o WHERE o.rider_id=? AND LOWER(o.status)='delivered' AND " + COD +
+            " AND o.total_paise>COALESCE((SELECT SUM(a.amount_paise) FROM rider_cod_settlement_allocations a WHERE a.order_id=o.id),0) ORDER BY o.created_at,o.id",
             (rider_id,)
         ).fetchall()
         for (order_id,) in eligible:
