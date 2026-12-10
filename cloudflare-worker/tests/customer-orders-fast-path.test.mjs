@@ -50,8 +50,15 @@ test('Orders tab uses adaptive fast foreground polling without catalog reloads',
   assert.ok(app.includes('hasActiveCustomerOrders') && app.includes("status !== 'DELIVERED' && status !== 'CANCELLED'"), 'polling cadence must slow down only when all cached orders are terminal');
 });
 
-test('local checkout and cancellation force an immediate order refresh', () => {
+test('local checkout and cancellation force an immediate order refresh, including stale cancellation conflicts', () => {
   const occurrences = app.match(/await refreshCustomerOrders\(true\);/g) || [];
-  assert.equal(occurrences.length, 2, 'checkout and confirmed cancellation must each force a refresh');
+  assert.equal(occurrences.length, 3, 'checkout, successful cancellation and rejected stale cancellation must each force a refresh');
+  const cancelStart = app.indexOf('const handleConfirmCancelOrder');
+  const cancelEnd = app.indexOf('const handleLogout', cancelStart);
+  assert.ok(cancelStart >= 0 && cancelEnd > cancelStart, 'customer cancellation handler must exist');
+  const cancelHandler = app.slice(cancelStart, cancelEnd);
+  assert.ok(cancelHandler.includes('getCancellableOrdersForGroup(targetGroup)'), 'cancel only Store orders still eligible for cancellation');
+  assert.ok(cancelHandler.includes('await refreshCustomerOrders(true);'), 'a rejected cancellation must refresh the authoritative D1 order snapshot');
+  assert.ok(cancelHandler.includes('setCancelGroupKey(null);'), 'a rejected cancellation must dismiss the stale confirmation sheet');
   assert.ok(app.includes('if (!ordersHydratedRef.current) {\n          setCachedOrders(snapshot.orders'), 'bootstrap should only seed the initial order snapshot');
 });
