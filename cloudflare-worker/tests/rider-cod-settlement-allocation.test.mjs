@@ -36,6 +36,19 @@ test("COD settlement allocation schema has unique, positive, order-level links",
   assert.ok(migration.includes("UNIQUE(settlement_id,order_id)"));
 });
 
+test("Legacy pending/null-method orders qualify only without gateway or transaction evidence", () => {
+  const predicate = sliceBetween(
+    "function riderCodOrderPredicateSql(",
+    "// Allocate a verified Rider COD handover"
+  );
+  assert.ok(predicate.includes("payment_status,''))='pending'"), "legacy COD is only for old pending orders");
+  assert.ok(predicate.includes("payment_method,'')),'') IS NULL"), "legacy COD requires a missing payment method");
+  assert.ok(predicate.includes("transaction_id,'')),'') IS NULL"), "legacy COD must reject transaction references");
+  assert.ok(predicate.includes("payment_reference,'')),'') IS NULL"), "legacy COD must reject payment references");
+  assert.ok(predicate.includes("NOT EXISTS (") && predicate.includes("legacy_payment.order_id="),
+    "legacy COD must reject orders with a gateway payment record");
+});
+
 test("Verified COD handovers allocate oldest delivered COD orders in exact paise", () => {
   assert.ok(helper.includes("ORDER BY o.created_at ASC,o.id ASC"));
   assert.ok(helper.includes("MIN("));
