@@ -26,6 +26,7 @@ import {
   findNearestAvailableRider,
   generateDeliveryQrToken,
   getProductStockInfo,
+  getCancellableOrdersForGroup,
   groupCustomerOrders,
   isChutkiPlusActive,
   isValidIndianMobile,
@@ -2306,24 +2307,40 @@ export default function App() {
     const curStatus = normalizeOrderStatus(derived.status);
     if (!['PLACED', 'ACCEPTED'].includes(curStatus)) {
       setCancelGroupKey(null);
-      showToast('Order is already being prepared or out for delivery and cannot be cancelled.', 'danger');
+      void refreshCustomerOrders(true);
+      showToast('This order has no remaining cancellable Store orders. Completed or cancelled Store orders cannot be cancelled again.', 'danger');
+      return;
+    }
+    const cancellableOrders = getCancellableOrdersForGroup(targetGroup);
+    if (cancellableOrders.length === 0) {
+      setCancelGroupKey(null);
+      void refreshCustomerOrders(true);
+      showToast('This order has no remaining cancellable Store orders.', 'danger');
       return;
     }
     const cleanReason = sanitizeInputBounded(reason, 120) || 'Ordered by mistake';
-    const nowTs = Date.now();
 
     setIsSubmittingAction(true);
     try {
-      await Promise.all(targetGroup.orders.map((o) =>
-        customerAction('cancel_order', { orderId: o.orderId, reason: cleanReason })
+      await Promise.all(cancellableOrders.map((order) =>
+        customerAction('cancel_order', { orderId: order.orderId, reason: cleanReason })
       ));
       await refreshCustomerOrders(true);
       setCancelGroupKey(null);
       triggerHaptic('warning');
-      showToast('Order Cancelled', 'info');
-    } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Could not cancel order. Try again.',
+        cancellableOrders.length < targetGroup.orders.length
+          ? 'Remaining eligible Store order(s) cancelled. Already completed/cancelled Stores were skipped.'
+          : 'Order Cancelled',
+        'info'
+      );
+    } catch (err) {
+      // Admin/Store may close an order while the confirmation sheet is open.
+      // Pull the authoritative D1 snapshot and dismiss the stale confirmation.
+      await refreshCustomerOrders(true);
+      setCancelGroupKey(null);
+      showToast(
+        err instanceof Error ? err.message : 'Could not cancel order. Latest order status has been refreshed.',
         'danger'
       );
     } finally {
