@@ -6,6 +6,12 @@ import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-c
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
+import {
+  getEffectiveStoreOpen,
+  getStoreStatusOverrideExpiry,
+  isStoreIconPreset,
+  parseStoreOperatingHours
+} from "./store-schedule.mjs";
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
@@ -2727,7 +2733,7 @@ export default {
           stores[s.id] = {
             storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
             phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
-            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended,
+            locationLink:s.location_link||"",approved:!!s.approved,isOpen:getEffectiveStoreOpen(s,profileSettings),suspended:!!s.suspended,
             storeDiscountPercent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
             storeDiscountMinOrder:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
           };
@@ -2951,7 +2957,7 @@ export default {
           stores[s.id]={
             storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
             phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
-            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended,
+            locationLink:s.location_link||"",approved:!!s.approved,isOpen:getEffectiveStoreOpen(s,profileSettings),suspended:!!s.suspended,
             storeDiscountPercent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
             storeDiscountMinOrder:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
           };
@@ -3121,7 +3127,7 @@ export default {
           const products=[];
           for(const [key,qty] of qtyByProduct) {
             const [storeId,productId]=key.split("::");
-            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,CASE WHEN s.approved=1 OR lower(s.status) IN ('active','approved') THEN 1 ELSE 0 END AS store_approved,s.suspended AS store_suspended,s.status AS store_status FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
+            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,CASE WHEN s.approved=1 OR lower(s.status) IN ('active','approved') THEN 1 ELSE 0 END AS store_approved,s.suspended AS store_suspended,s.status AS store_status,s.hours AS store_hours,s.is_open AS store_is_open,s.name AS store_name FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
             if(!p||!p.active||!p.available||!p.admin_approved||!p.store_approved||p.store_suspended||!["approved","active"].includes(String(p.store_status||"").toLowerCase())) return response({success:false,message:"A cart product or store is no longer available. Refresh your cart."},409);
             if(Number(p.stock)<qty) return response({success:false,message:p.name+" is out of stock or has insufficient quantity"},409);
             products.push({...p,qty});
@@ -3142,6 +3148,21 @@ export default {
           let totalStoreDiscountPaise = 0;
           for (const group of groups.values()) {
             const profileSettings = checkoutStoreSettings[group.storeId] || {};
+            const firstStoreProduct = group.items[0];
+            const scheduleStore = {
+              hours:firstStoreProduct?.store_hours || "",
+              is_open:firstStoreProduct?.store_is_open,
+              approved:firstStoreProduct?.store_approved,
+              suspended:firstStoreProduct?.store_suspended,
+              status:firstStoreProduct?.store_status
+            };
+            if (!getEffectiveStoreOpen(scheduleStore, profileSettings, Date.now())) {
+              return response({
+                success:false,
+                code:"STORE_CLOSED",
+                message:(firstStoreProduct?.store_name || "This Store") + " is currently closed. Check its opening hours."
+              },409);
+            }
             const percent = Math.max(0, Math.min(80, Number(profileSettings.storeDiscountPercent) || 0));
             const minimumPaise = Math.round(Math.max(0, Math.min(10000, Number(profileSettings.storeDiscountMinOrder) || 0)) * 100);
             group.storeDiscount = calculateStoreDiscountPaise(group.subtotal,percent,minimumPaise);
@@ -4170,10 +4191,18 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
       .bind("store/" + store.id + "/profile_settings").first();
     let profileSettings = {};
     try { profileSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const effectiveOpen = getEffectiveStoreOpen(store, profileSettings, Date.now());
+    const effectiveOpenInt = effectiveOpen ? 1 : 0;
+    if (Number(store.is_open || 0) !== effectiveOpenInt) {
+      await env.DB.prepare("UPDATE stores SET is_open=?,updated_at=? WHERE id=? AND owner_id=?")
+        .bind(effectiveOpenInt,new Date().toISOString(),store.id,authResult.user.id).run();
+      store.is_open = effectiveOpenInt;
+    }
     return response({
       success: true,
       store: {
         ...store,
+        is_open:effectiveOpenInt,
         store_discount_percent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
         store_discount_min_order:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
       }
@@ -4206,6 +4235,15 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const hours = String(body.hours || "").trim().slice(0, 200);
     const imageUrl = String(body.image_url || "").trim().slice(0, 1000);
     const locationLink = String(body.location_link || "").trim().slice(0, 1000);
+    if (!parseStoreOperatingHours(hours)) {
+      return response({success:false,message:"Set a valid opening and closing time. They must be different times."},400);
+    }
+    if (imageUrl.startsWith("preset:") && !isStoreIconPreset(imageUrl)) {
+      return response({success:false,message:"Select one of the four built-in Store icons."},400);
+    }
+    if (imageUrl && !imageUrl.startsWith("preset:") && !/^https:\/\//i.test(imageUrl)) {
+      return response({success:false,message:"Store image must use HTTPS."},400);
+    }
 
     if (!name || !address || name.length > 150 || address.length > 500) {
       return response({ success: false, message: "Valid store name and address required" }, 400);
@@ -4215,7 +4253,7 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }
 
     const existingStore = await env.DB.prepare(
-      "SELECT id,latitude,longitude FROM stores WHERE owner_id=? LIMIT 1"
+      "SELECT id,latitude,longitude,status,approved,suspended,is_open FROM stores WHERE owner_id=? LIMIT 1"
     ).bind(authResult.user.id).first();
     if (!existingStore) return response({success:false,message:"Store profile not found"},404);
     const hasLatitude = Object.prototype.hasOwnProperty.call(body,"latitude") && body.latitude != null && body.latitude !== "";
@@ -4250,18 +4288,27 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const nextSettings = {
       ...previousSettings,
       storeDiscountPercent,
-      storeDiscountMinOrder
+      storeDiscountMinOrder,
+      manualStoreStatusOverride:null,
+      manualStoreStatusOverrideUntil:null
     };
+    const scheduledOpen = getEffectiveStoreOpen({
+      hours,
+      is_open:existingStore.is_open,
+      status:existingStore.status,
+      approved:existingStore.approved,
+      suspended:existingStore.suspended
+    }, {}, Date.now()) ? 1 : 0;
     await env.DB.batch([
       env.DB.prepare(`
         UPDATE stores
         SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
             cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
-            updated_at = ?
+            is_open = ?, updated_at = ?
         WHERE owner_id = ?
       `).bind(
         name, address, latitude, longitude, phone || null, cuisine, upiId,
-        hours, imageUrl, locationLink, now, authResult.user.id
+        hours, imageUrl, locationLink, scheduledOpen, now, authResult.user.id
       ),
       env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
         .bind(settingsPath,JSON.stringify(nextSettings),authResult.user.id,now,now)
@@ -4667,13 +4714,29 @@ if (url.pathname === "/api/store/open-status" && request.method === "POST") {
   try {
     const body = await request.json();
     const isOpen = body.is_open === true || body.is_open === 1;
-    const store = await env.DB.prepare("SELECT id, status, approved, suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    const store = await env.DB.prepare("SELECT id, status, approved, suspended, hours FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) {
       return response({ success: false, message: "Store must be approved and active before opening" }, 403);
     }
-    await env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(isOpen ? 1 : 0, new Date().toISOString(), store.id, authResult.user.id).run();
-    return response({ success: true, is_open: isOpen });
+    const now = new Date().toISOString();
+    const settingsPath = "store/" + store.id + "/profile_settings";
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(settingsPath).first();
+    let previousSettings = {};
+    try { previousSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const overrideUntil = getStoreStatusOverrideExpiry(store.hours, isOpen, Date.now());
+    const nextSettings = {
+      ...previousSettings,
+      manualStoreStatusOverride:overrideUntil ? (isOpen ? "OPEN" : "CLOSED") : null,
+      manualStoreStatusOverrideUntil:overrideUntil
+    };
+    await env.DB.batch([
+      env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?")
+        .bind(isOpen ? 1 : 0, now, store.id, authResult.user.id),
+      env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+        .bind(settingsPath,JSON.stringify(nextSettings),authResult.user.id,now,now)
+    ]);
+    return response({ success: true, is_open: isOpen, manual_override_until:overrideUntil });
   } catch {
     return response({ success: false, message: "Could not update store availability" }, 500);
   }
