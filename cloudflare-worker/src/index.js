@@ -6827,6 +6827,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
             o.customer_address, o.customer_phone AS order_customer_phone,
             o.payment_status, o.payment_method, o.transaction_id, o.payment_reference,
             CASE WHEN EXISTS(SELECT 1 FROM payments pay WHERE pay.order_id=o.id) THEN 1 ELSE 0 END AS has_payment_record,
+            CASE WHEN EXISTS(SELECT 1 FROM rider_cod_settlement_allocations cod_alloc WHERE cod_alloc.order_id=o.id) THEN 1 ELSE 0 END AS has_cod_settlement_allocation,
             o.created_at, o.updated_at,
             o.delivery_latitude, o.delivery_longitude, o.rider_latitude, o.rider_longitude,
             o.order_notes, o.order_notes_updated_at, o.order_notes_updated_by,
