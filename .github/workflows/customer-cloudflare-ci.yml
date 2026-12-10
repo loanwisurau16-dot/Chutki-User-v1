@@ -97,6 +97,8 @@ jobs:
           NODE
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Admin Store payout UPI read-model regression test
+        run: node --test cloudflare-worker/tests/admin-store-payout-upi.test.mjs
       - name: Customer fast order card refresh and bounded read-model regression tests
         run: node --test cloudflare-worker/tests/customer-orders-fast-path.test.mjs
       - name: Customer COD restriction modes and expiry regression tests
