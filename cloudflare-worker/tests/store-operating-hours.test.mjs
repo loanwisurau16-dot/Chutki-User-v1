@@ -111,4 +111,13 @@ test('Store profile, customer catalogs and server checkout all enforce the same 
   assert.ok(worker.includes('getStoreStatusOverrideExpiry'), 'Manual open/close must expire at the next schedule boundary');
   assert.ok(worker.includes('getEffectiveStoreOpen(scheduleStore'), 'Checkout must re-check the current Store schedule on D1');
   assert.ok(worker.includes('code:"STORE_CLOSED"'), 'Checkout must fail closed outside Store operating hours');
+
+  const adminStart = worker.indexOf('if (url.pathname === "/api/admin/dashboard-data" && request.method === "GET")');
+  const adminEnd = worker.indexOf('// ADMIN CONFIG DOCUMENT API', adminStart);
+  assert.ok(adminStart >= 0 && adminEnd > adminStart, 'Admin dashboard Store read model is missing');
+  const adminDashboard = worker.slice(adminStart, adminEnd);
+  assert.ok(adminDashboard.includes("store/%/profile_settings"), 'Admin must load Store schedule settings');
+  assert.ok(adminDashboard.includes('const adminStores = (stores.results || []).map(store => ({'), 'Admin must derive Store open/closed status from hours');
+  assert.ok(adminDashboard.includes('getEffectiveStoreOpen('), 'Admin Store list must use the canonical IST schedule helper');
+  assert.ok(adminDashboard.includes('stores:adminStores'), 'Admin must return schedule-derived Store status to the dashboard');
 });
