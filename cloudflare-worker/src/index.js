@@ -9300,6 +9300,24 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             LIMIT 100
           `).all()
         ]);
+        const storeProfileSettingsQ = await env.DB.prepare(
+          "SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500"
+        ).all();
+        const adminStoreProfileSettings = {};
+        for (const row of storeProfileSettingsQ.results || []) {
+          try {
+            const storeId = String(row.path || "").split("/")[1];
+            if (storeId) adminStoreProfileSettings[storeId] = JSON.parse(row.value_json || "{}");
+          } catch {}
+        }
+        const adminStores = (stores.results || []).map(store => ({
+          ...store,
+          is_open: getEffectiveStoreOpen(
+            store,
+            adminStoreProfileSettings[store.id] || {},
+            Date.now()
+          ) ? 1 : 0
+        }));
         const walletMeta = {};
         for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
         const adminCustomers = (customers.results||[]).map(row => {
@@ -9334,7 +9352,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         }
         return response({
           success:true,
-          stores:stores.results||[], products:products.results||[], customers:adminCustomers,
+          stores:adminStores, products:products.results||[], customers:adminCustomers,
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
           riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
           unreconciledRiderEarnings:unreconciledRiderEarnings.results||[],
