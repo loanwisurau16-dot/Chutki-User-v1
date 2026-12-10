@@ -7004,7 +7004,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         SELECT COUNT(*) AS order_count,
           COALESCE(SUM(total_paise),0) AS collected_paise,
           COALESCE(SUM(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))),0) AS item_sales_paise,
-          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?,0)),0) AS commission_paise,
+          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?/100.0,0)),0) AS commission_paise,
           COALESCE(SUM(delivery_fee_paise),0) AS delivery_fee_paise,
           COALESCE(SUM(handling_fee_paise),0) AS handling_fee_paise,
           COALESCE(SUM(rider_tip_paise),0) AS rider_tips_paise
@@ -7065,7 +7065,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       const rows = await env.DB.prepare(`
         SELECT store_id,COUNT(*) AS order_count,
           COALESCE(SUM(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))),0) AS gross_sales_paise,
-          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?,0)),0) AS commission_paise
+          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?/100.0,0)),0) AS commission_paise
         FROM orders WHERE ${where}
         GROUP BY store_id
       `).bind(...params).all();
