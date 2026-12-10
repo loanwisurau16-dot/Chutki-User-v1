@@ -1159,6 +1159,27 @@ function response(data, status = 200) {
     headers: responseHeaders
   });
 }
+
+function adminD1ReadFailure(error, fallbackMessage, operation) {
+  const detail = String(error?.message || error || "");
+  if (/exceeded D1's free tier daily row read limit/i.test(detail)) {
+    console.warn("ADMIN_D1_DAILY_READ_LIMIT", { operation });
+    return response({
+      success: false,
+      code: "D1_DAILY_READ_LIMIT",
+      message: "Cloudflare D1 daily row-read quota is exhausted. Stored data is safe. Admin data refresh resumes at 00:00 UTC (05:30 IST)."
+    }, 503);
+  }
+  console.error("ADMIN_D1_READ_FAILED", {
+    operation,
+    error: detail.slice(0, 180)
+  });
+  return response({
+    success: false,
+    code: "ADMIN_D1_READ_FAILED",
+    message: fallbackMessage
+  }, 500);
+}
 async function getAuthUser(request, env) {
   const auth = request.headers.get("Authorization") || "";
 
@@ -6944,7 +6965,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
 
         return response({ success: true, count: orders.length, orders });
       } catch (error) {
-        return response({ success: false, message: "Could not fetch admin orders" }, 500);
+        return adminD1ReadFailure(error, "Could not fetch admin orders", "admin-orders");
       }
     }
 
@@ -7134,7 +7155,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
     });
   } catch (error) {
     console.warn("ADMIN_FINANCIAL_SUMMARY_FAILED",String(error?.message||error).slice(0,180));
-    return response({success:false,message:"Could not calculate full-ledger financial summary"},500);
+    return adminD1ReadFailure(error, "Could not calculate full-ledger financial summary", "financial-summary");
   }
 }
 
@@ -7417,7 +7438,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         `).all();
         return response({ success: true, count: (result.results || []).length, riders: result.results || [] });
       } catch (error) {
-        return response({ success: false, message: "Could not fetch riders" }, 500);
+        return adminD1ReadFailure(error, "Could not fetch riders", "admin-riders");
       }
     }
 
@@ -7522,7 +7543,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         `).all();
         return response({ success: true, logs: result.results || [] });
       } catch (error) {
-        return response({ success: false, message: "Could not load Rider security events" }, 500);
+        return adminD1ReadFailure(error, "Could not load Rider security events", "rider-security-logs");
       }
     }
 
@@ -9360,7 +9381,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           feedbacks:[...(feedbacks.results||[]),...customerFeedbacks,...storeFeedbacks], refundRequests
         });
       } catch (error) {
-        return response({success:false,message:"Could not load Admin dashboard data from D1"},500);
+        return adminD1ReadFailure(error, "Could not load Admin dashboard data from D1", "dashboard-data");
       }
     }
 
@@ -9420,7 +9441,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         await env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),authResult.user.id,authResult.user.email||"","ADMIN_DOCUMENT_DELETE","document",path,JSON.stringify({path})).run();
         return response({success:true,path});
       } catch (error) {
-        return response({success:false,message:"Admin document operation failed"},500);
+        return adminD1ReadFailure(error, "Admin document operation failed", "admin-documents");
       }
     }
 
