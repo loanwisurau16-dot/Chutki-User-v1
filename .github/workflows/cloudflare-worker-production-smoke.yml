@@ -27,6 +27,12 @@ jobs:
     env:
       API_BASE_URL: https://chutki-api.nurhussainpramanik15.workers.dev
     steps:
+      - name: Checkout canonical Worker source
+        uses: actions/checkout@v4
+
+      - name: Run global payout reference guard tests
+        run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs
+
       - name: Check production Worker and D1 health
         shell: bash
         run: |
