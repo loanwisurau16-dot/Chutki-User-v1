@@ -30,8 +30,8 @@ jobs:
       - name: Checkout canonical Worker source
         uses: actions/checkout@v4
 
-      - name: Run global payout reference guard tests
-        run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs
+      - name: Run payout reference and Admin D1 quota regression tests
+        run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs cloudflare-worker/tests/admin-d1-quota-errors.test.mjs
 
       - name: Check production Worker and D1 health
         shell: bash
