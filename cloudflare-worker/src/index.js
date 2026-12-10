@@ -8699,7 +8699,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(!pid||!["rider","store"].includes(kind)||!["PAID","REJECTED","PENDING"].includes(status)||!["UPI","CASH","BANK"].includes(mode)) return response({success:false,message:"Invalid payout update"},400);
           const paymentNote=note(b.adminNote)||(status==="PAID"?"Paid via "+mode:"");
           const paymentReference=note(b.reference);
-          if(status==="PAID" && mode==="UPI" && !/^\\d{12}$/.test(paymentReference)) {
+          if(status==="PAID" && mode==="UPI" && !/^\d{12}$/.test(paymentReference)) {
             return response({success:false,message:"A valid 12-digit UPI reference is required before marking a payout paid"},400);
           }
           if(status==="PAID" && paymentReference) {
