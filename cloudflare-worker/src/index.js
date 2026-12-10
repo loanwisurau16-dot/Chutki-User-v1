@@ -8751,7 +8751,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                   AND ? <= ${riderCodRemainingBalanceSql()}
               `).bind(
                 rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),
-                actor.email||actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
+                actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
               ),
               env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_SETTLEMENT_GUARD',NULL,NULL,NULL WHERE changes()!=1"),
               env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
@@ -8785,7 +8785,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           }
           const statements=[
             env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=CASE WHEN ?='verified' THEN ? ELSE verified_at END,updated_at=? WHERE id=? AND status='pending'")
-              .bind(dbStatus,note(b.adminNote),actor.email||actor.id,dbStatus,now,now,sid),
+              .bind(dbStatus,note(b.adminNote),actor.id,dbStatus,now,now,sid),
             env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_REVIEW_GUARD',NULL,NULL,NULL WHERE changes()!=1")
           ];
           if(dbStatus==="verified") {
