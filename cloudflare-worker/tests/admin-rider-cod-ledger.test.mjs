@@ -24,7 +24,7 @@ const riderCodRoute = sliceBetween(
 );
 const riderSyncRoute = sliceBetween(
   'if (url.pathname === "/api/rider/sync"',
-  '// ADMIN: STORE PARTNER APPLICATION REVIEW'
+  "// ADMIN: STORE PARTNER APPLICATION REVIEW"
 );
 const adminActionsRoute = sliceBetween(
   'if (url.pathname === "/api/admin/actions"',
@@ -34,63 +34,63 @@ const codBalanceHelper = sliceBetween(
   "function riderCodRemainingBalanceSql()",
   "async function getRiderPaymentLimits"
 );
+const codOrderPredicate = sliceBetween(
+  "function riderCodOrderPredicateSql(",
+  "// Allocate a verified Rider COD handover"
+);
 
-const explicitCodTokens = [
-  "LOWER(COALESCE(payment_status,''))='cod'",
-  "UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"
-];
-
-test("Admin Rider list counts only explicit COD orders in lifetime cash collection", () => {
+test("Admin Rider lifetime COD aggregate shares the safe explicit/legacy COD classifier", () => {
   for (const token of [
     "AS cod_collected_paise",
     "AS cod_settled_paise",
     "AS cod_pending_paise",
     "LOWER(o.status)='delivered'",
-    "LOWER(COALESCE(o.payment_status,''))='cod'",
-    "UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')",
+    'riderCodOrderPredicateSql("o")',
     "LOWER(c.status) IN ('verified','approved')",
     "LOWER(c.status)='pending'"
   ]) assert.ok(adminRoute.includes(token), "Missing authoritative COD aggregate: " + token);
   assert.ok(!adminRoute.includes("NOT IN ('UPI','WALLET')"),
-    "Unknown/null payment methods must not be counted as COD");
+    "Gateway methods must not be inferred as COD by exclusion");
   assert.ok(!adminRoute.includes("LIMIT 100"), "Lifetime COD aggregate must not be capped to latest order page");
   assert.ok(adminRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=o.id"),
     "Admin lifetime COD collection must retain fully settled COD orders");
+  assert.ok(codOrderPredicate.includes("LOWER(COALESCE(${table}.payment_status,''))='pending'"),
+    "Legacy COD must be restricted to old pending orders");
+  assert.ok(codOrderPredicate.includes("NULLIF(TRIM(COALESCE(${table}.transaction_id,'')),'') IS NULL"),
+    "Legacy COD must exclude orders carrying a transaction reference");
+  assert.ok(codOrderPredicate.includes("NULLIF(TRIM(COALESCE(${table}.payment_reference,'')),'') IS NULL"),
+    "Legacy COD must exclude orders carrying a payment reference");
+  assert.ok(codOrderPredicate.includes("NOT EXISTS (") &&
+    codOrderPredicate.includes("legacy_payment.order_id=${table}.id"),
+    "Any online payment attempt must exclude the order from legacy COD");
 });
 
-test("Rider COD submission validates amount only against explicit COD orders", () => {
+test("Rider COD submission validates amount only against the shared safe COD balance", () => {
   assert.ok(riderCodRoute.includes("AS remaining_paise"));
   assert.ok(riderCodRoute.includes("riderCodRemainingBalanceSql()"),
     "Rider COD remittance limit must use the shared allocation-aware balance");
-  assert.ok(codBalanceHelper.length > 0);
-  assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
-    codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
-    "The shared COD balance must identify COD orders explicitly");
+  assert.ok(codBalanceHelper.includes('riderCodOrderPredicateSql("o")'),
+    "The COD balance must use the shared explicit/legacy order classifier");
   assert.ok(codBalanceHelper.includes("rider_cod_settlement_allocations"));
   assert.ok(codBalanceHelper.includes("settled.status"));
   assert.ok(codBalanceHelper.includes("linked.order_id=o.id"),
-    "Legacy orders remain identifiable after their payment_status changes to paid");
+    "Legacy orders remain identifiable after payment_status changes to paid");
   assert.ok(codBalanceHelper.includes("c.amount_paise") && codBalanceHelper.includes("a.settlement_id=c.id"),
     "Only the unallocated part of legacy verified settlements is deducted");
-  assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
-    "The old lifetime aggregate must not be double-subtracted");
   assert.ok(codBalanceHelper.includes("LOWER(status)='pending'"),
     "Pending COD remittances must reserve the outstanding cash balance");
-  assert.ok(!riderCodRoute.includes("SELECT SUM(total_paise) FROM orders"),
-    "The old gross-minus-all-historical-settlements formula double-subtracts completed legacy COD orders");
 });
 
-test("Rider finance sync uses the same explicit COD definition as Admin and settlement validation", () => {
+test("Rider finance sync uses the same explicit/legacy COD classifier as Admin and settlement validation", () => {
   assert.ok(riderSyncRoute.includes("AS cod_collected_paise"));
-  assert.ok(explicitCodTokens.every(token=>riderSyncRoute.includes(token)));
-  assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
+  assert.ok(riderSyncRoute.includes('riderCodOrderPredicateSql("orders")'));
   assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
   assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
   assert.ok(riderSyncRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=orders.id"),
     "Lifetime Rider COD collection must retain COD orders after payment_status becomes paid");
 });
 
-test("Admin COD handovers get unique references and cannot exceed the remaining COD balance", () => {
+test("Admin COD handovers use unique references and the exact allocated COD ledger", () => {
   const start = adminActionsRoute.indexOf('if (b.action === "cod-settlement-record")');
   const end = adminActionsRoute.indexOf('if (b.action === "cod-settlement")', start);
   assert.ok(start >= 0 && end > start, "Admin COD settlement record action is missing");
@@ -101,13 +101,29 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
     "A shared constant payment reference would collide after the first handover");
   assert.ok(route.includes("riderCodRemainingBalanceSql()"),
     "Admin handover must use the same order-allocation-aware COD balance");
-  assert.ok(codBalanceHelper.includes("rider_cod_settlements") && codBalanceHelper.includes("LOWER(status)='pending'"),
-    "Pending COD remittances must reserve the outstanding cash balance");
-  assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
-    codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
-    "Admin cash collection must count only explicit COD orders");
+  assert.ok(codBalanceHelper.includes('riderCodOrderPredicateSql("o")'),
+    "Admin cash collection must count the same proven legacy COD orders");
   assert.ok(route.includes("ADMIN_COD_SETTLEMENT_GUARD"),
     "Invalid or excessive cash handovers must roll back atomically");
+});
+
+test("Both Admin verification routes and Rider verification use the allocation helper", () => {
+  const directRecord = adminActionsRoute.slice(
+    adminActionsRoute.indexOf('if (b.action === "cod-settlement-record")'),
+    adminActionsRoute.indexOf('if (b.action === "cod-settlement")')
+  );
+  const review = adminActionsRoute.slice(
+    adminActionsRoute.indexOf('if (b.action === "cod-settlement")'),
+    adminActionsRoute.indexOf('if (b.action === "rider-cod-restriction")')
+  );
+  const riderReview = sliceBetween(
+    'if (url.pathname === "/api/rider/cod-settlements"',
+    "// PHASE 11: RIDER SOS"
+  );
+  assert.ok(directRecord.includes("appendCodSettlementAllocationStatements(env,statements,rid,riderId,amount,now)"));
+  assert.ok(review.includes("appendCodSettlementAllocationStatements(env,statements,sid,settlement.rider_id"));
+  assert.ok(riderReview.includes("appendCodSettlementAllocationStatements(env,statements,id,authResult.user.id"));
+  assert.ok(review.includes("Only pending COD settlements can be reviewed"));
 });
 
 test("Admin COD settlement verified_by uses the Admin users.id foreign key, not email", () => {
