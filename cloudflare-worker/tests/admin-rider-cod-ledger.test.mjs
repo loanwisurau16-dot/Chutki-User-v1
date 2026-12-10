@@ -109,3 +109,24 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
   assert.ok(route.includes("ADMIN_COD_SETTLEMENT_GUARD"),
     "Invalid or excessive cash handovers must roll back atomically");
 });
+
+test("Admin COD settlement verified_by uses the Admin users.id foreign key, not email", () => {
+  const recordStart = adminActionsRoute.indexOf('if (b.action === "cod-settlement-record")');
+  const reviewStart = adminActionsRoute.indexOf('if (b.action === "cod-settlement")', recordStart);
+  const restrictionStart = adminActionsRoute.indexOf('if (b.action === "rider-cod-restriction")', reviewStart);
+  assert.ok(recordStart >= 0 && reviewStart > recordStart, "Admin COD record action must exist");
+  assert.ok(restrictionStart > reviewStart, "Legacy pending COD review action must exist");
+
+  const recordRoute = adminActionsRoute.slice(recordStart, reviewStart);
+  const reviewRoute = adminActionsRoute.slice(reviewStart, restrictionStart);
+  assert.ok(recordRoute.includes("verified_by,verified_at,created_at,updated_at"),
+    "Admin recorded settlement must persist the verified_by column");
+  assert.ok(recordRoute.includes("actor.id,now,now,now,riderId"),
+    "verified_by must bind the authenticated Admin users.id foreign key");
+  assert.ok(!recordRoute.includes("actor.email||actor.id"),
+    "Admin email must never be written into the users.id foreign-key column");
+  assert.ok(reviewRoute.includes(".bind(dbStatus,note(b.adminNote),actor.id,dbStatus,now,now,sid)"),
+    "Legacy pending settlement review must also store the Admin users.id");
+  assert.ok(!reviewRoute.includes("actor.email||actor.id"),
+    "Legacy review must not write Admin email to verified_by");
+});
