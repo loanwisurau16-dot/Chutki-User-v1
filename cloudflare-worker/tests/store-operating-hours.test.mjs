@@ -91,3 +91,24 @@ test('only the four built-in Store icon presets are accepted', () => {
   assert.equal(isStoreIconPreset('preset:unknown'), false);
   assert.equal(isStoreIconPreset('https://example.com/banner.jpg'), false);
 });
+
+test('Store profile, customer catalogs and server checkout all enforce the same schedule', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const worker = fs.readFileSync(path.join(root, 'src/index.js'), 'utf8');
+
+  assert.ok(worker.includes('from "./store-schedule.mjs"'), 'Worker must import the tested schedule helper');
+  assert.equal(
+    (worker.match(/isOpen:getEffectiveStoreOpen\(s,profileSettings\)/g) || []).length,
+    2,
+    'Public catalog and customer bootstrap must return the same schedule-derived Store status'
+  );
+  assert.ok(worker.includes('is_open:effectiveOpenInt'), 'Store profile must report the current effective schedule state');
+  assert.ok(worker.includes('parseStoreOperatingHours(hours)'), 'Store profile writes must validate opening and closing time');
+  assert.ok(worker.includes('isStoreIconPreset(imageUrl)'), 'Store profile writes must validate built-in icon keys');
+  assert.ok(worker.includes('getStoreStatusOverrideExpiry'), 'Manual open/close must expire at the next schedule boundary');
+  assert.ok(worker.includes('getEffectiveStoreOpen(scheduleStore'), 'Checkout must re-check the current Store schedule on D1');
+  assert.ok(worker.includes('code:"STORE_CLOSED"'), 'Checkout must fail closed outside Store operating hours');
+});
