@@ -1325,6 +1325,27 @@ async function getStoreUnpaidBalancePaise(env, storeId) {
   };
 }
 
+// Match Admin's legacy COD interpretation, while excluding any online payment attempt.
+// Old delivered orders created before payment_method was persisted may have pending + NULL method.
+// They count as COD only when no gateway/payment reference or payments row exists.
+function riderCodOrderPredicateSql(alias = "o") {
+  const table = alias === "orders" ? "orders" : "o";
+  return `(
+    LOWER(COALESCE(${table}.payment_status,''))='cod'
+    OR UPPER(COALESCE(${table}.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+    OR (
+      LOWER(COALESCE(${table}.payment_status,''))='pending'
+      AND NULLIF(TRIM(COALESCE(${table}.payment_method,'')),'') IS NULL
+      AND NULLIF(TRIM(COALESCE(${table}.transaction_id,'')),'') IS NULL
+      AND NULLIF(TRIM(COALESCE(${table}.payment_reference,'')),'') IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM payments legacy_payment
+        WHERE legacy_payment.order_id=${table}.id
+      )
+    )
+  )`;
+}
+
 // Allocate a verified Rider COD handover against the oldest delivered COD orders.
 // Partial allocations remain attached to the order; Store revenue becomes payable only
 // after the complete customer-collected amount for that order reaches the company.
@@ -1334,7 +1355,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
     FROM orders o
     WHERE o.rider_id=?
       AND LOWER(o.status)='delivered'
-      AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND ${riderCodOrderPredicateSql("o")}
       AND o.total_paise > COALESCE((
         SELECT SUM(a.amount_paise)
         FROM rider_cod_settlement_allocations a
@@ -1364,7 +1385,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
       FROM orders o
       JOIN rider_cod_settlements s ON s.id=?
       WHERE o.id=? AND o.rider_id=? AND s.rider_id=? AND LOWER(s.status)='verified'
-        AND LOWER(o.status)='delivered' AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+        AND LOWER(o.status)='delivered' AND ${riderCodOrderPredicateSql("o")}
       GROUP BY o.id,s.id
       HAVING MIN(
         MAX(0,o.total_paise-COALESCE((
@@ -1407,7 +1428,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
     WHERE rider_id=?
       AND LOWER(status)='delivered'
       AND LOWER(COALESCE(payment_status,''))<>'refunded'
-      AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND ${riderCodOrderPredicateSql("orders")}
       AND total_paise<=COALESCE((
         SELECT SUM(all_alloc.amount_paise)
         FROM rider_cod_settlement_allocations all_alloc
@@ -1432,8 +1453,7 @@ function riderCodRemainingBalanceSql() {
       FROM orders o
       WHERE o.rider_id=? AND LOWER(o.status)='delivered'
         AND (
-          LOWER(COALESCE(o.payment_status,''))='cod'
-          OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+          ${riderCodOrderPredicateSql("o")}
           OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
         )
     ),0)
@@ -6805,7 +6825,9 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
             o.rider_id, ru.name AS rider_name, o.status,
             o.subtotal_paise, o.discount_paise, o.delivery_fee_paise, o.total_paise,
             o.customer_address, o.customer_phone AS order_customer_phone,
-            o.payment_status, o.payment_method, o.transaction_id, o.payment_reference, o.created_at, o.updated_at,
+            o.payment_status, o.payment_method, o.transaction_id, o.payment_reference,
+            CASE WHEN EXISTS(SELECT 1 FROM payments pay WHERE pay.order_id=o.id) THEN 1 ELSE 0 END AS has_payment_record,
+            o.created_at, o.updated_at,
             o.delivery_latitude, o.delivery_longitude, o.rider_latitude, o.rider_longitude,
             o.order_notes, o.order_notes_updated_at, o.order_notes_updated_by,
             o.emergency_alert, o.bill_printed, o.bill_printed_at
@@ -7312,8 +7334,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             COALESCE((SELECT SUM(o.total_paise) FROM orders o
               WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
                 AND (
-                LOWER(COALESCE(o.payment_status,''))='cod'
-                OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                ${riderCodOrderPredicateSql("o")}
                 OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations ca WHERE ca.order_id=o.id)
               )),0) AS cod_collected_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
@@ -7487,8 +7508,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
               COALESCE((SELECT SUM(total_paise) FROM orders
                 WHERE rider_id=? AND LOWER(status)='delivered'
                   AND (
-                    LOWER(COALESCE(payment_status,''))='cod'
-                    OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                    ${riderCodOrderPredicateSql("orders")}
                     OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations ca WHERE ca.order_id=orders.id)
                   )),0) AS cod_collected_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
