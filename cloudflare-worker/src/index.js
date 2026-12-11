@@ -7893,7 +7893,16 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.current_latitude,u.current_longitude,rp.vehicle_type,rp.vehicle_number,rp.upi_id,rp.approved,rp.online,rp.suspended,rp.admin_note,rp.rating_avg,rp.rating_count,rp.kyc_status,rp.shift_started_at,rp.last_seen,rp.gps_accuracy FROM users u LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider'").bind(uid).first(),
           env.DB.prepare("SELECT o.id,o.batch_group_id,o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,o.store_id,s.name AS store_name,s.address AS store_address,s.latitude AS store_latitude,s.longitude AS store_longitude,o.rider_id,o.pickup_code_hash,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,o.rider_accepted_at,o.pickup_verified_at,o.cancellation_locked,o.delivery_otp_hash,o.delivery_otp_expires_at,o.delivery_proof_photo,o.rider_latitude,o.rider_longitude,o.distance_km,o.rider_earning_paise FROM orders o LEFT JOIN users cu ON cu.id=o.customer_id LEFT JOIN stores s ON s.id=o.store_id WHERE o.rider_id=? AND LOWER(o.status) NOT IN ('cancelled') AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0) ORDER BY o.created_at DESC LIMIT 100").bind(uid,uid).all(),
           env.DB.prepare("SELECT id,name,address,latitude,longitude,status FROM stores WHERE status='active' ORDER BY name LIMIT 300").all(),
-          env.DB.prepare("SELECT key,value FROM app_settings").all(),
+          env.DB.prepare(`
+            SELECT key,value FROM app_settings
+            UNION ALL
+            SELECT '__public_admin_upi_id' AS key,
+                   json_extract(value_json,'$.upiId') AS value
+            FROM admin_documents
+            WHERE path='publicSettings'
+              AND json_valid(value_json)
+              AND json_type(value_json,'$.upiId')='text'
+          `).all(),
           env.DB.prepare("SELECT id,amount_paise,upi_id_snapshot,status,created_at,paid_at FROM rider_payout_requests WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
           env.DB.prepare("SELECT id,amount_paise,payment_reference,rider_note,status,created_at FROM rider_cod_settlements WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
           env.DB.prepare("SELECT id,order_id,rating,comment,created_at FROM rider_ratings WHERE rider_id=? ORDER BY created_at DESC LIMIT 100").bind(uid).all(),
@@ -7933,6 +7942,13 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         if(!profile) return response({success:false,message:"Rider profile not found"},404);
         const settings={};
         for(const row of settingRows.results||[]){try{settings[row.key]=JSON.parse(row.value)}catch{settings[row.key]=Number.isFinite(Number(row.value))?Number(row.value):row.value}}
+        // Authenticated Rider sync must consume the same published Admin UPI
+        // setting as /api/public-settings. app_settings alone does not contain
+        // Admin's published UPI ID, so without this overlay the Android model
+        // falls back to an obsolete hard-coded recipient.
+        const publishedAdminUpiId=String(settings.__public_admin_upi_id||"").trim();
+        delete settings.__public_admin_upi_id;
+        if(publishedAdminUpiId) settings.upiId=publishedAdminUpiId;
         // Keep Rider previews on the same Admin-configured values used by
         // the authoritative delivery-completion earning calculation.
         const riderEarningConfig=await getRiderEarningConfig(env);
