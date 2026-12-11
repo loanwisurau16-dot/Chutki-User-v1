@@ -41,6 +41,8 @@ jobs:
         run: node --test cloudflare-worker/tests/admin-rider-cod-ledger.test.mjs
       - name: Encrypted pickup code and Store arrival regression tests
         run: node --test cloudflare-worker/tests/store-arrival-pickup-code.test.mjs
+      - name: Store product create idempotency regression tests
+        run: node --test cloudflare-worker/tests/store-product-create-idempotency.test.mjs
       - name: Gateway attempt idempotency and partial checkout guard tests
         run: node --test cloudflare-worker/tests/payment-attempt-idempotency.test.mjs
       - name: Verify active gateway attempt unique index migration
