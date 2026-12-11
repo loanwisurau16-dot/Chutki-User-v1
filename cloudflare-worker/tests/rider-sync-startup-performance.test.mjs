@@ -26,5 +26,7 @@ test("Rider initial sync batches order items instead of querying once per order"
   const loopEnd = sync.indexOf("const payouts=", loopStart);
   assert.ok(loopStart >= 0 && loopEnd > loopStart, "Order response mapping loop must exist");
   const orderLoop = sync.slice(loopStart, loopEnd);
+  assert.ok(orderLoop.includes("items:items"), "Rider sync must return the already-built item array");
+  assert.ok(!orderLoop.includes("items:items.results"), "Do not read a nonexistent results property from the item array");
   assert.ok(!orderLoop.includes("await env.DB.prepare("), "The per-order mapping loop must not perform sequential D1 queries");
 });
