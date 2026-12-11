@@ -5142,25 +5142,25 @@ if (
         // the same D1 batch. Replays with the same Store/key cannot insert again.
         await env.DB.batch([
           env.DB.prepare(`
+            INSERT OR IGNORE INTO store_product_create_requests
+            (store_id, request_id, product_id, created_at)
+            VALUES (?, ?, ?, ?)
+          `).bind(store.id, requestId, id, createdAt),
+          env.DB.prepare(`
             INSERT INTO products
             (id, store_id, name, description, price_paise, mrp_paise, discount_percent,
              category, search_keywords, stock, image_key, active, available, admin_approved, approval_status)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'PENDING'
-            WHERE NOT EXISTS (
+            WHERE EXISTS (
               SELECT 1 FROM store_product_create_requests
-              WHERE store_id = ? AND request_id = ?
+              WHERE store_id = ? AND request_id = ? AND product_id = ?
             )
           `).bind(
             id, store.id, name, description,
             pricePaise, Math.round(mrp * 100), calculatedDiscountPercent,
             category, searchKeywords, stock, imageKey || null,
-            store.id, requestId
-          ),
-          env.DB.prepare(`
-            INSERT OR IGNORE INTO store_product_create_requests
-            (store_id, request_id, product_id, created_at)
-            SELECT ?, ?, ?, ? WHERE changes() = 1
-          `).bind(store.id, requestId, id, createdAt)
+            store.id, requestId, id
+          )
         ]);
 
         const savedRequest = await env.DB.prepare(
