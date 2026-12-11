@@ -234,7 +234,7 @@ jobs:
           const helper = fs.readFileSync('cloudflare-worker/src/checkout-math.mjs', 'utf8');
           const app = fs.readFileSync('src/App.tsx', 'utf8');
           const logic = fs.readFileSync('src/utils/bazarLogic.ts', 'utf8');
-          assert.ok(worker.includes('store/%/profile_settings'), 'Worker must read Store discount metadata for catalog/bootstrap');
+          assert.ok(worker.includes('store/*/profile_settings'), 'Worker must read Store discount metadata for catalog/bootstrap');
           assert.ok(worker.includes('store_discount_percent') && worker.includes('store_discount_min_order'), 'Store profile API must return saved discount settings');
           assert.ok(worker.includes('storeDiscountPercent') && worker.includes('storeDiscountMinOrder'), 'Customer catalog must expose Store-wide offers');
           assert.ok(worker.includes('totalStoreDiscountPaise'), 'Server checkout must compute each Store discount');
