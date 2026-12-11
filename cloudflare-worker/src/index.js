@@ -5602,9 +5602,9 @@ if (
             o.cancel_reason,o.created_at,o.updated_at
           FROM orders o
           LEFT JOIN users ru ON ru.id=o.rider_id
-          WHERE o.store_id=? AND o.id IN (${placeholders})
+          WHERE o.store_id=? AND o.id IN (SELECT value FROM json_each(?))
           ORDER BY o.created_at DESC
-        `).bind(store.id,...changedIds).all();
+        `).bind(store.id,JSON.stringify(changedIds)).all();
         orderRows = changedResult.results || [];
       }
 
@@ -7102,9 +7102,9 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
               LEFT JOIN users cu ON cu.id=o.customer_id
               LEFT JOIN stores s ON s.id=o.store_id
               LEFT JOIN users ru ON ru.id=o.rider_id
-              WHERE o.id IN (${placeholders})
+              WHERE o.id IN (SELECT value FROM json_each(?))
               ORDER BY o.created_at DESC
-            `).bind(...changedIds).all();
+            `).bind(JSON.stringify(changedIds)).all();
             orderRows = changedResult.results || [];
           }
 
@@ -7116,8 +7116,8 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
           const proofByOrderId = {};
           if (orderRows.length > 0) {
             const proofRows = await env.DB.prepare(
-              `SELECT path,value_json FROM admin_documents WHERE path IN (${orderRows.map(() => "?").join(",")})`
-            ).bind(...orderRows.map(order => "payment_proofs/" + order.id)).all();
+              `SELECT path,value_json FROM admin_documents WHERE path IN (SELECT value FROM json_each(?))`
+            ).bind(JSON.stringify(orderRows.map(order => "payment_proofs/" + order.id))).all();
             for (const row of proofRows.results || []) {
               try {
                 const proof = JSON.parse(row.value_json || "{}");
@@ -7130,9 +7130,9 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
           const itemRows = orderRows.length
             ? await env.DB.prepare(`
                 SELECT order_id,product_id,product_name,quantity,unit_price_paise
-                FROM order_items WHERE order_id IN (${orderRows.map(() => "?").join(",")})
+                FROM order_items WHERE order_id IN (SELECT value FROM json_each(?))
                 ORDER BY order_id
-              `).bind(...orderRows.map(order => order.id)).all()
+              `).bind(JSON.stringify(orderRows.map(order => order.id))).all()
             : {results:[]};
           const itemsByOrderId = {};
           for (const item of itemRows.results || []) {
