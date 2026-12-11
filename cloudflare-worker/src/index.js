@@ -5552,6 +5552,129 @@ if (
       }, 404);
     }
 
+    const cursorParam = url.searchParams.get("cursor");
+    if (cursorParam !== null) {
+      const cursor = Number(cursorParam);
+      if (!Number.isSafeInteger(cursor) || cursor < 0) {
+        return response({ success:false, message:"Invalid order cursor" }, 400);
+      }
+
+      const eventResult = await env.DB.prepare(`
+        SELECT id,order_id,is_deleted
+        FROM order_change_events
+        WHERE scope=? AND id>?
+        ORDER BY id ASC
+        LIMIT 200
+      `).bind(store.id,cursor).all();
+      const eventRows = eventResult.results || [];
+      if (eventRows.length === 0) {
+        return response({success:true,not_modified:true,is_delta:true,cursor,count:0,orders:[],removed_order_ids:[]});
+      }
+
+      const nextCursor = Number(eventRows[eventRows.length - 1].id || cursor);
+      const latestByOrderId = new Map();
+      for (const event of eventRows) {
+        const orderId = String(event.order_id || "");
+        if (!orderId) continue;
+        latestByOrderId.set(orderId, Number(event.is_deleted || 0) === 1);
+      }
+
+      const changedIds = [...latestByOrderId.entries()]
+        .filter(([,deleted]) => !deleted)
+        .map(([orderId]) => orderId);
+      const removedIds = [...latestByOrderId.entries()]
+        .filter(([,deleted]) => deleted)
+        .map(([orderId]) => orderId);
+      let orderRows = [];
+      if (changedIds.length > 0) {
+        const placeholders = changedIds.map(() => "?").join(",");
+        const changedResult = await env.DB.prepare(`
+          SELECT
+            o.id,o.batch_group_id,
+            (SELECT COUNT(*) FROM orders sibling
+              WHERE COALESCE(NULLIF(sibling.batch_group_id,''),sibling.id)=COALESCE(NULLIF(o.batch_group_id,''),o.id)
+                AND LOWER(sibling.status) NOT IN ('cancelled','rejected')) AS checkout_store_count,
+            o.customer_id,o.rider_id,o.rider_accepted_at,
+            ru.name AS rider_name,ru.phone AS rider_phone,
+            o.pickup_code_hash,o.pickup_verified_at,o.cancellation_locked,o.status,
+            o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,
+            o.customer_address,o.customer_phone,o.delivery_latitude,o.delivery_longitude,
+            o.cancel_reason,o.created_at,o.updated_at
+          FROM orders o
+          LEFT JOIN users ru ON ru.id=o.rider_id
+          WHERE o.store_id=? AND o.id IN (${placeholders})
+          ORDER BY o.created_at DESC
+        `).bind(store.id,...changedIds).all();
+        orderRows = changedResult.results || [];
+      }
+
+      const presentIds = new Set(orderRows.map(order => String(order.id || "")));
+      for (const orderId of changedIds) {
+        if (!presentIds.has(orderId) && !removedIds.includes(orderId)) removedIds.push(orderId);
+      }
+
+      const itemsByOrderId = new Map();
+      const itemQueries = [];
+      for (let offset = 0; offset < orderRows.length; offset += 50) {
+        const ids = orderRows.slice(offset,offset + 50).map(order => String(order.id || "")).filter(Boolean);
+        if (!ids.length) continue;
+        const placeholders = ids.map(() => "?").join(",");
+        itemQueries.push(env.DB.prepare(`
+          SELECT order_id,product_id,product_name,quantity,unit_price_paise
+          FROM order_items WHERE order_id IN (${placeholders})
+        `).bind(...ids).all());
+      }
+      const itemResults = await Promise.all(itemQueries);
+      for (const itemResult of itemResults) {
+        for (const item of itemResult.results || []) {
+          const orderId = String(item.order_id || "");
+          if (!orderId) continue;
+          const items = itemsByOrderId.get(orderId) || [];
+          items.push({
+            product_id:item.product_id,
+            product_name:item.product_name,
+            quantity:item.quantity,
+            unit_price_paise:item.unit_price_paise
+          });
+          itemsByOrderId.set(orderId,items);
+        }
+      }
+
+      const pickupCodesByOrderId = new Map();
+      for (let offset = 0; offset < orderRows.length; offset += 8) {
+        await Promise.all(orderRows.slice(offset,offset + 8).map(async order => {
+          const pickupCode = await ensureStorePickupCode(env,order,store.id,authResult.user.id);
+          pickupCodesByOrderId.set(order.id,pickupCode);
+        }));
+      }
+
+      const orders = orderRows.map(order => {
+        const pickupCode = pickupCodesByOrderId.get(order.id) ?? null;
+        const { pickup_code_hash:_pickupCodeHash, ...storeOrder } = order;
+        return {
+          ...storeOrder,
+          rider_accepted:!!order.rider_accepted_at,
+          pickup_code:pickupCode,
+          items:itemsByOrderId.get(order.id) || []
+        };
+      });
+
+      return response({
+        success:true,
+        not_modified:false,
+        is_delta:true,
+        cursor:nextCursor,
+        count:orders.length,
+        orders,
+        removed_order_ids:removedIds
+      });
+    }
+
+    const snapshotCursorRow = await env.DB.prepare(
+      "SELECT COALESCE(MAX(id),0) AS cursor FROM order_change_events WHERE scope=?"
+    ).bind(store.id).first();
+    const snapshotCursor = Number(snapshotCursorRow?.cursor || 0);
+
     // Cheap change token: each order INSERT/UPDATE/DELETE increments a per-Store
     // version row. The fast two-second poll returns early when no order changed.
     const versionRow = await env.DB.prepare(
@@ -5669,7 +5792,9 @@ if (
     return response({
       success: true,
       not_modified: false,
+      is_delta: false,
       version: orderVersion,
+      cursor: snapshotCursor,
       count: orders.length,
       orders
     });
@@ -6921,6 +7046,125 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
 
       try {
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+        const cursorParam = url.searchParams.get("cursor");
+        if (cursorParam !== null) {
+          const cursor = Number(cursorParam);
+          if (!Number.isSafeInteger(cursor) || cursor < 0) {
+            return response({success:false,message:"Invalid order cursor"},400);
+          }
+
+          const eventResult = await env.DB.prepare(`
+            SELECT id,order_id,is_deleted
+            FROM order_change_events
+            WHERE scope='__admin__' AND id>?
+            ORDER BY id ASC
+            LIMIT 200
+          `).bind(cursor).all();
+          const eventRows = eventResult.results || [];
+          if (eventRows.length === 0) {
+            return response({success:true,not_modified:true,is_delta:true,cursor,count:0,orders:[],removed_order_ids:[]});
+          }
+
+          const nextCursor = Number(eventRows[eventRows.length - 1].id || cursor);
+          const latestByOrderId = new Map();
+          for (const event of eventRows) {
+            const orderId = String(event.order_id || "");
+            if (!orderId) continue;
+            latestByOrderId.set(orderId,Number(event.is_deleted || 0) === 1);
+          }
+
+          const changedIds = [...latestByOrderId.entries()]
+            .filter(([,deleted]) => !deleted)
+            .map(([orderId]) => orderId);
+          const removedIds = [...latestByOrderId.entries()]
+            .filter(([,deleted]) => deleted)
+            .map(([orderId]) => orderId);
+
+          let orderRows = [];
+          if (changedIds.length > 0) {
+            const placeholders = changedIds.map(() => "?").join(",");
+            const changedResult = await env.DB.prepare(`
+              SELECT o.id,o.batch_group_id,
+                (SELECT COUNT(*) FROM orders sibling
+                  WHERE COALESCE(NULLIF(sibling.batch_group_id,''),sibling.id)=COALESCE(NULLIF(o.batch_group_id,''),o.id)
+                    AND LOWER(sibling.status) NOT IN ('cancelled','rejected')) AS checkout_store_count,
+                o.customer_id,cu.name AS customer_name,cu.phone AS customer_phone,
+                o.store_id,s.name AS store_name,o.rider_id,ru.name AS rider_name,o.status,
+                o.subtotal_paise,o.discount_paise,o.delivery_fee_paise,o.total_paise,
+                o.customer_address,o.customer_phone AS order_customer_phone,
+                o.payment_status,o.payment_method,o.transaction_id,o.payment_reference,
+                CASE WHEN EXISTS(SELECT 1 FROM payments pay WHERE pay.order_id=o.id) THEN 1 ELSE 0 END AS has_payment_record,
+                CASE WHEN EXISTS(SELECT 1 FROM rider_cod_settlement_allocations cod_alloc WHERE cod_alloc.order_id=o.id) THEN 1 ELSE 0 END AS has_cod_settlement_allocation,
+                o.created_at,o.updated_at,o.delivery_latitude,o.delivery_longitude,
+                o.rider_latitude,o.rider_longitude,o.order_notes,o.order_notes_updated_at,
+                o.order_notes_updated_by,o.emergency_alert,o.bill_printed,o.bill_printed_at
+              FROM orders o
+              LEFT JOIN users cu ON cu.id=o.customer_id
+              LEFT JOIN stores s ON s.id=o.store_id
+              LEFT JOIN users ru ON ru.id=o.rider_id
+              WHERE o.id IN (${placeholders})
+              ORDER BY o.created_at DESC
+            `).bind(...changedIds).all();
+            orderRows = changedResult.results || [];
+          }
+
+          const presentIds = new Set(orderRows.map(order => String(order.id || "")));
+          for (const orderId of changedIds) {
+            if (!presentIds.has(orderId) && !removedIds.includes(orderId)) removedIds.push(orderId);
+          }
+
+          const proofByOrderId = {};
+          if (orderRows.length > 0) {
+            const proofRows = await env.DB.prepare(
+              `SELECT path,value_json FROM admin_documents WHERE path IN (${orderRows.map(() => "?").join(",")})`
+            ).bind(...orderRows.map(order => "payment_proofs/" + order.id)).all();
+            for (const row of proofRows.results || []) {
+              try {
+                const proof = JSON.parse(row.value_json || "{}");
+                const orderId = String(row.path || "").split("/").pop();
+                if (orderId && typeof proof.image === "string") proofByOrderId[orderId] = proof.image;
+              } catch {}
+            }
+          }
+
+          const itemRows = orderRows.length
+            ? await env.DB.prepare(`
+                SELECT order_id,product_id,product_name,quantity,unit_price_paise
+                FROM order_items WHERE order_id IN (${orderRows.map(() => "?").join(",")})
+                ORDER BY order_id
+              `).bind(...orderRows.map(order => order.id)).all()
+            : {results:[]};
+          const itemsByOrderId = {};
+          for (const item of itemRows.results || []) {
+            (itemsByOrderId[item.order_id] ||= []).push({
+              product_id:item.product_id,
+              product_name:item.product_name,
+              quantity:item.quantity,
+              unit_price_paise:item.unit_price_paise
+            });
+          }
+          const orders = orderRows.map(order => ({
+            ...order,
+            paymentScreenshot:proofByOrderId[order.id] || "",
+            items:itemsByOrderId[order.id] || []
+          }));
+
+          return response({
+            success:true,
+            not_modified:false,
+            is_delta:true,
+            cursor:nextCursor,
+            count:orders.length,
+            orders,
+            removed_order_ids:removedIds
+          });
+        }
+
+        const snapshotCursorRow = await env.DB.prepare(
+          "SELECT COALESCE(MAX(id),0) AS cursor FROM order_change_events WHERE scope='__admin__'"
+        ).first();
+        const snapshotCursor = Number(snapshotCursorRow?.cursor || 0);
+
         const result = await env.DB.prepare(`
           SELECT o.id, o.batch_group_id, (SELECT COUNT(*) FROM orders sibling WHERE COALESCE(NULLIF(sibling.batch_group_id,''),sibling.id)=COALESCE(NULLIF(o.batch_group_id,''),o.id) AND LOWER(sibling.status) NOT IN ('cancelled','rejected')) AS checkout_store_count,
             o.customer_id, cu.name AS customer_name,
@@ -6982,7 +7226,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
           items: itemsByOrderId[order.id] || []
         }));
 
-        return response({ success: true, count: orders.length, orders });
+        return response({ success: true, is_delta:false, cursor:snapshotCursor, count: orders.length, orders });
       } catch (error) {
         return adminD1ReadFailure(error, "Could not fetch admin orders", "admin-orders");
       }
