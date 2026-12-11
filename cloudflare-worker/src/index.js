@@ -9428,8 +9428,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             return response({success:true,path,value:row ? JSON.parse(row.value_json) : null,exists:!!row});
           }
           if (prefix === "admin/" || prefix === "publicSettings") {
-            const pattern = prefix === "admin/" ? "admin/%" : "publicSettings";
-            const rows = await env.DB.prepare("SELECT path,value_json,updated_by,updated_at FROM admin_documents WHERE path LIKE ? ORDER BY path LIMIT 500").bind(pattern).all();
+            const rows = prefix === "admin/"
+              ? await env.DB.prepare("SELECT path,value_json,updated_by,updated_at FROM admin_documents WHERE path GLOB 'admin/*' ORDER BY path LIMIT 500").all()
+              : await env.DB.prepare("SELECT path,value_json,updated_by,updated_at FROM admin_documents WHERE path='publicSettings' ORDER BY path LIMIT 500").all();
             const documents = {};
             for (const row of rows.results || []) documents[row.path] = JSON.parse(row.value_json);
             if (prefix === "admin/") {
