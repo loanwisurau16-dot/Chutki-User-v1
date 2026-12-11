@@ -22,7 +22,7 @@ test("Customer cannot create multiple active or approved refunds for one order",
   assert.ok(route.includes("INSERT INTO admin_documents"));
   assert.ok(route.includes("SELECT ?,?,?,?,?"));
   assert.ok(route.includes("WHERE NOT EXISTS"), "Refund uniqueness must be enforced by the insert statement");
-  assert.ok(route.includes("refund_requests/%"));
+  assert.ok(route.includes("refund_requests/*"));
   assert.ok(route.includes("json_extract(existing.value_json,'$.orderId')"));
   assert.ok(route.includes("IN ('REQUESTED','APPROVED')"));
   assert.ok(route.includes("created.meta?.changes"), "Duplicate refund requests must return a conflict");
