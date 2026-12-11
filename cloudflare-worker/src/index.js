@@ -5127,10 +5127,58 @@ if (
         }, 400);
       }
 
+      const requestId = String(body.request_id || "").trim();
+      if (requestId && !/^[A-Za-z0-9_-]{16,64}$/.test(requestId)) {
+        return response({ success: false, message: "Invalid product create request ID" }, 400);
+      }
+
       const calculatedDiscountPercent = mrp > price ? Math.round(((mrp - price) / mrp) * 100) : 0;
       const id = crypto.randomUUID();
       const pricePaise = Math.round(price * 100);
+      const createdAt = new Date().toISOString();
 
+      if (requestId) {
+        // Idempotent create: the first request inserts the product and its key in
+        // the same D1 batch. Replays with the same Store/key cannot insert again.
+        await env.DB.batch([
+          env.DB.prepare(`
+            INSERT INTO products
+            (id, store_id, name, description, price_paise, mrp_paise, discount_percent,
+             category, search_keywords, stock, image_key, active, available, admin_approved, approval_status)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'PENDING'
+            WHERE NOT EXISTS (
+              SELECT 1 FROM store_product_create_requests
+              WHERE store_id = ? AND request_id = ?
+            )
+          `).bind(
+            id, store.id, name, description,
+            pricePaise, Math.round(mrp * 100), calculatedDiscountPercent,
+            category, searchKeywords, stock, imageKey || null,
+            store.id, requestId
+          ),
+          env.DB.prepare(`
+            INSERT OR IGNORE INTO store_product_create_requests
+            (store_id, request_id, product_id, created_at)
+            SELECT ?, ?, ?, ? WHERE changes() = 1
+          `).bind(store.id, requestId, id, createdAt)
+        ]);
+
+        const savedRequest = await env.DB.prepare(
+          "SELECT product_id FROM store_product_create_requests WHERE store_id = ? AND request_id = ? LIMIT 1"
+        ).bind(store.id, requestId).first();
+        if (!savedRequest?.product_id) {
+          throw new Error("Product create idempotency record was not saved");
+        }
+        const duplicate = String(savedRequest.product_id) !== id;
+        return response({
+          success: true,
+          message: duplicate ? "Product was already added" : "Product added successfully",
+          productId: savedRequest.product_id,
+          duplicate
+        }, duplicate ? 200 : 201);
+      }
+
+      // Compatibility path for older Store app versions that do not send a request ID.
       await env.DB.prepare(`
         INSERT INTO products
         (id, store_id, name, description, price_paise, mrp_paise, discount_percent,
@@ -5145,7 +5193,8 @@ if (
       return response({
         success: true,
         message: "Product added successfully",
-        productId: id
+        productId: id,
+        duplicate: false
       }, 201);
     }
 
