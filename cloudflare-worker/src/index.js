@@ -5552,6 +5552,26 @@ if (
       }, 404);
     }
 
+    // Cheap change token: each order INSERT/UPDATE/DELETE increments a per-Store
+    // version row. The fast two-second poll returns early when no order changed.
+    const versionRow = await env.DB.prepare(
+      "SELECT version FROM store_order_versions WHERE store_id=? LIMIT 1"
+    ).bind(store.id).first();
+    const orderVersion = Number(versionRow?.version || 0);
+    const sinceParam = url.searchParams.get("since");
+    if (sinceParam !== null && sinceParam !== "") {
+      const sinceVersion = Number(sinceParam);
+      if (Number.isSafeInteger(sinceVersion) && sinceVersion === orderVersion) {
+        return response({
+          success: true,
+          not_modified: true,
+          version: orderVersion,
+          count: 0,
+          orders: []
+        });
+      }
+    }
+
     const result = await env.DB.prepare(`
       SELECT
         o.id,
@@ -5648,6 +5668,8 @@ if (
 
     return response({
       success: true,
+      not_modified: false,
+      version: orderVersion,
       count: orders.length,
       orders
     });
