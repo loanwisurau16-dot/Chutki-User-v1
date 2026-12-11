@@ -7436,7 +7436,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             END AS online,
             rp.rating_avg, rp.rating_count, rp.kyc_status,
             COALESCE((SELECT SUM(de.amount_paise) FROM delivery_earnings de WHERE de.rider_id=u.id),0) AS total_earned_paise,
-            COALESCE((SELECT SUM(o.total_paise) FROM orders o
+            COALESCE((SELECT SUM(o.total_paise) FROM orders o INDEXED BY idx_orders_rider_delivered_cod
               WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
                 AND (
                 ${riderCodOrderPredicateSql("o")}
@@ -7610,7 +7610,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           env.DB.prepare("SELECT id,name,phone,subject,message,status,admin_reply,created_at FROM rider_feedback WHERE rider_id=? ORDER BY created_at DESC LIMIT 50").bind(uid).all(),
           env.DB.prepare(`
             SELECT
-              COALESCE((SELECT SUM(total_paise) FROM orders
+              COALESCE((SELECT SUM(total_paise) FROM orders INDEXED BY idx_orders_rider_delivered_cod
                 WHERE rider_id=? AND LOWER(status)='delivered'
                   AND (
                     ${riderCodOrderPredicateSql("orders")}
@@ -7631,7 +7631,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
                   - COALESCE((SELECT SUM(p.amount_paise) FROM rider_payout_allocation_parts p WHERE p.earning_id=de.id),0)))
                 FROM delivery_earnings de
                 WHERE de.rider_id=? AND de.status='pending'),0) AS available_payout_paise,
-              (SELECT COUNT(*) FROM orders o
+              (SELECT COUNT(*) FROM orders o INDEXED BY idx_orders_rider_delivered_cod
                 WHERE o.rider_id=? AND LOWER(o.status)='delivered'
                   AND NOT EXISTS (SELECT 1 FROM delivery_earnings de WHERE de.rider_id=o.rider_id AND de.order_id=o.id)
               ) AS unreconciled_delivered_orders
