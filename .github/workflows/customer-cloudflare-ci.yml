@@ -319,6 +319,8 @@ jobs:
           console.log('Paytm initiate, callback checksum, Admin enable guard and server status verification: PASS');
           NODE
 
+      - name: Store product create idempotency regression tests
+        run: node --test cloudflare-worker/tests/store-product-create-idempotency.test.mjs
       - name: Verify critical D1 safeguards remain in Worker source
         run: |
           node <<'NODE'
@@ -447,7 +449,7 @@ jobs:
           const productGuard = source.slice(productGuardStart, productGuardEnd);
           assert.ok(productGuardStart >= 0 && productGuardEnd > productGuardStart, 'Store product routes are missing');
           assert.equal((productGuard.match(/description\.length > 240/g) || []).length, 2, 'Store product create/update must cap descriptions at 240 characters');
-          assert.equal((productGuard.match(/calculatedDiscountPercent/g) || []).length, 4, 'Store product create/update must derive discounts from MRP and selling price');
+          assert.equal((productGuard.match(/calculatedDiscountPercent/g) || []).length, 5, 'Store product create, idempotent replay and update must derive discounts from MRP and selling price');
           const customerCancelStart = source.indexOf('if (action === "cancel_order")');
           const customerCancelEnd = source.indexOf('if (action === "tip_order")', customerCancelStart);
           assert.ok(customerCancelStart >= 0 && customerCancelEnd > customerCancelStart, 'Customer order cancellation route is missing');
