@@ -2739,7 +2739,7 @@ export default {
         const [storesQ, productsQ, storeProfileSettingsQ] = await Promise.all([
           env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved,CASE WHEN p.available=1 AND p.stock>0 THEN 1 ELSE 0 END AS in_stock FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
         const storeProfileSettings = {};
         for (const row of storeProfileSettingsQ.results || []) {
@@ -2957,9 +2957,9 @@ export default {
           env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first(),
           env.DB.prepare("SELECT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,r.vehicle_type,r.approved,r.online,r.suspended,r.rating_avg,r.rating_count FROM users u JOIN rider_profiles r ON r.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND r.approved=1 AND r.suspended=0").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 300").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'order_meta/%' ORDER BY updated_at DESC LIMIT 1000").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_feedbacks_updated WHERE path GLOB 'feedbacks/*' ORDER BY updated_at DESC LIMIT 300").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_order_meta_updated WHERE path GLOB 'order_meta/*' ORDER BY updated_at DESC LIMIT 1000").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
         const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
@@ -3158,7 +3158,7 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
-          const storeProfileSettingsQ = await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500").all();
+          const storeProfileSettingsQ = await env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all();
           const checkoutStoreSettings = {};
           for (const row of storeProfileSettingsQ.results || []) {
             try {
@@ -3479,8 +3479,8 @@ export default {
             INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at)
             SELECT ?,?,?,?,?
             WHERE NOT EXISTS (
-              SELECT 1 FROM admin_documents existing
-              WHERE existing.path LIKE 'refund_requests/%'
+              SELECT 1 FROM admin_documents AS existing INDEXED BY idx_admin_docs_refund_requests_updated
+              WHERE existing.path GLOB 'refund_requests/*'
                 AND CASE WHEN json_valid(existing.value_json) THEN json_extract(existing.value_json,'$.orderId') END=?
                 AND UPPER(CASE WHEN json_valid(existing.value_json) THEN COALESCE(json_extract(existing.value_json,'$.status'),'') ELSE '' END) IN ('REQUESTED','APPROVED')
             )
@@ -4420,7 +4420,7 @@ if (url.pathname === "/api/store/feedback" && request.method === "GET") {
   if (roleError) return roleError;
   const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
   if (!store) return response({success:false,message:"Store profile not found"},404);
-  const result = await env.DB.prepare("SELECT path,value_json,created_at,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 200").all();
+  const result = await env.DB.prepare("SELECT path,value_json,created_at,updated_at FROM admin_documents INDEXED BY idx_admin_docs_store_feedback_updated WHERE path GLOB 'store_feedback/*' ORDER BY updated_at DESC LIMIT 200").all();
   const feedbacks = [];
   for (const row of result.results || []) {
     try {
@@ -8523,8 +8523,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                       )
                   )
                   AND NOT EXISTS (
-                    SELECT 1 FROM admin_documents existing
-                    WHERE existing.path LIKE 'refund_requests/%' AND existing.path<>?
+                    SELECT 1 FROM admin_documents AS existing INDEXED BY idx_admin_docs_refund_requests_updated
+                    WHERE existing.path GLOB 'refund_requests/*' AND existing.path<>?
                       AND CASE WHEN json_valid(existing.value_json) THEN json_extract(existing.value_json,'$.orderId') END=?
                       AND UPPER(CASE WHEN json_valid(existing.value_json) THEN COALESCE(json_extract(existing.value_json,'$.status'),'') ELSE '' END)='APPROVED'
                   )
@@ -9302,10 +9302,10 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'wallet_request_meta/%' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_wallet_request_meta_updated WHERE path GLOB 'wallet_request_meta/*' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_feedbacks_updated WHERE path GLOB 'feedbacks/*' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_refund_requests_updated WHERE path GLOB 'refund_requests/*' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents INDEXED BY idx_admin_docs_store_feedback_updated WHERE path GLOB 'store_feedback/*' ORDER BY updated_at DESC LIMIT 500").all(),
           env.DB.prepare(`
             SELECT o.id,o.rider_id,u.name AS rider_name,u.phone AS rider_phone,
               o.created_at,o.updated_at,o.total_paise,o.payment_method,o.payment_status,
@@ -9342,7 +9342,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           `).all()
         ]);
         const storeProfileSettingsQ = await env.DB.prepare(
-          "SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500"
+          "SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500"
         ).all();
         const adminStoreProfileSettings = {};
         for (const row of storeProfileSettingsQ.results || []) {
