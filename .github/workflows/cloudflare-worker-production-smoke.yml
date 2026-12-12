@@ -32,6 +32,8 @@ jobs:
 
       - name: Run payout reference and Admin D1 quota regression tests
         run: node --test cloudflare-worker/tests/global-payout-reference-guard.test.mjs cloudflare-worker/tests/admin-d1-quota-errors.test.mjs
+      - name: Store operating hours and Admin manual open override regression tests
+        run: node --test cloudflare-worker/tests/store-operating-hours.test.mjs
 
       - name: Check production Worker and D1 health
         shell: bash
