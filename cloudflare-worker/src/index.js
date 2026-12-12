@@ -9249,10 +9249,53 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         if (b.action === "store-update") {
           const sid=id(b.storeId),v=b.value||{};
           if(!sid) return response({success:false,message:"Store ID required"},400);
-          const res=await env.DB.prepare("UPDATE stores SET name=?,address=?,latitude=?,longitude=?,phone=?,cuisine=?,upi_id=?,hours=?,image_url=?,location_link=?,admin_note=?,approved=?,is_open=?,suspended=?,status=CASE WHEN ?=1 THEN 'suspended' WHEN ?=1 THEN 'active' ELSE 'pending' END,updated_at=? WHERE id=?").bind(note(v.name),note(v.address),v.lat==null?null:Number(v.lat),v.lng==null?null:Number(v.lng),note(v.phone),note(v.cuisine),note(v.upiId),note(v.hours),note(v.imageUrl),note(v.locationLink),note(v.adminNote),v.approved?1:0,v.isOpen?1:0,v.suspended?1:0,v.suspended?1:0,v.approved?1:0,now,sid).run();
-          if(!res.meta.changes) return response({success:false,message:"Store not found"},404);
-          await audit("STORE_UPDATED","store",sid,{});
-          return response({success:true});
+
+          const hours=note(v.hours);
+          const approved=v.approved===true || Number(v.approved)===1;
+          const suspended=v.suspended===true || Number(v.suspended)===1;
+          const requestedOpen=v.isOpen===true || Number(v.isOpen)===1;
+          const existing=await env.DB.prepare("SELECT id FROM stores WHERE id=? LIMIT 1").bind(sid).first();
+          if(!existing) return response({success:false,message:"Store not found"},404);
+
+          // Admin's Store Open/Close checkbox is a manual override, not just the
+          // underlying is_open column. Persist it beside the daily hours schedule
+          // so the Admin dashboard, Store profile and Customer catalog agree.
+          const settingsPath="store/"+sid+"/profile_settings";
+          const settingsRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(settingsPath).first();
+          let previousSettings={};
+          try { previousSettings=settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+          const manualOverrideUntil=getStoreStatusOverrideExpiry(hours,requestedOpen,Date.now());
+          const nextSettings={
+            ...previousSettings,
+            manualStoreStatusOverride:manualOverrideUntil ? (requestedOpen ? "OPEN" : "CLOSED") : null,
+            manualStoreStatusOverrideUntil:manualOverrideUntil
+          };
+
+          const statements=[
+            env.DB.prepare("UPDATE stores SET name=?,address=?,latitude=?,longitude=?,phone=?,cuisine=?,upi_id=?,hours=?,image_url=?,location_link=?,admin_note=?,approved=?,is_open=?,suspended=?,status=CASE WHEN ?=1 THEN 'suspended' WHEN ?=1 THEN 'active' ELSE 'pending' END,updated_at=? WHERE id=?")
+              .bind(note(v.name),note(v.address),v.lat==null?null:Number(v.lat),v.lng==null?null:Number(v.lng),note(v.phone),note(v.cuisine),note(v.upiId),hours,note(v.imageUrl),note(v.locationLink),note(v.adminNote),approved?1:0,requestedOpen?1:0,suspended?1:0,suspended?1:0,approved?1:0,now,sid),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+              .bind(settingsPath,JSON.stringify(nextSettings),actor.id,now,now),
+            audit("STORE_UPDATED","store",sid,{approved,suspended,isOpen:requestedOpen,manualOverrideUntil})
+          ];
+          const results=await env.DB.batch(statements);
+          if(Number(results?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Store was not updated; refresh and retry"},404);
+
+          const effectiveOpen=getEffectiveStoreOpen({
+            status:suspended ? "suspended" : (approved ? "active" : "pending"),
+            approved:approved ? 1 : 0,
+            suspended:suspended ? 1 : 0,
+            is_open:requestedOpen ? 1 : 0,
+            hours
+          },nextSettings,Date.now());
+          const message=effectiveOpen
+            ? (manualOverrideUntil ? "Store is open by Admin until the next scheduled closing time." : "Store is open.")
+            : (suspended
+              ? "Store profile saved, but the Store remains closed because it is suspended."
+              : (!approved
+                ? "Store profile saved, but the Store remains closed until Admin approval."
+                : "Store is closed by its schedule or Admin setting."));
+          return response({success:true,is_open:effectiveOpen,manual_override_until:manualOverrideUntil,message});
         }
         if (b.action === "product-save") {
           const sid=id(b.storeId),pid=id(b.productId)||crypto.randomUUID(),v=b.value||{};

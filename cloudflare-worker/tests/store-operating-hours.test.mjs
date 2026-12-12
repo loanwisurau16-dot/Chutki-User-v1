@@ -121,3 +121,46 @@ test('Store profile, customer catalogs and server checkout all enforce the same 
   assert.ok(adminDashboard.includes('getEffectiveStoreOpen('), 'Admin Store list must use the canonical IST schedule helper');
   assert.ok(adminDashboard.includes('stores:adminStores'), 'Admin must return schedule-derived Store status to the dashboard');
 });
+
+
+test('Admin can manually open a Store after scheduled closing until the next closing boundary', () => {
+  const now = atIst('2026-12-12T16:28:00Z'); // 21:58 IST, after 07:00-21:00 hours.
+  const manualOverrideUntil = getStoreStatusOverrideExpiry('07:00-21:00', true, now);
+  assert.equal(manualOverrideUntil, '2026-12-13T15:30:00.000Z');
+
+  const store = {
+    status: 'active',
+    approved: 1,
+    suspended: 0,
+    is_open: 1,
+    hours: '07:00-21:00'
+  };
+  const override = {
+    manualStoreStatusOverride: 'OPEN',
+    manualStoreStatusOverrideUntil: manualOverrideUntil
+  };
+  assert.equal(getEffectiveStoreOpen(store, override, now), true);
+  assert.equal(getEffectiveStoreOpen(store, override, atIst('2026-12-13T15:29:59Z')), true);
+  assert.equal(getEffectiveStoreOpen(store, override, atIst('2026-12-13T15:30:00Z')), false);
+});
+
+test('Admin Store update persists the manual override consumed by customer catalog and Store profile', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const worker = fs.readFileSync(path.join(root, 'src/index.js'), 'utf8');
+  const start = worker.indexOf('if (b.action === "store-update")');
+  const end = worker.indexOf('if (b.action === "product-save")', start);
+  assert.ok(start >= 0 && end > start, 'Admin Store update action is missing');
+  const handler = worker.slice(start, end);
+
+  assert.ok(handler.includes('getStoreStatusOverrideExpiry(hours,requestedOpen,Date.now())'));
+  assert.ok(handler.includes('"store/"+sid+"/profile_settings"'));
+  assert.ok(handler.includes('manualStoreStatusOverride'));
+  assert.ok(handler.includes('manualStoreStatusOverrideUntil'));
+  assert.ok(handler.includes('INSERT INTO admin_documents'));
+  assert.ok(handler.includes('await env.DB.batch(statements)'), 'Store row, schedule override and audit must be written atomically');
+  assert.ok(handler.includes('getEffectiveStoreOpen('), 'Admin response must report effective Store status after the write');
+  assert.ok(handler.includes('is_open:effectiveOpen'), 'Admin save must return the status customer catalog will consume');
+});
