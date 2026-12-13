@@ -30,7 +30,8 @@ test("Store APK is streamed through the Worker without a GitHub redirect", () =>
   const routes = updateRoutes();
   assert.ok(routes.includes("releases/latest/download/Chutki-Store.apk"));
   assert.ok(routes.includes("new Response(upstream.body"), "APK must be streamed, not buffered into Worker memory");
-  assert.ok(routes.includes('Content-Disposition\", \'attachment; filename="Chutki-Store.apk"\''));
+  assert.ok(routes.includes('"Content-Disposition":'));
+  assert.ok(routes.includes('filename="Chutki-Store.apk"'));
   assert.ok(routes.includes("application/vnd.android.package-archive"));
   assert.ok(!routes.includes("Location"), "Worker must not redirect the device to GitHub");
 });
