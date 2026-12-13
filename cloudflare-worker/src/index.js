@@ -1791,6 +1791,62 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
+    // Public Store updater endpoints. GitHub remains an upstream asset host only:
+    // the Android client talks exclusively to this Worker and downloads the APK
+    // in-app, so no GitHub release URL is exposed to the device UI/browser.
+    if (url.pathname === "/api/app-updates/store/manifest" && request.method === "GET") {
+      try {
+        const upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest/download/update.json",
+          { headers: { Accept: "application/json" } }
+        );
+        if (!upstream.ok) {
+          return response({ success: false, message: "Store update manifest is temporarily unavailable" }, 502);
+        }
+
+        const manifest = await upstream.json();
+        if (manifest?.packageName !== "com.chutki.store" ||
+            !Number.isSafeInteger(Number(manifest?.versionCode)) ||
+            Number(manifest.versionCode) < 1) {
+          return response({ success: false, message: "Store update manifest is invalid" }, 502);
+        }
+
+        manifest.downloadUrl = url.origin + "/api/app-updates/store/download";
+        const headers = new Headers(responseHeaders);
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Cache-Control", "public, max-age=60, s-maxage=60");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return new Response(JSON.stringify(manifest), { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not load Store update information" }, 502);
+      }
+    }
+
+    if (url.pathname === "/api/app-updates/store/download" && request.method === "GET") {
+      try {
+        const upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest/download/Chutki-Store.apk",
+          { headers: { Accept: "application/octet-stream" } }
+        );
+        const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
+        if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
+          return response({ success: false, message: "Store APK download is temporarily unavailable" }, 502);
+        }
+
+        const headers = new Headers({
+          "Content-Type": "application/vnd.android.package-archive",
+          "Content-Disposition": 'attachment; filename="Chutki-Store.apk"',
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff"
+        });
+        const contentLength = upstream.headers.get("content-length");
+        if (contentLength && /^\\d+$/.test(contentLength)) headers.set("Content-Length", contentLength);
+        return new Response(upstream.body, { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not download the Store APK" }, 502);
+      }
+    }
+
     // Public, read-only rider configuration used before authentication.
     // Only explicitly approved public keys are exposed; never return arbitrary app_settings rows.
     if (url.pathname === "/api/public-settings" && request.method === "GET") {
