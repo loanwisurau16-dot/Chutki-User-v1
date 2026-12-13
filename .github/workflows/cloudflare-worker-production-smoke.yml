@@ -57,6 +57,34 @@ jobs:
             console.log("Worker health and D1 connectivity verified.");
           '
 
+      - name: Verify Store in-app update manifest and APK proxy are live
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --retry 3 --retry-all-errors --max-time 20 \
+            "$API_BASE_URL/api/app-updates/store/manifest" \
+            --output store-update-manifest.json
+          node -e '
+            const manifest = require("./store-update-manifest.json");
+            const expected = process.env.API_BASE_URL + "/api/app-updates/store/download";
+            if (manifest.success === false ||
+                manifest.packageName !== "com.chutki.store" ||
+                !Number.isSafeInteger(Number(manifest.versionCode)) ||
+                manifest.downloadUrl !== expected ||
+                String(manifest.downloadUrl).includes("github.com")) {
+              console.error("Unexpected Store update manifest:", manifest);
+              process.exit(1);
+            }
+            console.log("Store update manifest uses the Cloudflare download endpoint.");
+          '
+          curl --silent --show-error --fail --max-time 45 \
+            --dump-header store-apk-headers.txt \
+            --output /dev/null \
+            "$API_BASE_URL/api/app-updates/store/download"
+          grep -qi '^content-type: application/vnd.android.package-archive' store-apk-headers.txt
+          grep -qi '^content-disposition: attachment; filename="Chutki-Store.apk"' store-apk-headers.txt
+          echo "Store APK proxy streams an Android package attachment without a GitHub redirect."
+
       - name: Verify Rider compliance Admin endpoints are deployed and protected
         shell: bash
         run: |
