@@ -6,6 +6,16 @@ on:
       - main
       - master
       - feature/cloudflare-d1-customer-migration
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'bun.lock'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'metadata.json'
+      - '.env.example'
   pull_request:
     branches:
       - main
