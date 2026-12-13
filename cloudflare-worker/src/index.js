@@ -4860,9 +4860,23 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can reject orders" },403);
-    const order = await env.DB.prepare("SELECT id, status, cancellation_locked FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    const order = await env.DB.prepare("SELECT id,status,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
-    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(order.status)) {
+    // The first request may have committed even when the Store app lost its HTTP
+    // response. A repeated reject by the same Store must be safe and idempotent:
+    // return success without restoring stock or writing a second order event.
+    if (String(order.status || "").toLowerCase() === "cancelled" &&
+        String(order.cancelled_by || "").toLowerCase() === "store") {
+      return response({
+        success: true,
+        order_id: orderId,
+        status: "cancelled",
+        already_rejected: true,
+        inventoryRestored: true,
+        cancel_reason: order.cancel_reason || ""
+      });
+    }
+    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(String(order.status || "").toLowerCase())) {
       return response({ success: false, message: "Order can no longer be rejected by the store" }, 409);
     }
     const now = new Date().toISOString();
@@ -5648,7 +5662,7 @@ if (
             o.pickup_code_hash,o.pickup_verified_at,o.cancellation_locked,o.status,
             o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,
             o.customer_address,o.customer_phone,o.delivery_latitude,o.delivery_longitude,
-            o.cancel_reason,o.created_at,o.updated_at
+            o.cancel_reason,o.cancelled_by,o.created_at,o.updated_at
           FROM orders o
           LEFT JOIN users ru ON ru.id=o.rider_id
           WHERE o.store_id=? AND o.id IN (SELECT value FROM json_each(?))
@@ -5768,6 +5782,7 @@ if (
         o.delivery_latitude,
         o.delivery_longitude,
         o.cancel_reason,
+        o.cancelled_by,
         o.created_at,
         o.updated_at
       FROM orders o
