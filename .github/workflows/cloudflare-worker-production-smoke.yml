@@ -71,7 +71,8 @@ jobs:
                 manifest.packageName !== "com.chutki.store" ||
                 !Number.isSafeInteger(Number(manifest.versionCode)) ||
                 manifest.downloadUrl !== expected ||
-                String(manifest.downloadUrl).includes("github.com")) {
+                String(manifest.downloadUrl).includes("github.com") ||
+                !/^[a-f0-9]{64}$/i.test(String(manifest.apkSha256 || ""))) {
               console.error("Unexpected Store update manifest:", manifest);
               process.exit(1);
             }
