@@ -8007,8 +8007,9 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
               (SELECT COUNT(*) FROM orders o INDEXED BY idx_orders_rider_delivered_cod
                 WHERE o.rider_id=? AND LOWER(o.status)='delivered'
                   AND NOT EXISTS (SELECT 1 FROM delivery_earnings de WHERE de.rider_id=o.rider_id AND de.order_id=o.id)
-              ) AS unreconciled_delivered_orders
-          `).bind(uid,uid,uid,uid,uid,uid,uid,uid).first()
+              ) AS unreconciled_delivered_orders,
+              (riderCodRemainingBalanceSql()) AS cod_available_for_deposit_paise
+          `).bind(uid,uid,uid,uid,uid,uid,uid,uid,uid,uid,uid).first()
         ]);
         if(!profile) return response({success:false,message:"Rider profile not found"},404);
         const settings={};
@@ -8087,6 +8088,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
           codCollectedPaise:Number(financialRow?.cod_collected_paise||0),
           codDepositedPaise:Number(financialRow?.cod_deposited_paise||0),
           codPendingPaise:Number(financialRow?.cod_pending_paise||0),
+          codAvailableForDepositPaise:Number(financialRow?.cod_available_for_deposit_paise||0),
           totalEarnedPaise:Number(financialRow?.total_earned_paise||0),
           paidPayoutPaise:Number(financialRow?.paid_payout_paise||0),
           pendingPayoutPaise:Number(financialRow?.pending_payout_paise||0),
