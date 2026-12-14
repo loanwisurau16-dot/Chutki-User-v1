@@ -38,6 +38,8 @@ jobs:
         run: node --test cloudflare-worker/tests/store-order-rejection-idempotency.test.mjs
       - name: Store in-app update proxy regression tests
         run: node --test cloudflare-worker/tests/store-app-update-proxy.test.mjs
+      - name: Rider COD depositable balance summary regression tests
+        run: node --test cloudflare-worker/tests/rider-cod-depositable-balance-summary.test.mjs
 
       - name: Check production Worker and D1 health
         shell: bash
