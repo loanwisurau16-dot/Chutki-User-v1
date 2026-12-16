@@ -82,11 +82,24 @@ jobs:
           '
           curl --silent --show-error --fail --max-time 45 \
             --dump-header store-apk-headers.txt \
-            --output /dev/null \
+            --output store-apk.bin \
             "$API_BASE_URL/api/app-updates/store/download"
           grep -qi '^content-type: application/vnd.android.package-archive' store-apk-headers.txt
           grep -qi '^content-disposition: attachment; filename="Chutki-Store.apk"' store-apk-headers.txt
-          echo "Store APK proxy streams an Android package attachment without a GitHub redirect."
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const manifest = require("./store-update-manifest.json");
+            const apk = fs.readFileSync("store-apk.bin");
+            const actual = crypto.createHash("sha256").update(apk).digest("hex");
+            const expected = String(manifest.apkSha256 || "").replace(/^sha256:/i, "").toLowerCase();
+            if (!apk.length || actual !== expected) {
+              console.error("Store APK SHA-256 mismatch:", {actual, expected, bytes: apk.length});
+              process.exit(1);
+            }
+            console.log("Live Store APK bytes match the release manifest SHA-256.", {bytes: apk.length});
+          '
+          echo "Store APK proxy streams the verified Android package without a GitHub redirect."
 
       - name: Verify Beta Store update endpoint is prerelease-gated
         shell: bash
