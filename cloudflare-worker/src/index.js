@@ -1847,6 +1847,144 @@ export default {
       }
     }
 
+    // Private Beta Store updater. It only considers prereleases with the
+    // strict store-beta-vNNN tag and never changes the public Production feed.
+    if (url.pathname === "/api/app-updates/store/beta/manifest" && request.method === "GET") {
+      try {
+        const releasesResponse = await fetch(
+          "https://api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases?per_page=30",
+          {
+            headers: {
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "Chutki-Store-Updater"
+            },
+            cf: { cacheTtl: 60, cacheEverything: true }
+          }
+        );
+        if (!releasesResponse.ok) {
+          return response({ success: false, message: "Store Beta release list is temporarily unavailable" }, 502);
+        }
+
+        const releases = await releasesResponse.json();
+        const betaRelease = (Array.isArray(releases) ? releases : [])
+          .filter((release) =>
+            release?.prerelease === true &&
+            /^store-beta-v\d+$/.test(String(release?.tag_name || ""))
+          )
+          .sort((a, b) =>
+            Number(b.tag_name.slice("store-beta-v".length)) -
+            Number(a.tag_name.slice("store-beta-v".length))
+          )[0];
+
+        if (!betaRelease) {
+          return response({ success: false, message: "No Store Beta release is currently published" }, 404);
+        }
+
+        const manifestAsset = Array.isArray(betaRelease.assets)
+          ? betaRelease.assets.find((asset) =>
+              asset?.name === "beta-update.json" &&
+              typeof asset?.browser_download_url === "string"
+            )
+          : null;
+        if (!manifestAsset) {
+          return response({ success: false, message: "Store Beta manifest asset is missing" }, 502);
+        }
+
+        const manifestResponse = await fetch(manifestAsset.browser_download_url, {
+          headers: { Accept: "application/json" }
+        });
+        if (!manifestResponse.ok) {
+          return response({ success: false, message: "Store Beta manifest is temporarily unavailable" }, 502);
+        }
+
+        const manifest = await manifestResponse.json();
+        const tagVersion = Number(betaRelease.tag_name.slice("store-beta-v".length));
+        if (
+          manifest?.channel !== "beta" ||
+          manifest?.packageName !== "com.chutki.store" ||
+          !Number.isSafeInteger(Number(manifest?.versionCode)) ||
+          Number(manifest.versionCode) !== tagVersion ||
+          !/^[a-f0-9]{64}$/i.test(String(manifest?.apkSha256 || ""))
+        ) {
+          return response({ success: false, message: "Store Beta manifest is invalid" }, 502);
+        }
+
+        manifest.downloadUrl = url.origin + "/api/app-updates/store/beta/download";
+        const headers = new Headers(responseHeaders);
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Cache-Control", "public, max-age=60, s-maxage=60");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return new Response(JSON.stringify(manifest), { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not load Store Beta update information" }, 502);
+      }
+    }
+
+    if (url.pathname === "/api/app-updates/store/beta/download" && request.method === "GET") {
+      try {
+        const releasesResponse = await fetch(
+          "https://api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases?per_page=30",
+          {
+            headers: {
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "Chutki-Store-Updater"
+            },
+            cf: { cacheTtl: 60, cacheEverything: true }
+          }
+        );
+        if (!releasesResponse.ok) {
+          return response({ success: false, message: "Store Beta release list is temporarily unavailable" }, 502);
+        }
+
+        const releases = await releasesResponse.json();
+        const betaRelease = (Array.isArray(releases) ? releases : [])
+          .filter((release) =>
+            release?.prerelease === true &&
+            /^store-beta-v\d+$/.test(String(release?.tag_name || ""))
+          )
+          .sort((a, b) =>
+            Number(b.tag_name.slice("store-beta-v".length)) -
+            Number(a.tag_name.slice("store-beta-v".length))
+          )[0];
+
+        if (!betaRelease) {
+          return response({ success: false, message: "No Store Beta release is currently published" }, 404);
+        }
+
+        const apkAsset = Array.isArray(betaRelease.assets)
+          ? betaRelease.assets.find((asset) =>
+              asset?.name === "Chutki-Store-Beta.apk" &&
+              typeof asset?.browser_download_url === "string"
+            )
+          : null;
+        if (!apkAsset) {
+          return response({ success: false, message: "Store Beta APK asset is missing" }, 502);
+        }
+
+        const upstream = await fetch(apkAsset.browser_download_url, {
+          headers: { Accept: "application/octet-stream" }
+        });
+        const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
+        if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
+          return response({ success: false, message: "Store Beta APK download is temporarily unavailable" }, 502);
+        }
+
+        const headers = new Headers({
+          "Content-Type": "application/vnd.android.package-archive",
+          "Content-Disposition": 'attachment; filename="Chutki-Store-Beta.apk"',
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff"
+        });
+        const contentLength = upstream.headers.get("content-length");
+        if (contentLength && /^\d+$/.test(contentLength)) headers.set("Content-Length", contentLength);
+        return new Response(upstream.body, { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not download the Store Beta APK" }, 502);
+      }
+    }
+
     // Public, read-only rider configuration used before authentication.
     // Only explicitly approved public keys are exposed; never return arbitrary app_settings rows.
     if (url.pathname === "/api/public-settings" && request.method === "GET") {
