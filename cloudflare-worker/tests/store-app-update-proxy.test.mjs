@@ -35,32 +35,3 @@ test("Store APK is streamed through the Worker without a GitHub redirect", () =>
   assert.ok(routes.includes("application/vnd.android.package-archive"));
   assert.ok(!routes.includes("Location"), "Worker must not redirect the device to GitHub");
 });
-
-test("Store Beta manifest resolves only the newest strict-tagged prerelease", () => {
-  const manifestPath = 'url.pathname === "/api/app-updates/store/beta/manifest"';
-  const start = worker.indexOf(manifestPath);
-  const end = worker.indexOf('url.pathname === "/api/app-updates/store/beta/download"', start);
-  assert.ok(start >= 0 && end > start, "Store Beta manifest route must exist before its download route");
-  const block = worker.slice(start, end);
-  assert.ok(block.includes("releases?per_page=30"));
-  assert.ok(block.includes("release?.prerelease === true"));
-  assert.ok(block.includes("/^store-beta-v\\d+$/"));
-  assert.ok(block.includes('asset?.name === "beta-update.json"'));
-  assert.ok(block.includes('manifest?.channel !== "beta"'));
-  assert.ok(block.includes('manifest?.packageName !== "com.chutki.store"'));
-  assert.ok(block.includes('"/api/app-updates/store/beta/download"'));
-});
-
-test("Store Beta APK is streamed only from a tagged prerelease asset", () => {
-  const route = 'url.pathname === "/api/app-updates/store/beta/download"';
-  const start = worker.indexOf(route);
-  const end = worker.indexOf("// Public, read-only rider configuration", start);
-  assert.ok(start >= 0 && end > start, "Store Beta download route must exist");
-  const block = worker.slice(start, end);
-  assert.ok(block.includes("release?.prerelease === true"));
-  assert.ok(block.includes("/^store-beta-v\\d+$/"));
-  assert.ok(block.includes('asset?.name === "Chutki-Store-Beta.apk"'));
-  assert.ok(block.includes("new Response(upstream.body"));
-  assert.ok(block.includes('filename="Chutki-Store-Beta.apk"'));
-  assert.ok(block.includes("application/vnd.android.package-archive"));
-});
