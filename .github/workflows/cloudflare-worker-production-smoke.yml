@@ -88,6 +88,52 @@ jobs:
           grep -qi '^content-disposition: attachment; filename="Chutki-Store.apk"' store-apk-headers.txt
           echo "Store APK proxy streams an Android package attachment without a GitHub redirect."
 
+      - name: Verify Beta Store update endpoint is prerelease-gated
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output store-beta-manifest.json \
+            --write-out "%{http_code}" \
+            "$API_BASE_URL/api/app-updates/store/beta/manifest")"
+          if [[ "$status" == "404" ]]; then
+            node -e '
+              const result = require("./store-beta-manifest.json");
+              if (result.success !== false ||
+                  result.message !== "No Store Beta release is currently published") {
+                console.error("Unexpected empty Beta feed response:", result);
+                process.exit(1);
+              }
+              console.log("Beta update route is live and correctly hides an unpublished Beta feed.");
+            '
+          elif [[ "$status" == "200" ]]; then
+            node -e '
+              const manifest = require("./store-beta-manifest.json");
+              const expected = process.env.API_BASE_URL + "/api/app-updates/store/beta/download";
+              if (manifest.success === false ||
+                  manifest.channel !== "beta" ||
+                  manifest.packageName !== "com.chutki.store" ||
+                  !Number.isSafeInteger(Number(manifest.versionCode)) ||
+                  manifest.downloadUrl !== expected ||
+                  !/^[a-f0-9]{64}$/i.test(String(manifest.apkSha256 || ""))) {
+                console.error("Unexpected Beta update manifest:", manifest);
+                process.exit(1);
+              }
+              console.log("Beta update manifest is isolated from Production and has a valid APK checksum.");
+            '
+            curl --silent --show-error --fail --max-time 45 \
+              --dump-header store-beta-apk-headers.txt \
+              --output /dev/null \
+              "$API_BASE_URL/api/app-updates/store/beta/download"
+            grep -qi '^content-type: application/vnd.android.package-archive' store-beta-apk-headers.txt
+            grep -qi '^content-disposition: attachment; filename="Chutki-Store-Beta.apk"' store-beta-apk-headers.txt
+            echo "Beta APK proxy streams a prerelease APK attachment."
+          else
+            echo "Unexpected Beta manifest HTTP status: $status"
+            cat store-beta-manifest.json
+            exit 1
+          fi
+
       - name: Verify Rider compliance Admin endpoints are deployed and protected
         shell: bash
         run: |
