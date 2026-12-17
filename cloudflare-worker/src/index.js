@@ -5641,28 +5641,6 @@ if (
   }, 400);
 }
 
-    const legacyPaymentMode = String(body.payment_method || body.paymentMethod || "").toUpperCase();
-    const legacyPin = String(
-      body.pinCode || body.pincode || body.postalCode ||
-      String(body.address || "").match(/(?:^|\D)(\d{6})(?:\D|$)/)?.[1] || ""
-    );
-    const legacyAreaPolicy = await resolveConfiguredServiceArea(env, {
-      latitude: deliveryLatitude,
-      longitude: deliveryLongitude,
-      pinCode: legacyPin,
-      paymentMode: legacyPaymentMode,
-      subtotalPaise: 0,
-      plusActive: false,
-      settings: { deliveryCharge: 0, freeDeliveryAbove: Number.MAX_SAFE_INTEGER, minOrderAmount: 0 }
-    });
-    if (!legacyAreaPolicy.allowed) {
-      return response({
-        success: false,
-        code: legacyAreaPolicy.code,
-        message: legacyAreaPolicy.message
-      }, legacyAreaPolicy.status || 403);
-    }
-
     // Verify active store
     const store = await env.DB.prepare(`
       SELECT id FROM stores
@@ -5758,14 +5736,11 @@ if (
         message: "Order total is invalid"
       }, 400);
     }
-    if (subtotalPaise < legacyAreaPolicy.minOrderPaise) {
-      return response({
-        success: false,
-        code: "SERVICE_AREA_MIN_ORDER",
-        message: "Order is below the minimum amount for this service area."
-      }, 400);
-    }
-
+    const legacyPaymentMode = String(body.payment_method || body.paymentMethod || "").toUpperCase();
+    const legacyPin = String(
+      body.pinCode || body.pincode || body.postalCode ||
+      String(body.address || "").match(/(?:^|\D)(\d{6})(?:\D|$)/)?.[1] || ""
+    );
     const finalLegacyAreaPolicy = await resolveConfiguredServiceArea(env, {
       latitude: deliveryLatitude,
       longitude: deliveryLongitude,
@@ -5782,7 +5757,13 @@ if (
         message: finalLegacyAreaPolicy.message
       }, finalLegacyAreaPolicy.status || 403);
     }
-
+    if (subtotalPaise < finalLegacyAreaPolicy.minOrderPaise) {
+      return response({
+        success: false,
+        code: "SERVICE_AREA_MIN_ORDER",
+        message: "Order is below the minimum amount for this service area."
+      }, 400);
+    }
     const deliveryFeePaise = finalLegacyAreaPolicy.deliveryFeePaise;
     const totalPaise = subtotalPaise + deliveryFeePaise;
 
