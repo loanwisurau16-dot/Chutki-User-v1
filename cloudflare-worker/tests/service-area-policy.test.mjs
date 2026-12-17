@@ -49,6 +49,19 @@ test("allows a configured service PIN to match even outside the zone radius", ()
   assert.equal(result.deliveryFeePaise, 0);
 });
 
+test("does not truncate malformed longer PIN values into a valid service PIN", () => {
+  const result = resolveServiceAreaPolicy({
+    config: { restrictOrdersToSelectedAreas: true },
+    zones: [townZone],
+    latitude: 26.60,
+    longitude: 90.20,
+    pinCode: "7833609999",
+    subtotalPaise: 30000,
+  });
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, "OUTSIDE_SERVICE_AREA");
+});
+
 test("uses fallback delivery fee when open mode is enabled and address is outside zones", () => {
   const result = resolveServiceAreaPolicy({
     config: { restrictOrdersToSelectedAreas: false, defaultFallbackCharge: 35 },
