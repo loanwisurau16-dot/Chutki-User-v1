@@ -1,12 +1,6 @@
 name: Deploy isolated Beta Admin Worker
 
 on:
-  push:
-    branches: [beta]
-    paths:
-      - "cloudflare-worker/beta-admin-worker.js"
-      - "cloudflare-worker/wrangler.beta.toml"
-      - ".github/workflows/deploy-service-area-beta-worker.yml"
   workflow_dispatch:
 
 permissions:
