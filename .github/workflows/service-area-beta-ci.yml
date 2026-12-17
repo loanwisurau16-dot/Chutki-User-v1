@@ -6,6 +6,8 @@ on:
     paths:
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/tests/**"
+      - "cloudflare-worker/beta-admin-worker.js"
+      - "cloudflare-worker/wrangler.beta.toml"
       - ".github/workflows/service-area-beta-ci.yml"
   push:
     branches: [beta]
@@ -32,6 +34,9 @@ jobs:
 
       - name: Check Worker JavaScript syntax
         run: node --check cloudflare-worker/src/index.js
+
+      - name: Check isolated Beta Admin Worker syntax
+        run: node --check cloudflare-worker/beta-admin-worker.js
 
       - name: Test Service Area policy (zone, PIN, pause, payment and fees)
         run: node --test cloudflare-worker/tests/service-area-policy.test.mjs
