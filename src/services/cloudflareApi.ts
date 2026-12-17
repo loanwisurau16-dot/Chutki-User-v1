@@ -418,24 +418,6 @@ export const resetCustomerPassword = (email: string, code: string, newPassword: 
     body: JSON.stringify({ email, code, newPassword }),
   });
 
-export async function customerGoogleLogin(idToken: string) {
-  const result = await cloudflareRequest<{
-    success: true;
-    token: string;
-    user: Omit<CloudflareUser, "uid"> & { uid?: string };
-    expiresIn: number;
-  }>("/api/auth/google", {
-    method: "POST",
-    body: JSON.stringify({ idToken, role: "customer" }),
-  });
-  const user = normalizeCloudflareUser(result.user);
-  if (!user || !result.token) {
-    throw new CloudflareApiError("Google account could not be linked to a Customer session.", 403);
-  }
-  cloudflareSession.set(result.token, user);
-  return { ...result, user };
-}
-
 export const getCustomerBootstrap = () =>
   cloudflareRequest<CustomerBootstrap>("/api/customer/bootstrap");
 

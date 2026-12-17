@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { registerPlugin } from '@capacitor/core';
-import { customerGoogleLogin, customerLogin, customerRegister, requestCustomerPasswordReset, resendCustomerVerification, resetCustomerPassword, verifyCustomerEmail, type CloudflareUser } from '../services/cloudflareApi';
+import { customerLogin, customerRegister, requestCustomerPasswordReset, resendCustomerVerification, resetCustomerPassword, verifyCustomerEmail, type CloudflareUser } from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -12,20 +11,6 @@ import {
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
 import { PWAInstallButton } from './PWAControls';
-
-const GOOGLE_WEB_CLIENT_ID =
-  '396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com';
-
-interface GoogleAuthPlugin {
-  initialize(options: { serverClientId: string; scopes: string[]; forceCodeForRefreshToken?: boolean }): Promise<void>;
-  signIn(): Promise<{
-    authentication?: { idToken?: string | null };
-    idToken?: string | null;
-  }>;
-}
-
-const GoogleAuth = registerPlugin<GoogleAuthPlugin>('GoogleAuth');
-let googleAuthInitialized = false;
 
 const AUTH_GUARD_KEY = 'gb_auth_guard';
 
@@ -375,40 +360,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       showToast('If an eligible Customer account exists, another reset code has been requested.', 'info');
       setAuthError('Check your inbox and spam folder. Codes expire in 10 minutes.');
     } catch (err) {
-      setAuthError(mapAuthErrorSafe(err, 'login'));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    if (isSubmitting) return;
-    setAuthError('');
-    setIsSubmitting(true);
-    try {
-      const capacitor = (window as unknown as {
-        Capacitor?: { isNativePlatform?: () => boolean };
-      }).Capacitor;
-      if (!capacitor?.isNativePlatform?.()) {
-        throw new Error('Google sign-in is currently enabled in the Android app. Use email/password on the web.');
-      }
-      if (!googleAuthInitialized) {
-        await GoogleAuth.initialize({
-          serverClientId: GOOGLE_WEB_CLIENT_ID,
-          scopes: ['profile', 'email'],
-          forceCodeForRefreshToken: false,
-        });
-        googleAuthInitialized = true;
-      }
-      const googleResult = await GoogleAuth.signIn();
-      const idToken = String(googleResult.authentication?.idToken || googleResult.idToken || '').trim();
-      if (!idToken) throw new Error('Google did not return a verified ID token. Check the Android OAuth client and SHA-1 setup.');
-      const result = await customerGoogleLogin(idToken);
-      onAuthSuccess(result.user);
-      triggerHaptic('success');
-      showToast('Signed in with Google!', 'success');
-    } catch (err) {
-      triggerHaptic('error');
       setAuthError(mapAuthErrorSafe(err, 'login'));
     } finally {
       setIsSubmitting(false);
@@ -801,45 +752,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {authError}
           </div>
         )}
-
-        <div className="auth-divider" aria-hidden="true">
-          <span>OR</span>
-        </div>
-
-        <button
-          type="button"
-          id="btn-google-signin"
-          data-testid="google-signin-btn"
-          className="auth-google-btn"
-          disabled={isSubmitting}
-          onClick={() => void handleGoogleSignIn()}
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            style={{ flexShrink: 0 }}
-          >
-            <path
-              fill="#4285F4"
-              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.14H1.03v3.14C3.04 21.17 7.19 24 12 24Z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.03 14.03A7.22 7.22 0 0 1 4.65 12c0-.71.13-1.4.38-2.03V6.83H1.03A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.03 5.17l4-3.14Z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.83c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.04 2.83 1.03 6.83l4 3.14c.98-2.95 3.73-5.14 6.97-5.14Z"
-            />
-          </svg>
-          <span>Google sign-in temporarily unavailable</span>
-        </button>
 
         <PWAInstallButton />
       </div>
