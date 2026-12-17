@@ -1,4 +1,5 @@
 import { connect } from "cloudflare:sockets";
+import { sendAuthEmail } from "./email-transport.mjs";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
 import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
@@ -880,13 +881,26 @@ async function issueCustomerAuthCode(env, account, purpose) {
     ? "Hello,\n\nWe received a request to verify this email address for your Chutki account.\n\nYour Chutki verification code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Chutki support will never ask you to share this code.\n\nIf you did not create a Chutki account, you can ignore this email.\n\nChutki Team"
     : "Hello,\n\nWe received a request to reset the password for your Chutki account.\n\nYour password reset code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Never share it with anyone.\n\nIf you did not request a password reset, ignore this email. Your password will not change unless this code is entered.\n\nChutki Team";
   try {
-    await sendGmailEmail(env, account.email, subject, text);
-    // SMTP 250 after DATA means Gmail accepted the message for processing;
-    // it does not prove Inbox placement or final delivery.
-    console.log("chutki_account_auth_email_accepted_by_gmail_smtp", {
-      purpose,
-      transport: "gmail_smtp"
-    });
+    const delivery = await sendAuthEmail(
+      env,
+      account.email,
+      subject,
+      text,
+      () => sendGmailEmail(env, account.email, subject, text)
+    );
+    if (delivery.provider === "brevo") {
+      console.log("chutki_account_auth_email_accepted_by_brevo", {
+        purpose,
+        transport: "brevo_api"
+      });
+    } else {
+      // Gmail remains the safety fallback when Brevo is not configured or rejects a send.
+      console.log("chutki_account_auth_email_accepted_by_gmail_smtp", {
+        purpose,
+        transport: "gmail_smtp",
+        fallbackReason: delivery.fallbackReason || "none"
+      });
+    }
   } catch (error) {
     const smtpReason = String(error?.message || "unknown_error");
     const safeReason = /^(email_configuration_missing|smtp_[a-z0-9_]+)$/.test(smtpReason)
