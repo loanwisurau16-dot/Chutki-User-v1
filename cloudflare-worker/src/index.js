@@ -6,6 +6,7 @@ import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-c
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
+import { resolveServiceAreaPolicy } from "./service-area-policy.mjs";
 import {
   getEffectiveStoreOpen,
   getStoreStatusOverrideExpiry,
@@ -17,6 +18,48 @@ import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolve
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
 const encoder = new TextEncoder();
+
+async function resolveConfiguredServiceArea(env, input) {
+  const result = await env.DB.prepare(
+    "SELECT path,value_json FROM admin_documents " +
+    "WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' " +
+    "ORDER BY path LIMIT 201"
+  ).all();
+  let config = {};
+  let configFound = false;
+  let configInvalid = false;
+  const zones = [];
+  for (const row of result.results || []) {
+    const path = String(row.path || "");
+    let value;
+    try {
+      value = JSON.parse(row.value_json || "{}");
+    } catch {
+      if (path === "admin/serviceAreaConfig") configInvalid = true;
+      continue;
+    }
+    if (path === "admin/serviceAreaConfig") {
+      configFound = true;
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        configInvalid = true;
+      } else {
+        config = value;
+      }
+    } else if (path.startsWith("admin/serviceAreas/") && value && typeof value === "object" && !Array.isArray(value)) {
+      const id = path.slice("admin/serviceAreas/".length);
+      zones.push({ ...value, id: String(value.id || id) });
+    }
+  }
+  if (configInvalid || (configFound && (!config || typeof config !== "object" || Array.isArray(config)))) {
+    return {
+      allowed: false,
+      status: 503,
+      code: "SERVICE_AREA_CONFIG_INVALID",
+      message: "Delivery availability could not be verified. Please retry shortly or contact support."
+    };
+  }
+  return resolveServiceAreaPolicy({ ...input, config, zones });
+}
 
 function b64(bytes) {
   let binary = "";
@@ -3384,9 +3427,10 @@ export default {
             totalStoreDiscountPaise += group.storeDiscount;
           }
           actionStage = "checkout:load-settings";
-          const [settingRows, publicSettings]=await Promise.all([
+          const [settingRows, publicSettings, serviceAreaRows]=await Promise.all([
             env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
-            getPublicSettings()
+            getPublicSettings(),
+            env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 201").all()
           ]);
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
@@ -3395,8 +3439,57 @@ export default {
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
           const customerProfile=savedProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
-          const freeDeliveryThresholdPaise=Math.round(Number(settings.freeDeliveryAbove??299)*100);
-          const deliveryFee= (plusActive || subtotal>=freeDeliveryThresholdPaise)?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          let serviceAreaConfig = {};
+          let serviceAreaConfigFound = false;
+          let serviceAreaConfigInvalid = false;
+          const serviceAreaZones = [];
+          for (const row of serviceAreaRows.results || []) {
+            const path = String(row.path || "");
+            let value;
+            try {
+              value = JSON.parse(row.value_json || "{}");
+            } catch {
+              if (path === "admin/serviceAreaConfig") serviceAreaConfigInvalid = true;
+              continue;
+            }
+            if (path === "admin/serviceAreaConfig") {
+              serviceAreaConfigFound = true;
+              serviceAreaConfig = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+              if (!value || typeof value !== "object" || Array.isArray(value)) serviceAreaConfigInvalid = true;
+            } else if (path.startsWith("admin/serviceAreas/") && value && typeof value === "object" && !Array.isArray(value)) {
+              serviceAreaZones.push({ ...value, id: String(value.id || path.slice("admin/serviceAreas/".length)) });
+            }
+          }
+          if (serviceAreaConfigInvalid) {
+            return response({
+              success:false,
+              code:"SERVICE_AREA_CONFIG_INVALID",
+              message:"Delivery availability could not be verified. Please retry shortly or contact support."
+            },503);
+          }
+          const addressPostalCode = address.match(/(?:^|\D)(\d{6})(?:\D|$)/);
+          const checkoutPinCode = String(
+            body.pinCode || body.pincode || body.postalCode || addressPostalCode?.[1] || ""
+          );
+          const serviceAreaPolicy = resolveServiceAreaPolicy({
+            config: serviceAreaConfigFound ? serviceAreaConfig : {},
+            zones: serviceAreaZones,
+            latitude: deliveryLatitude,
+            longitude: deliveryLongitude,
+            pinCode: checkoutPinCode,
+            subtotalPaise: subtotal,
+            paymentMode: mode,
+            plusActive,
+            settings
+          });
+          if (!serviceAreaPolicy.allowed) {
+            return response({
+              success:false,
+              code:serviceAreaPolicy.code,
+              message:serviceAreaPolicy.message
+            },serviceAreaPolicy.status || 403);
+          }
+          const deliveryFee=serviceAreaPolicy.deliveryFeePaise;
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
           const tip=Math.round(Number(body.riderTip||0)*100);
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
@@ -3439,7 +3532,7 @@ export default {
           if(mode==="UPI"&&!/^\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
-          if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
+          if(subtotal<serviceAreaPolicy.minOrderPaise) return response({success:false,code:"SERVICE_AREA_MIN_ORDER",message:"Order is below the minimum order amount for this service area."},400);
           if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount??3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
           if(mode==="COD") {
             const [codRestrictionRow, codRiskRow] = await Promise.all([
@@ -3547,7 +3640,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",serviceArea:serviceAreaPolicy.zoneId?{id:serviceAreaPolicy.zoneId,name:serviceAreaPolicy.zoneName,etaText:serviceAreaPolicy.etaText}:null});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
@@ -5647,9 +5740,37 @@ if (
         message: "Order total is invalid"
       }, 400);
     }
-
-    // Delivery fee: temporarily zero
-    const deliveryFeePaise = 0;
+    const legacyPaymentMode = String(
+      body.mode || body.paymentMode || body.payment_method || body.paymentMethod || ""
+    ).toUpperCase();
+    const legacyPin = String(
+      body.pinCode || body.pincode || body.postalCode ||
+      String(body.address || "").match(/(?:^|\D)(\d{6})(?:\D|$)/)?.[1] || ""
+    );
+    const finalLegacyAreaPolicy = await resolveConfiguredServiceArea(env, {
+      latitude: deliveryLatitude,
+      longitude: deliveryLongitude,
+      pinCode: legacyPin,
+      paymentMode: legacyPaymentMode,
+      subtotalPaise,
+      plusActive: false,
+      settings: { deliveryCharge: 0, freeDeliveryAbove: Number.MAX_SAFE_INTEGER, minOrderAmount: 0 }
+    });
+    if (!finalLegacyAreaPolicy.allowed) {
+      return response({
+        success: false,
+        code: finalLegacyAreaPolicy.code,
+        message: finalLegacyAreaPolicy.message
+      }, finalLegacyAreaPolicy.status || 403);
+    }
+    if (subtotalPaise < finalLegacyAreaPolicy.minOrderPaise) {
+      return response({
+        success: false,
+        code: "SERVICE_AREA_MIN_ORDER",
+        message: "Order is below the minimum amount for this service area."
+      }, 400);
+    }
+    const deliveryFeePaise = finalLegacyAreaPolicy.deliveryFeePaise;
     const totalPaise = subtotalPaise + deliveryFeePaise;
 
     const orderId = crypto.randomUUID();
