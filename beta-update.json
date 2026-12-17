@@ -1,0 +1,10 @@
+{
+  "app": "customer",
+  "channel": "beta",
+  "packageName": "com.chutki.user",
+  "versionCode": 552,
+  "versionName": "1.1.552",
+  "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/download/customer-beta-v552/Chutki-Customer-Beta.apk",
+  "releaseNotes": "Chutki Customer Beta build. Uses the production Cloudflare API; test accounts only.",
+  "forceUpdate": false
+}
