@@ -3,7 +3,10 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(number) ? number : fallback;
 };
 
-const normalizePin = (value) => String(value ?? "").replace(/\D/g, "").slice(0, 6);
+const normalizePin = (value) => {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return digits.length === 6 ? digits : "";
+};
 
 export function distanceKilometers(lat1, lng1, lat2, lng2) {
   const toRadians = (degrees) => degrees * Math.PI / 180;
@@ -13,7 +16,8 @@ export function distanceKilometers(lat1, lng1, lat2, lng2) {
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) *
     Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const safeA = Math.min(1, Math.max(0, a));
+  return 6371 * 2 * Math.atan2(Math.sqrt(safeA), Math.sqrt(1 - safeA));
 }
 
 /**
