@@ -1,0 +1,89 @@
+name: Deploy isolated Beta Admin Worker
+
+on:
+  push:
+    branches: [beta]
+    paths:
+      - "cloudflare-worker/beta-admin-worker.js"
+      - "cloudflare-worker/wrangler.beta.toml"
+      - ".github/workflows/deploy-service-area-beta-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chutki-admin-beta-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy-beta-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout beta source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate Beta Admin Worker syntax
+        run: node --check cloudflare-worker/beta-admin-worker.js
+
+      - name: Deploy only the isolated Beta Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: "542a0df135b1d2db458d52c130f00ba4"
+        run: npx --yes wrangler@latest deploy --config cloudflare-worker/wrangler.beta.toml
+
+      - name: Create isolated Beta secrets once (preserve existing JWT sessions)
+        id: beta-secrets
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: "542a0df135b1d2db458d52c130f00ba4"
+        run: |
+          set -euo pipefail
+          CONFIG="cloudflare-worker/wrangler.beta.toml"
+          SECRET_LIST="$(npx --yes wrangler@latest secret list --config "$CONFIG" --format json)"
+          mkdir -p beta-bootstrap
+          if ! printf '%s' "$SECRET_LIST" | jq -e '.[] | select(.name == "JWT_SECRET")' >/dev/null; then
+            JWT_SECRET="$(openssl rand -hex 48)"
+            printf '%s' "$JWT_SECRET" | npx --yes wrangler@latest secret put JWT_SECRET --config "$CONFIG"
+            echo "Created isolated Beta JWT secret."
+          else
+            echo "Preserved existing Beta JWT secret."
+          fi
+          if ! printf '%s' "$SECRET_LIST" | jq -e '.[] | select(.name == "BETA_BOOTSTRAP_TOKEN")' >/dev/null; then
+            BETA_BOOTSTRAP_TOKEN="$(openssl rand -hex 48)"
+            echo "::add-mask::$BETA_BOOTSTRAP_TOKEN"
+            printf '%s' "$BETA_BOOTSTRAP_TOKEN" | npx --yes wrangler@latest secret put BETA_BOOTSTRAP_TOKEN --config "$CONFIG"
+            printf '%s\n' "$BETA_BOOTSTRAP_TOKEN" > beta-bootstrap/one-time-setup-code.txt
+            echo "bootstrap_created=true" >> "$GITHUB_OUTPUT"
+            echo "A one-time Beta Admin setup code artifact will be uploaded."
+          else
+            echo "Preserved existing Beta Admin bootstrap secret; it is not printed or rotated."
+            echo "bootstrap_created=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload one-time Beta Admin setup code (new installs only)
+        if: steps.beta-secrets.outputs.bootstrap_created == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chutki-beta-admin-setup-code
+          path: beta-bootstrap/one-time-setup-code.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Smoke-test Beta Worker health and setup page
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://chutki-api-beta.nurhussainpramanik15.workers.dev"
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 "$BASE/api/health" -o health.json
+          node -e 'const h=require("./health.json"); if(h.success!==true||h.status!=="online"||h.database!=="connected"||h.environment!=="beta") process.exit(1); console.log("Beta Worker health and isolated D1 binding: PASS");'
+          curl --fail --silent --show-error "$BASE/beta-setup" -o beta-setup.html
+          grep -q "Chutki Beta Admin setup" beta-setup.html
+          echo "One-time Beta Admin bootstrap page: PASS"
