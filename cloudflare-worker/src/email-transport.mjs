@@ -15,7 +15,7 @@ function failure(code) {
 }
 
 function isEmail(value) {
-  return /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(String(value || "").trim());
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
 }
 
 export async function sendBrevoEmail(env, recipient, subject, plainText, fetchImpl = fetch) {
@@ -42,7 +42,7 @@ export async function sendBrevoEmail(env, recipient, subject, plainText, fetchIm
       body: JSON.stringify({
         sender: { name: "Chutki", email: senderEmail },
         to: [{ email: to }],
-        subject: String(subject || "Chutki notification").replace(/[\\r\\n]+/g, " ").slice(0, 180),
+        subject: String(subject || "Chutki notification").replace(/[\r\n]+/g, " ").slice(0, 180),
         textContent: String(plainText || "")
       })
     });
