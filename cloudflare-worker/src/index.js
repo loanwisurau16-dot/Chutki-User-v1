@@ -40,7 +40,11 @@ async function resolveConfiguredServiceArea(env, input) {
     }
     if (path === "admin/serviceAreaConfig") {
       configFound = true;
-      config = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        configInvalid = true;
+      } else {
+        config = value;
+      }
     } else if (path.startsWith("admin/serviceAreas/") && value && typeof value === "object" && !Array.isArray(value)) {
       const id = path.slice("admin/serviceAreas/".length);
       zones.push({ ...value, id: String(value.id || id) });
@@ -5736,7 +5740,9 @@ if (
         message: "Order total is invalid"
       }, 400);
     }
-    const legacyPaymentMode = String(body.payment_method || body.paymentMethod || "").toUpperCase();
+    const legacyPaymentMode = String(
+      body.mode || body.paymentMode || body.payment_method || body.paymentMethod || ""
+    ).toUpperCase();
     const legacyPin = String(
       body.pinCode || body.pincode || body.postalCode ||
       String(body.address || "").match(/(?:^|\D)(\d{6})(?:\D|$)/)?.[1] || ""
