@@ -1,0 +1,36 @@
+name: Chutki Beta Email Transport Tests
+
+on:
+  push:
+    branches:
+      - feature/brevo-email-beta
+    paths:
+      - "cloudflare-worker/src/**"
+      - "cloudflare-worker/tests/**"
+      - ".github/workflows/brevo-email-beta-tests.yml"
+  pull_request:
+    branches:
+      - beta
+    paths:
+      - "cloudflare-worker/src/**"
+      - "cloudflare-worker/tests/**"
+      - ".github/workflows/brevo-email-beta-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  email-transport-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Worker syntax check
+        run: node --check cloudflare-worker/src/index.js
+      - name: Brevo and Gmail fallback tests
+        run: node --test cloudflare-worker/tests/email-transport.test.mjs
+      - name: Existing Rider email verification regression tests
+        run: node --test cloudflare-worker/tests/rider-email-verification.test.mjs
