@@ -1,0 +1,19 @@
+name = "chutki-api-beta"
+main = "beta-admin-worker.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+preview_urls = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chutki-beta"
+database_id = "be832716-95eb-43e5-9279-fbd0e256c539"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
+head_sampling_rate = 1
