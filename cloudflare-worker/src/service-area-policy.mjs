@@ -3,7 +3,7 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(number) ? number : fallback;
 };
 
-const normalizePin = (value) => String(value ?? "").replace(/\\D/g, "").slice(0, 6);
+const normalizePin = (value) => String(value ?? "").replace(/\D/g, "").slice(0, 6);
 
 export function distanceKilometers(lat1, lng1, lat2, lng2) {
   const toRadians = (degrees) => degrees * Math.PI / 180;
