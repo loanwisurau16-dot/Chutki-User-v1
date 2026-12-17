@@ -3463,7 +3463,7 @@ export default {
               message:"Delivery availability could not be verified. Please retry shortly or contact support."
             },503);
           }
-          const addressPostalCode = address.match(/(?:^|\\D)(\\d{6})(?:\\D|$)/);
+          const addressPostalCode = address.match(/(?:^|\D)(\d{6})(?:\D|$)/);
           const checkoutPinCode = String(
             body.pinCode || body.pincode || body.postalCode || addressPostalCode?.[1] || ""
           );
@@ -5644,7 +5644,7 @@ if (
     const legacyPaymentMode = String(body.payment_method || body.paymentMethod || "").toUpperCase();
     const legacyPin = String(
       body.pinCode || body.pincode || body.postalCode ||
-      String(body.address || "").match(/(?:^|\\D)(\\d{6})(?:\\D|$)/)?.[1] || ""
+      String(body.address || "").match(/(?:^|\D)(\d{6})(?:\D|$)/)?.[1] || ""
     );
     const legacyAreaPolicy = await resolveConfiguredServiceArea(env, {
       latitude: deliveryLatitude,
