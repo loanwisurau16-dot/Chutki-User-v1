@@ -6,7 +6,9 @@ on:
       - main
       - master
       - feature/cloudflare-d1-customer-migration
+      - beta
     paths:
+      - '.github/workflows/build-apk.yml'
       - 'src/**'
       - 'public/**'
       - 'index.html'
@@ -143,7 +145,7 @@ jobs:
                   new Thread(() -> {
                       HttpURLConnection connection = null;
                       try {
-                          String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";
+                          String manifestUrl = "UPDATE_MANIFEST_URL_PLACEHOLDER";
                           connection = (HttpURLConnection) new URL(manifestUrl + "?ts=" + System.currentTimeMillis()).openConnection();
                           connection.setRequestMethod("GET");
                           connection.setConnectTimeout(5000);
@@ -195,6 +197,12 @@ jobs:
               }
           }
           JAVA
+          if [ "$GITHUB_REF_NAME" = "beta" ]; then
+            sed -i 's|UPDATE_MANIFEST_URL_PLACEHOLDER|https://raw.githubusercontent.com/loanwisurau16-dot/Chutki-User-v1/beta/beta-update.json|' android/app/src/main/java/com/chutki/user/AppUpdateChecker.java
+          else
+            sed -i 's|UPDATE_MANIFEST_URL_PLACEHOLDER|https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json|' android/app/src/main/java/com/chutki/user/AppUpdateChecker.java
+          fi
+
 
           cat > android/app/src/main/java/com/chutki/user/MainActivity.java <<'JAVA'
           package com.chutki.user;
@@ -367,7 +375,7 @@ jobs:
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chutki-customer-debug
+          name: chutki-customer-${{ github.ref_name }}-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
 
@@ -399,3 +407,47 @@ jobs:
             update.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Beta Customer APK and update manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Chutki-Customer-Beta.apk
+          cat > beta-update.json <<EOF
+          {
+            "app": "customer",
+            "channel": "beta",
+            "packageName": "com.chutki.user",
+            "versionCode": ${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
+            "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/download/customer-beta-v${GITHUB_RUN_NUMBER}/Chutki-Customer-Beta.apk",
+            "releaseNotes": "Chutki Customer Beta build. Uses the production Cloudflare API; test accounts only.",
+            "forceUpdate": false
+          }
+          EOF
+
+      - name: Publish Customer Beta APK prerelease
+        if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: customer-beta-v${{ github.run_number }}
+          name: Chutki Customer Beta v1.1.${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: |
+            Chutki-Customer-Beta.apk
+            beta-update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish Customer Beta update feed on beta branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add beta-update.json
+          if git diff --cached --quiet; then
+            echo "Beta update manifest is unchanged."
+          else
+            git commit -m "Publish Customer Beta update manifest v${GITHUB_RUN_NUMBER}"
+            git push origin HEAD:beta
+          fi
