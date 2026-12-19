@@ -3182,7 +3182,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ] = await Promise.all([
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ, serviceAreasQ] = await Promise.all([
           env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
@@ -3197,9 +3197,23 @@ export default {
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_feedbacks_updated WHERE path GLOB 'feedbacks/*' ORDER BY updated_at DESC LIMIT 300").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_order_meta_updated WHERE path GLOB 'order_meta/*' ORDER BY updated_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 201").all()
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
         const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+        const serviceAreaConfig = {};
+        const serviceAreas = {};
+        for (const row of serviceAreasQ.results || []) {
+          try {
+            const value = JSON.parse(row.value_json || "{}");
+            if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+            if (row.path === "admin/serviceAreaConfig") Object.assign(serviceAreaConfig, value);
+            else if (String(row.path || "").startsWith("admin/serviceAreas/")) {
+              const id = String(row.path).slice("admin/serviceAreas/".length);
+              if (id) serviceAreas[id] = { ...value, id: String(value.id || id) };
+            }
+          } catch {}
+        }
         const storeProfileSettings = {};
         for (const row of storeProfileSettingsQ.results || []) {
           try {
@@ -3235,7 +3249,7 @@ export default {
         for (const f of feedbackQ.results||[]) { try { const item=JSON.parse(f.value_json); if(item.uid===uid) feedbacks[item.id||f.path.split("/").pop()]=item; } catch {} }
         return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
           profile:{...profile,name:user.name,email:user.email,phone:user.phone||profile.phone||"",walletBalance:Number(wallet?.balance_paise||0)/100,blocked:user.status==="blocked",restrictionReason:user.restriction_reason||"",restrictionNote:user.restriction_note||"",restrictionExpiresAt:user.restriction_expires_at||null,lat:user.current_latitude??profile.lat??null,lng:user.current_longitude??profile.lng??null},
-          stores,menus,orders,walletTransactions,settings,deliveryPartners,feedbacks});
+          stores,menus,orders,walletTransactions,settings,serviceAreaConfig,serviceAreas,deliveryPartners,feedbacks});
       } catch (error) { return response({success:false,message:"Could not load customer data from shared D1"},500); }
     }
 
