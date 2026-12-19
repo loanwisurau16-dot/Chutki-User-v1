@@ -192,8 +192,8 @@ export default function App() {
   >({});
   const [myFeedbacks, setMyFeedbacks] = useState<Record<string, FeedbackItem>>({});
   const [settings, setSettings] = useState<AdminSettings>(DEFAULT_ADMIN_SETTINGS);
-  const [serviceAreaConfig, setServiceAreaConfig] = useState<Record<string, unknown>>({});
-  const [serviceAreas, setServiceAreas] = useState<Record<string, Record<string, unknown>>>({});
+  const [serviceAreaConfig, setServiceAreaConfig] = useState<ServiceAreaPricingConfig>({});
+  const [serviceAreas, setServiceAreas] = useState<Record<string, ServiceAreaPricingZone>>({});
 
   const savedProfileDeliveryPin = useMemo<DeliveryPin | null>(() => {
     if (customerProfile?.lat == null || customerProfile?.lng == null) return null;
