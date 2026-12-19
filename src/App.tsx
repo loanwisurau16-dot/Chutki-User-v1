@@ -60,7 +60,7 @@ import {
   type OrderSnapshotState,
 } from './utils/notifications';
 import { triggerHaptic } from './utils/haptics';
-import { resolveCustomerDeliveryPricing } from './utils/serviceAreaPricing';
+import { resolveCustomerDeliveryPricing, type ServiceAreaPricingConfig, type ServiceAreaPricingZone } from './utils/serviceAreaPricing';
 import {
   isValidDeliveryPin,
   normalizeDeliveryAddress,
