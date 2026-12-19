@@ -15,7 +15,7 @@ import {
   validateUpiUtr,
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
-import { resolveCustomerDeliveryPricing } from '../utils/serviceAreaPricing';
+import { resolveCustomerDeliveryPricing, type ServiceAreaPricingConfig, type ServiceAreaPricingZone } from '../utils/serviceAreaPricing';
 import {
   getDeliveryPinCacheKey,
   normalizeDeliveryAddress,
