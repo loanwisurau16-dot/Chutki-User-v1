@@ -19,6 +19,8 @@ export interface CustomerBootstrap {
   orders: Record<string, Record<string, unknown>>;
   walletTransactions: Record<string, Record<string, unknown>>;
   settings: Record<string, unknown>;
+  serviceAreaConfig?: Record<string, unknown>;
+  serviceAreas?: Record<string, Record<string, unknown>>;
   deliveryPartners?: Record<string, Record<string, unknown>>;
   feedbacks?: Record<string, Record<string, unknown>>;
 }
