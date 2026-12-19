@@ -60,6 +60,7 @@ import {
   type OrderSnapshotState,
 } from './utils/notifications';
 import { triggerHaptic } from './utils/haptics';
+import { resolveCustomerDeliveryPricing } from './utils/serviceAreaPricing';
 import {
   isValidDeliveryPin,
   normalizeDeliveryAddress,
@@ -191,6 +192,8 @@ export default function App() {
   >({});
   const [myFeedbacks, setMyFeedbacks] = useState<Record<string, FeedbackItem>>({});
   const [settings, setSettings] = useState<AdminSettings>(DEFAULT_ADMIN_SETTINGS);
+  const [serviceAreaConfig, setServiceAreaConfig] = useState<Record<string, unknown>>({});
+  const [serviceAreas, setServiceAreas] = useState<Record<string, Record<string, unknown>>>({});
 
   const savedProfileDeliveryPin = useMemo<DeliveryPin | null>(() => {
     if (customerProfile?.lat == null || customerProfile?.lng == null) return null;
@@ -740,6 +743,8 @@ export default function App() {
         }
         setWalletTransactions(snapshot.walletTransactions as unknown as Record<string, WalletTransaction>);
         setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
+        setServiceAreaConfig(snapshot.serviceAreaConfig || {});
+        setServiceAreas(snapshot.serviceAreas || {});
         const extra = snapshot as CustomerBootstrap & {
           deliveryPartners?: Record<string, DeliveryPartner>;
           feedbacks?: Record<string, FeedbackItem>;
@@ -1834,9 +1839,39 @@ export default function App() {
       }
     });
 
-    const isFreeDelivery =
-      (allowChutkiPlus && isPlusActive) || totalItemsSubtotal >= freeDeliveryMinOrder;
-    const delCharge = isFreeDelivery ? 0 : baseDeliveryCharge;
+    const serviceAreaPricing = resolveCustomerDeliveryPricing({
+      config: serviceAreaConfig,
+      zones: serviceAreas,
+      latitude: deliveryLatitude,
+      longitude: deliveryLongitude,
+      address,
+      subtotal: totalItemsSubtotal,
+      globalDeliveryCharge: baseDeliveryCharge,
+      globalFreeDeliveryAbove: freeDeliveryMinOrder,
+      globalMinOrderAmount: minOrderAmount,
+      plusActive: allowChutkiPlus && isPlusActive,
+    });
+    if (!serviceAreaPricing.allowed) {
+      triggerHaptic('error');
+      showToast(serviceAreaPricing.message || 'Delivery is unavailable at this location.', 'danger');
+      return;
+    }
+    if (totalItemsSubtotal < serviceAreaPricing.minOrderAmount) {
+      triggerHaptic('error');
+      showToast(`Is service area ka minimum order ₹${serviceAreaPricing.minOrderAmount} hai.`, 'danger');
+      return;
+    }
+    if (payload.paymentMode === 'COD' && !serviceAreaPricing.allowCod) {
+      triggerHaptic('error');
+      showToast('Is service area mein Cash on Delivery allowed nahi hai. UPI ya Wallet choose karein.', 'danger');
+      return;
+    }
+    if (payload.paymentMode === 'UPI' && !serviceAreaPricing.allowUpi) {
+      triggerHaptic('error');
+      showToast('Is service area mein UPI allowed nahi hai. Dusra payment method choose karein.', 'danger');
+      return;
+    }
+    const delCharge = serviceAreaPricing.deliveryCharge;
     const activeHandling = handlingFee > 0 ? handlingFee : 0;
     const cleanTip = allowRiderTip
       ? Math.max(0, Math.min(500, Math.round(Number(payload.riderTip || 0))))
@@ -3185,6 +3220,8 @@ export default function App() {
           usedUtrs={Array.from(collectKnownUtrs(cachedOrders, localUsedUtrs))}
           baseDeliveryCharge={baseDeliveryCharge}
           freeDeliveryMinOrder={freeDeliveryMinOrder}
+          serviceAreaConfig={serviceAreaConfig}
+          serviceAreas={serviceAreas}
           handlingFee={handlingFee}
           isPlusActive={isPlusActive}
           allowChutkiPlus={allowChutkiPlus}
