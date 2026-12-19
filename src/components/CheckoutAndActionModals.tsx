@@ -15,6 +15,7 @@ import {
   validateUpiUtr,
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
+import { resolveCustomerDeliveryPricing, type ServiceAreaPricingConfig, type ServiceAreaPricingZone } from '../utils/serviceAreaPricing';
 import {
   getDeliveryPinCacheKey,
   normalizeDeliveryAddress,
@@ -70,6 +71,8 @@ interface CheckoutModalProps {
   usedUtrs?: string[];
   baseDeliveryCharge: number;
   freeDeliveryMinOrder: number;
+  serviceAreaConfig?: ServiceAreaPricingConfig;
+  serviceAreas?: Record<string, ServiceAreaPricingZone>;
   handlingFee: number;
   isPlusActive: boolean;
   allowChutkiPlus?: boolean;
@@ -129,6 +132,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   usedUtrs,
   baseDeliveryCharge,
   freeDeliveryMinOrder,
+  serviceAreaConfig = {},
+  serviceAreas = {},
   handlingFee,
   isPlusActive,
   allowChutkiPlus = true,
@@ -354,11 +359,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       ? riderTipOptions.filter((n) => Number.isFinite(n) && n > 0)
       : [10, 20, 30, 50];
   const effectiveTip = allowRiderTip ? riderTip : 0;
+  const cartSubtotal = cartItems.reduce((acc, item) => acc + item.price * item.qty, 0);
+  const serviceAreaPricing = resolveCustomerDeliveryPricing({
+    config: serviceAreaConfig,
+    zones: serviceAreas,
+    latitude: matchingDeliveryPin?.lat,
+    longitude: matchingDeliveryPin?.lng,
+    address,
+    subtotal: cartSubtotal,
+    globalDeliveryCharge: baseDeliveryCharge,
+    globalFreeDeliveryAbove: freeDeliveryMinOrder,
+    globalMinOrderAmount: minOrderAmount,
+    plusActive: allowChutkiPlus && isPlusActive,
+  });
   const summary = calculateCheckoutSummary({
     items: cartItems,
     stores,
-    baseDeliveryCharge,
-    freeDeliveryMinOrder,
+    baseDeliveryCharge: serviceAreaPricing.allowed ? serviceAreaPricing.baseDeliveryCharge : 0,
+    freeDeliveryMinOrder: serviceAreaPricing.freeDeliveryAbove,
     handlingFee,
     appliedDiscount,
     riderTip: effectiveTip,
@@ -368,7 +386,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     cashbackPercent,
   });
   const hasClosedStore = groupedByStore.some((g) => g.isClosed);
-  const belowMinOrder = minOrderAmount > 0 && summary.subtotal < minOrderAmount;
+  const effectiveMinimumOrder = Math.max(minOrderAmount, serviceAreaPricing.minOrderAmount);
+  const belowMinOrder = effectiveMinimumOrder > 0 && summary.subtotal < effectiveMinimumOrder;
+  const serviceAreaPaymentBlocked =
+    (paymentMode === 'COD' && !serviceAreaPricing.allowCod) ||
+    (paymentMode === 'UPI' && !serviceAreaPricing.allowUpi);
 
   const shareUrl = buildShareCartUrl(
     typeof window !== 'undefined' ? window.location.href : 'https://gossaigaonbazar.app/',
@@ -1542,10 +1564,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </div>
         )}
 
+        {serviceAreaPricing.zoneName && serviceAreaPricing.allowed && (
+          <div className="utr-security-warning" role="status" style={{ marginBottom: '0.65rem' }}>
+            <i className="fa-solid fa-location-dot" aria-hidden="true" /> Delivery area: {serviceAreaPricing.zoneName}
+          </div>
+        )}
+        {!serviceAreaPricing.allowed && (
+          <div className="utr-security-warning" role="alert" style={{ marginBottom: '0.65rem' }}>
+            <i className="fa-solid fa-triangle-exclamation" aria-hidden="true" /> {serviceAreaPricing.message}
+          </div>
+        )}
+        {serviceAreaPaymentBlocked && (
+          <div className="utr-security-warning" role="alert" style={{ marginBottom: '0.65rem' }}>
+            <i className="fa-solid fa-circle-info" aria-hidden="true" /> This payment method is disabled in this delivery area. Choose another method.
+          </div>
+        )}
         {belowMinOrder && (
           <div className="utr-security-warning" role="alert" style={{ marginBottom: '0.65rem' }}>
             <i className="fa-solid fa-circle-info" aria-hidden="true" /> Minimum order amount is ₹
-            {minOrderAmount}. Add ₹{(minOrderAmount - summary.subtotal).toFixed(0)} more to
+            {effectiveMinimumOrder}. Add ₹{(effectiveMinimumOrder - summary.subtotal).toFixed(0)} more to
             continue.
           </div>
         )}
@@ -1558,7 +1595,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             availablePayModes.length === 0 ||
             !matchingDeliveryPin ||
             hasClosedStore ||
-            belowMinOrder
+            belowMinOrder ||
+            !serviceAreaPricing.allowed ||
+            serviceAreaPaymentBlocked
           }
           onClick={() =>
             onPlaceOrder({
@@ -1591,8 +1630,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             'Attach Delivery Map Pin'
           ) : hasClosedStore ? (
             'Remove Closed Store Items'
+          ) : !serviceAreaPricing.allowed ? (
+            'Delivery Not Available'
+          ) : serviceAreaPaymentBlocked ? (
+            'Choose Another Payment Method'
           ) : belowMinOrder ? (
-            `Min Order ₹${minOrderAmount} Required`
+            `Min Order ₹${effectiveMinimumOrder} Required`
           ) : deliverySlot === 'EXPRESS_15' ? (
             `Place 15-Min Order • ₹${summary.netPayable.toFixed(0)}`
           ) : (

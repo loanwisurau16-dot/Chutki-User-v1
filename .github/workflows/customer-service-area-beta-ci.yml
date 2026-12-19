@@ -1,0 +1,44 @@
+name: Customer Service Area Beta Verification
+
+on:
+  pull_request:
+    branches: [beta]
+    paths:
+      - "src/App.tsx"
+      - "src/components/CheckoutAndActionModals.tsx"
+      - "src/services/cloudflareApi.ts"
+      - "src/utils/serviceAreaPricing.ts"
+      - "src/utils/serviceAreaPricing.test.ts"
+      - "cloudflare-worker/src/index.js"
+      - ".github/workflows/customer-service-area-beta-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  customer-service-area:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Beta source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: TypeScript validation
+        run: npm run lint
+
+      - name: Test customer Service Area fee and eligibility rules
+        run: node --import tsx --test src/utils/serviceAreaPricing.test.ts
+
+      - name: Check Customer Worker syntax
+        run: node --check cloudflare-worker/src/index.js
+
+      - name: Build Customer app
+        run: npm run build
