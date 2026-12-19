@@ -743,8 +743,8 @@ export default function App() {
         }
         setWalletTransactions(snapshot.walletTransactions as unknown as Record<string, WalletTransaction>);
         setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
-        setServiceAreaConfig(snapshot.serviceAreaConfig || {});
-        setServiceAreas(snapshot.serviceAreas || {});
+        setServiceAreaConfig((snapshot.serviceAreaConfig || {}) as ServiceAreaPricingConfig);
+        setServiceAreas((snapshot.serviceAreas || {}) as Record<string, ServiceAreaPricingZone>);
         const extra = snapshot as CustomerBootstrap & {
           deliveryPartners?: Record<string, DeliveryPartner>;
           feedbacks?: Record<string, FeedbackItem>;
