@@ -71,8 +71,8 @@ interface CheckoutModalProps {
   usedUtrs?: string[];
   baseDeliveryCharge: number;
   freeDeliveryMinOrder: number;
-  serviceAreaConfig?: Record<string, unknown>;
-  serviceAreas?: Record<string, Record<string, unknown>>;
+  serviceAreaConfig?: ServiceAreaPricingConfig;
+  serviceAreas?: Record<string, ServiceAreaPricingZone>;
   handlingFee: number;
   isPlusActive: boolean;
   allowChutkiPlus?: boolean;
