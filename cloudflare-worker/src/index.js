@@ -3196,7 +3196,7 @@ export default {
           env.DB.prepare("SELECT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,r.vehicle_type,r.approved,r.online,r.suspended,r.rating_avg,r.rating_count FROM users u JOIN rider_profiles r ON r.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND r.approved=1 AND r.suspended=0").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_feedbacks_updated WHERE path GLOB 'feedbacks/*' ORDER BY updated_at DESC LIMIT 300").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_order_meta_updated WHERE path GLOB 'order_meta/*' ORDER BY updated_at DESC LIMIT 1000").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 201").all()
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
