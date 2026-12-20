@@ -224,15 +224,54 @@ export default function App() {
 
   useEffect(() => {
     if (!isMenuOpen) return;
+
     const previousOverflow = document.body.style.overflow;
-    const handleMenuKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsMenuOpen(false);
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const getMenuFocusableElements = () => {
+      const drawer = document.getElementById('customer-navigation-drawer');
+      if (!drawer) return [];
+      return Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.tabIndex >= 0 && element.getAttribute('aria-hidden') !== 'true');
     };
+
+    const handleMenuKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsMenuOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const drawer = document.getElementById('customer-navigation-drawer');
+      const focusableElements = getMenuFocusableElements();
+      if (focusableElements.length === 0) {
+        event.preventDefault();
+        return;
+      }
+
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+      const activeElement = document.activeElement;
+      if (event.shiftKey && (activeElement === firstElement || !drawer?.contains(activeElement))) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && (activeElement === lastElement || !drawer?.contains(activeElement))) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    };
+
     document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleMenuKeyDown);
+    getMenuFocusableElements()[0]?.focus();
+
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleMenuKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     };
   }, [isMenuOpen]);
 
