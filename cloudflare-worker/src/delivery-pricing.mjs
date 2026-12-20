@@ -1,4 +1,4 @@
-// One authoritative delivery-pricing resolver shared by checkout and tests.
+// One authoritative delivery-pricing resolver shared by checkout and tests; deployed on chutki-api v213.
 const PRIORITY_RANK = { EXPRESS: 0, STANDARD: 1, EXTENDED: 2 };
 
 function finiteNumber(value, fallback) {
