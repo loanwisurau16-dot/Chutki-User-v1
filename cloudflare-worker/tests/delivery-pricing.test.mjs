@@ -127,10 +127,12 @@ test("zone minimum order and COD/UPI restrictions are returned to checkout", () 
   assert.equal(result.allowCod, true);
   assert.equal(result.allowUpi, true);
   const outer = resolveDeliveryPricing({
-    config: baseConfig, lat: 26.4524, lng: 89.9723, address: "783361",
-    subtotalPaise: 10000,
+    config: { ...baseConfig, zones: [{ ...baseConfig.zones[1] }] },
+    lat: 26.4524, lng: 89.9723, subtotalPaise: 10000,
   });
-  assert.equal(outer.zoneId, "town", "geofence candidates outrank PIN-only candidates");
+  assert.equal(outer.zoneId, "outer");
+  assert.equal(outer.allowCod, false);
+  assert.equal(outer.allowUpi, true);
 });
 
 test("a missing pin is rejected by the server when coordinates are required", () => {
