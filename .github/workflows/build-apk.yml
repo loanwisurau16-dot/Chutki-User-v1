@@ -139,71 +139,108 @@ jobs:
 
           final class AppUpdateChecker {
               private static final String TAG = "ChutkiAppUpdate";
+              private static final java.util.concurrent.atomic.AtomicBoolean CHECK_IN_PROGRESS =
+                      new java.util.concurrent.atomic.AtomicBoolean(false);
+              private static final java.util.concurrent.atomic.AtomicBoolean PROMPT_PENDING =
+                      new java.util.concurrent.atomic.AtomicBoolean(false);
+              private static volatile long lastPromptedVersion = 0;
+
               static void checkForUpdate(Activity activity) {
+                  if (activity == null || !CHECK_IN_PROGRESS.compareAndSet(false, true)) return;
+
                   new Thread(() -> {
                       HttpURLConnection connection = null;
                       try {
                           String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";
                           connection = (HttpURLConnection) new URL(manifestUrl + "?ts=" + System.currentTimeMillis()).openConnection();
                           connection.setRequestMethod("GET");
-                          connection.setConnectTimeout(5000);
-                          connection.setReadTimeout(5000);
+                          connection.setConnectTimeout(8000);
+                          connection.setReadTimeout(8000);
                           connection.setInstanceFollowRedirects(true);
                           connection.setUseCaches(false);
                           connection.setRequestProperty("Accept", "application/json");
-                          if (connection.getResponseCode() < 200 || connection.getResponseCode() >= 300) return;
+                          connection.setRequestProperty("Cache-Control", "no-cache");
+
+                          int status = connection.getResponseCode();
+                          if (status < 200 || status >= 300) {
+                              Log.w(TAG, "Update manifest request returned HTTP " + status);
+                              return;
+                          }
+
                           StringBuilder response = new StringBuilder();
                           try (java.io.BufferedReader reader = new java.io.BufferedReader(
                                   new java.io.InputStreamReader(connection.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
                               String line;
                               while ((line = reader.readLine()) != null) response.append(line);
                           }
+
                           JSONObject json = new JSONObject(response.toString());
-                          String packageName = json.optString("packageName", "");
+                          if (!"customer".equals(json.optString("app", ""))) return;
+                          if (!activity.getPackageName().equals(json.optString("packageName", ""))) return;
+
                           String downloadUrl = json.optString("downloadUrl", "");
-                          if (!packageName.isEmpty() && !activity.getPackageName().equals(packageName)) return;
-                          if (!downloadUrl.startsWith("https://")) return;
+                          Uri downloadUri = Uri.parse(downloadUrl);
+                          if (!"https".equalsIgnoreCase(downloadUri.getScheme()) ||
+                                  !"github.com".equalsIgnoreCase(downloadUri.getHost()) ||
+                                  !downloadUri.getPath().startsWith("/loanwisurau16-dot/Chutki-User-v1/releases/")) {
+                              Log.w(TAG, "Update manifest contains an unexpected download URL");
+                              return;
+                          }
+
                           android.content.pm.PackageInfo info = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
                           long currentCode = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
                           long latestCode = json.optLong("versionCode", 0);
-                          if (latestCode <= currentCode) return;
+                          if (latestCode <= currentCode || latestCode <= lastPromptedVersion) return;
+
                           String versionName = json.optString("versionName", "Latest version");
                           String notes = json.optString("releaseNotes", "");
                           boolean force = json.optBoolean("forceUpdate", false);
                           String message = "A new version (" + versionName + ") is available."
                                   + (notes.isEmpty() ? "" : "\n\n" + notes)
                                   + "\n\nDownload and install the update to continue using the latest app.";
+
+                          if (!PROMPT_PENDING.compareAndSet(false, true)) return;
+                          lastPromptedVersion = latestCode;
                           activity.runOnUiThread(() -> {
-                              if (activity.isFinishing() || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed())) return;
-                              AlertDialog.Builder dialog = new AlertDialog.Builder(activity)
+                              if (activity.isFinishing() || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed())) {
+                                  PROMPT_PENDING.set(false);
+                                  return;
+                              }
+
+                              AlertDialog dialog = new AlertDialog.Builder(activity)
                                       .setTitle(force ? "Update required" : "Update available")
                                       .setMessage(message)
                                       .setPositiveButton("Download update", (d, which) -> {
-                                          try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))); }
-                                          catch (Exception e) { Log.e(TAG, "Could not open APK download", e); }
-                                      });
-                              if (!force) dialog.setNegativeButton("Later", null);
-                              dialog.setCancelable(!force);
+                                          try {
+                                              activity.startActivity(new Intent(Intent.ACTION_VIEW, downloadUri));
+                                          } catch (Exception e) {
+                                              Log.e(TAG, "Could not open APK download", e);
+                                          }
+                                      })
+                                      .setNegativeButton(force ? null : "Later", null)
+                                      .setCancelable(!force)
+                                      .create();
+                              dialog.setOnDismissListener(d -> PROMPT_PENDING.set(false));
                               dialog.show();
                           });
                       } catch (Exception e) {
                           Log.w(TAG, "Update check skipped; app startup continues", e);
                       } finally {
                           if (connection != null) connection.disconnect();
+                          CHECK_IN_PROGRESS.set(false);
                       }
-                  }).start();
+                  }, "ChutkiUpdateCheck").start();
               }
           }
-          JAVA
 
           cat > android/app/src/main/java/com/chutki/user/MainActivity.java <<'JAVA'
           package com.chutki.user;
-          import android.os.Bundle;
           import com.getcapacitor.BridgeActivity;
           public class MainActivity extends BridgeActivity {
               @Override
-              public void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
+              protected void onResume() {
+                  super.onResume();
+                  // Check at launch and whenever the app returns to the foreground.
                   AppUpdateChecker.checkForUpdate(this);
               }
           }
