@@ -98,6 +98,17 @@ test("paused matching zone blocks checkout instead of silently using fallback", 
   assert.equal(result.code, "DELIVERY_SERVICE_AREA_PAUSED");
 });
 
+test("default outside-zone fallback matches the Admin Service Area default of ₹35", () => {
+  const result = resolveDeliveryPricing({
+    config: { zones: [], restrictOrdersToSelectedAreas: false },
+    lat: 27.5, lng: 90.8, subtotalPaise: 10000,
+    globalDeliveryCharge: 15, globalFreeDeliveryAbove: 299,
+  });
+  assert.equal(result.available, true);
+  assert.equal(result.deliveryFeePaise, 3500);
+  assert.equal(result.feeSource, "OUTSIDE_ZONE_FALLBACK");
+});
+
 test("outside-zone fallback fee is used when restriction is off", () => {
   const config = { ...baseConfig, zones: [] };
   const result = resolveDeliveryPricing({
