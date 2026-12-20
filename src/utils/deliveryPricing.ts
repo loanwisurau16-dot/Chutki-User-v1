@@ -155,8 +155,8 @@ export function resolveDeliveryPricing(params: {
 
   const globalFee = finiteNumber(params.globalDeliveryCharge, 25);
   const fallbackFee = config.defaultFallbackCharge == null
-    ? globalFee
-    : finiteNumber(config.defaultFallbackCharge, globalFee);
+    ? 35
+    : finiteNumber(config.defaultFallbackCharge, 35);
   const feeRupees = Math.max(0, zone
     ? finiteNumber(zone.deliveryCharge, globalFee)
     : fallbackFee);
