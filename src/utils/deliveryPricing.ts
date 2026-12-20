@@ -181,7 +181,7 @@ export function resolveDeliveryPricing(params: {
     allowCod: zone?.allowCod !== false,
     allowUpi: zone?.allowUpi !== false,
     etaText: zone?.etaText || '',
-    feeSource: zone ? 'SERVICE_AREA' : config.defaultFallbackCharge != null ? 'OUTSIDE_ZONE_FALLBACK' : 'CUSTOMIZER_GLOBAL',
+    feeSource: zone ? 'SERVICE_AREA' : 'OUTSIDE_ZONE_FALLBACK',
     zoneId: zone?.id || '',
     zoneName: zone?.name || '',
     areaCode: zone?.areaCode || '',
