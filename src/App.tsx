@@ -3255,6 +3255,7 @@ export default function App() {
           usedUtrs={Array.from(collectKnownUtrs(cachedOrders, localUsedUtrs))}
           baseDeliveryCharge={baseDeliveryCharge}
           freeDeliveryMinOrder={freeDeliveryMinOrder}
+          deliveryPricingConfig={settings.deliveryPricingConfig}
           handlingFee={handlingFee}
           isPlusActive={isPlusActive}
           allowChutkiPlus={allowChutkiPlus}
