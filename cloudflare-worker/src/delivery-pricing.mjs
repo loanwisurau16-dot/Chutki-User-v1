@@ -130,7 +130,7 @@ export function resolveDeliveryPricing({
     deliveryFeePaise,
     baseDeliveryFeePaise: Math.round(feeRupees * 100),
     freeDeliveryThresholdPaise: freeThresholdPaise,
-    minOrderAmount,
+    minOrderAmount: minimumOrderAmount,
     allowCod: zone?.allowCod !== false,
     allowUpi: zone?.allowUpi !== false,
     etaText: String(zone?.etaText || ""),
