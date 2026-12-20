@@ -130,18 +130,29 @@ jobs:
 
           import android.app.Activity;
           import android.app.AlertDialog;
-          import android.app.DownloadManager;
-          import android.content.Context;
-          import android.content.SharedPreferences;
-          import android.database.Cursor;
+          import android.app.PendingIntent;
+          import android.content.Intent;
+          import android.content.pm.PackageInfo;
+          import android.content.pm.PackageInstaller;
+          import android.content.pm.PackageManager;
+          import android.content.pm.Signature;
           import android.net.Uri;
           import android.os.Build;
-          import android.os.Environment;
+          import android.provider.Settings;
           import android.util.Log;
           import android.widget.Toast;
           import org.json.JSONObject;
+          import java.io.BufferedInputStream;
+          import java.io.BufferedOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
+          import java.security.MessageDigest;
+          import java.util.Locale;
+          import java.util.concurrent.atomic.AtomicBoolean;
 
           final class AppUpdateChecker {
               private static final String TAG = "ChutkiAppUpdate";
@@ -206,7 +217,6 @@ jobs:
                                   + "\\n\\nDownload and install the update to continue using the latest app.";
 
                           if (!PROMPT_PENDING.compareAndSet(false, true)) return;
-                          lastPromptedVersion = latestCode;
                           activity.runOnUiThread(() -> {
                               if (activity.isFinishing() || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed())) {
                                   PROMPT_PENDING.set(false);
@@ -216,56 +226,8 @@ jobs:
                               AlertDialog dialog = new AlertDialog.Builder(activity)
                                       .setTitle(force ? "Update required" : "Update available")
                                       .setMessage(message)
-                                      .setPositiveButton("Download update", (d, which) -> {
-                                          try {
-                                              DownloadManager manager = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-                                              if (manager == null) throw new IllegalStateException("Android Download Manager is unavailable");
-
-                                              SharedPreferences prefs = activity.getSharedPreferences("chutki_updates", Context.MODE_PRIVATE);
-                                              long previousId = prefs.getLong("download_id", -1L);
-                                              if (previousId > 0) {
-                                                  Cursor previous = manager.query(new DownloadManager.Query().setFilterById(previousId));
-                                                  if (previous != null) {
-                                                      try {
-                                                          if (previous.moveToFirst()) {
-                                                              int downloadStatus = previous.getInt(previous.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                                                              if (downloadStatus == DownloadManager.STATUS_PENDING ||
-                                                                      downloadStatus == DownloadManager.STATUS_RUNNING ||
-                                                                      downloadStatus == DownloadManager.STATUS_PAUSED) {
-                                                                  Toast.makeText(activity, "Chutki update is already downloading. Tap the completed download notification to install.", Toast.LENGTH_LONG).show();
-                                                                  return;
-                                                              }
-                                                          }
-                                                      } finally {
-                                                          previous.close();
-                                                      }
-                                                  }
-                                              }
-
-                                              DownloadManager.Request request = new DownloadManager.Request(downloadUri);
-                                              request.setTitle("Chutki update " + versionName);
-                                              request.setDescription("Downloading APK. Tap the completed download notification to install.");
-                                              request.setMimeType("application/vnd.android.package-archive");
-                                              request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                                              request.setAllowedOverMetered(true);
-                                              request.setAllowedOverRoaming(false);
-                                              request.setDestinationInExternalFilesDir(
-                                                      activity,
-                                                      Environment.DIRECTORY_DOWNLOADS,
-                                                      "Chutki-Customer-update-" + latestCode + ".apk"
-                                              );
-
-                                              long downloadId = manager.enqueue(request);
-                                              prefs.edit()
-                                                      .putLong("download_id", downloadId)
-                                                      .putLong("download_version", latestCode)
-                                                      .apply();
-                                              Toast.makeText(activity, "APK download started. Chrome will not open. Tap the Chutki download notification to install when complete.", Toast.LENGTH_LONG).show();
-                                          } catch (Exception e) {
-                                              Log.e(TAG, "Could not start APK download", e);
-                                              Toast.makeText(activity, "Could not start update download. Please try again.", Toast.LENGTH_LONG).show();
-                                          }
-                                      })
+                                      .setPositiveButton("Update inside Chutki", (d, which) ->
+                                              downloadAndInstall(activity, downloadUri, versionName, latestCode, json.optString("sha256", "").trim()))
                                       .setNegativeButton(force ? null : "Later", null)
                                       .setCancelable(!force)
                                       .create();
@@ -279,6 +241,222 @@ jobs:
                           CHECK_IN_PROGRESS.set(false);
                       }
                   }, "ChutkiUpdateCheck").start();
+              }
+              private static void downloadAndInstall(Activity activity, Uri downloadUri, String versionName,
+                                                     long latestCode, String expectedSha256) {
+                  if (!DOWNLOAD_IN_PROGRESS.compareAndSet(false, true)) {
+                      Toast.makeText(activity, "Chutki update is already downloading.", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+                      DOWNLOAD_IN_PROGRESS.set(false);
+                      new AlertDialog.Builder(activity)
+                              .setTitle("Allow Chutki to install updates")
+                              .setMessage("Enable 'Allow from this source' for Chutki. This is an Android security permission; no browser is needed.")
+                              .setPositiveButton("Open Android setting", (d, w) -> {
+                                  try {
+                                      Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                              Uri.parse("package:" + activity.getPackageName()));
+                                      activity.startActivity(settingsIntent);
+                                  } catch (Exception e) {
+                                      Log.e(TAG, "Could not open Android install permission settings", e);
+                                  }
+                              })
+                              .setNegativeButton("Cancel", null)
+                              .show();
+                      return;
+                  }
+
+                  Toast.makeText(activity, "Downloading and verifying update inside Chutki…", Toast.LENGTH_LONG).show();
+                  new Thread(() -> {
+                      HttpURLConnection connection = null;
+                      File apkFile = new File(activity.getCacheDir(), "chutki-update-" + latestCode + ".apk");
+                      try {
+                          connection = (HttpURLConnection) new URL(downloadUri.toString()).openConnection();
+                          connection.setRequestMethod("GET");
+                          connection.setConnectTimeout(20000);
+                          connection.setReadTimeout(30000);
+                          connection.setInstanceFollowRedirects(true);
+                          connection.setUseCaches(false);
+                          connection.setRequestProperty("Accept", "application/vnd.android.package-archive");
+                          connection.setRequestProperty("Cache-Control", "no-cache");
+                          connection.setRequestProperty("User-Agent", "Chutki-Android-Updater");
+
+                          int status = connection.getResponseCode();
+                          if (status < 200 || status >= 300) throw new IllegalStateException("APK download HTTP " + status);
+                          String finalHost = connection.getURL().getHost();
+                          if (!"github.com".equalsIgnoreCase(finalHost) &&
+                                  !"release-assets.githubusercontent.com".equalsIgnoreCase(finalHost) &&
+                                  !"objects.githubusercontent.com".equalsIgnoreCase(finalHost)) {
+                              throw new SecurityException("APK download redirected to an untrusted host");
+                          }
+
+                          long contentLength = connection.getContentLengthLong();
+                          if (contentLength > 60L * 1024L * 1024L) throw new IllegalStateException("APK exceeds maximum allowed size");
+                          MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                          long totalBytes = 0L;
+                          try (InputStream input = new BufferedInputStream(connection.getInputStream());
+                               FileOutputStream fileOutput = new FileOutputStream(apkFile);
+                               BufferedOutputStream output = new BufferedOutputStream(fileOutput)) {
+                              byte[] buffer = new byte[32768];
+                              int count;
+                              while ((count = input.read(buffer)) != -1) {
+                                  totalBytes += count;
+                                  if (totalBytes > 60L * 1024L * 1024L) throw new IllegalStateException("APK exceeds maximum allowed size");
+                                  digest.update(buffer, 0, count);
+                                  output.write(buffer, 0, count);
+                              }
+                              output.flush();
+                              fileOutput.getFD().sync();
+                          }
+                          if (totalBytes <= 0L || (contentLength > 0L && totalBytes != contentLength)) {
+                              throw new IllegalStateException("APK download is incomplete");
+                          }
+
+                          String actualSha256 = toHex(digest.digest());
+                          if (!expectedSha256.isEmpty() && !actualSha256.equalsIgnoreCase(expectedSha256)) {
+                              throw new SecurityException("APK SHA-256 verification failed");
+                          }
+
+                          PackageManager pm = activity.getPackageManager();
+                          int flags = Build.VERSION.SDK_INT >= 28
+                                  ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+                          PackageInfo candidate = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+                          PackageInfo installed = pm.getPackageInfo(activity.getPackageName(), flags);
+                          if (candidate == null || !activity.getPackageName().equals(candidate.packageName)) {
+                              throw new SecurityException("Downloaded APK is not Chutki Customer");
+                          }
+                          long candidateCode = Build.VERSION.SDK_INT >= 28 ? candidate.getLongVersionCode() : candidate.versionCode;
+                          long installedCode = Build.VERSION.SDK_INT >= 28 ? installed.getLongVersionCode() : installed.versionCode;
+                          if (candidateCode != latestCode || candidateCode <= installedCode) {
+                              throw new SecurityException("APK version does not match update manifest");
+                          }
+                          if (!sameSigningCertificate(candidate, installed)) {
+                              throw new SecurityException("APK signing certificate does not match installed Chutki");
+                          }
+
+                          PackageInstaller installer = pm.getPackageInstaller();
+                          PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                          params.setAppPackageName(activity.getPackageName());
+                          params.setSize(apkFile.length());
+                          int sessionId = installer.createSession(params);
+                          PackageInstaller.Session session = installer.openSession(sessionId);
+                          try {
+                              try (InputStream apkInput = new FileInputStream(apkFile);
+                                   java.io.OutputStream sessionOutput = session.openWrite("base.apk", 0, apkFile.length())) {
+                                  byte[] buffer = new byte[32768];
+                                  int count;
+                                  while ((count = apkInput.read(buffer)) != -1) sessionOutput.write(buffer, 0, count);
+                                  session.fsync(sessionOutput);
+                              }
+
+                              Intent callback = new Intent(activity, AppUpdateInstallReceiver.class);
+                              callback.setAction(activity.getPackageName() + ".UPDATE_INSTALL_RESULT");
+                              callback.putExtra("versionName", versionName);
+                              callback.putExtra("apkPath", apkFile.getAbsolutePath());
+                              int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                              if (Build.VERSION.SDK_INT >= 31) pendingFlags |= PendingIntent.FLAG_MUTABLE;
+                              PendingIntent statusReceiver = PendingIntent.getBroadcast(activity, sessionId, callback, pendingFlags);
+                              session.commit(statusReceiver.getIntentSender());
+                              lastPromptedVersion = latestCode;
+                          } catch (Exception installError) {
+                              installer.abandonSession(sessionId);
+                              throw installError;
+                          } finally {
+                              session.close();
+                          }
+                          activity.runOnUiThread(() ->
+                                  Toast.makeText(activity, "Update verified. Confirm installation in the Android system dialog.", Toast.LENGTH_LONG).show());
+                      } catch (Exception e) {
+                          Log.e(TAG, "In-app update failed", e);
+                          if (apkFile.exists()) apkFile.delete();
+                          activity.runOnUiThread(() ->
+                                  Toast.makeText(activity, "Update failed: " + (e.getMessage() == null ? "Please retry." : e.getMessage()), Toast.LENGTH_LONG).show());
+                      } finally {
+                          if (connection != null) connection.disconnect();
+                          DOWNLOAD_IN_PROGRESS.set(false);
+                      }
+                  }, "ChutkiInAppUpdate").start();
+              }
+
+              static void clearPromptAfterFailure() {
+                  lastPromptedVersion = 0L;
+              }
+
+              private static boolean sameSigningCertificate(PackageInfo candidate, PackageInfo installed) {
+                  try {
+                      Signature[] newSignatures;
+                      Signature[] oldSignatures;
+                      if (Build.VERSION.SDK_INT >= 28) {
+                          if (candidate.signingInfo == null || installed.signingInfo == null) return false;
+                          newSignatures = candidate.signingInfo.getApkContentsSigners();
+                          oldSignatures = installed.signingInfo.getApkContentsSigners();
+                      } else {
+                          newSignatures = candidate.signatures;
+                          oldSignatures = installed.signatures;
+                      }
+                      if (newSignatures == null || oldSignatures == null || newSignatures.length == 0 ||
+                              newSignatures.length != oldSignatures.length) return false;
+                      for (int i = 0; i < newSignatures.length; i++) {
+                          if (!newSignatures[i].equals(oldSignatures[i])) return false;
+                      }
+                      return true;
+                  } catch (Exception e) {
+                      Log.e(TAG, "Could not compare signing certificates", e);
+                      return false;
+                  }
+              }
+
+              private static String toHex(byte[] bytes) {
+                  StringBuilder output = new StringBuilder(bytes.length * 2);
+                  for (byte value : bytes) output.append(String.format(Locale.US, "%02x", value & 0xff));
+                  return output.toString();
+              }
+          }
+          JAVA
+
+          cat > android/app/src/main/java/com/chutki/user/AppUpdateInstallReceiver.java <<'JAVA'
+          package com.chutki.user;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageInstaller;
+          import android.util.Log;
+          import android.widget.Toast;
+          import java.io.File;
+
+          public final class AppUpdateInstallReceiver extends BroadcastReceiver {
+              private static final String TAG = "ChutkiAppUpdate";
+
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                  String versionName = intent.getStringExtra("versionName");
+                  String apkPath = intent.getStringExtra("apkPath");
+
+                  if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                      Intent confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                      if (confirmation != null) {
+                          confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          context.startActivity(confirmation);
+                      }
+                      return;
+                  }
+
+                  if (status == PackageInstaller.STATUS_SUCCESS) {
+                      SharedPreferences prefs = context.getSharedPreferences("chutki_updates", Context.MODE_PRIVATE);
+                      prefs.edit().putString("installed_version", versionName == null ? "" : versionName).apply();
+                      if (apkPath != null) new File(apkPath).delete();
+                      Toast.makeText(context, "Chutki " + (versionName == null ? "" : versionName) + " installed successfully.", Toast.LENGTH_LONG).show();
+                  } else {
+                      String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                      Log.e(TAG, "Package install failed (" + status + "): " + message);
+                      AppUpdateChecker.clearPromptAfterFailure();
+                      if (apkPath != null) new File(apkPath).delete();
+                      Toast.makeText(context, "Update not installed: " + (message == null ? "Please try again." : message), Toast.LENGTH_LONG).show();
+                  }
               }
           }
           JAVA
@@ -379,7 +557,30 @@ jobs:
 
       - name: Add Android Native Permissions (GPS, Notification, Microphone)
         run: |
-          sed -i '/<application/i \    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-feature android:name="android.hardware.location.gps" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          source = path.read_text(encoding="utf-8")
+          permissions = [
+              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+              '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
+              '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+              '    <uses-feature android:name="android.hardware.location.gps" />',
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+              '    <uses-permission android:name="android.permission.RECORD_AUDIO" />',
+              '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+          ]
+          for item in permissions:
+              if item not in source:
+                  source = source.replace("<application", item + "\n    <application", 1)
+          receiver = '''    <receiver
+                  android:name="com.chutki.user.AppUpdateInstallReceiver"
+                  android:enabled="true"
+                  android:exported="false" />'''
+          if "AppUpdateInstallReceiver" not in source:
+              source = source.replace("</application>", receiver + "\n</application>", 1)
+          path.write_text(source, encoding="utf-8")
+          PY
 
       - name: Configure Android strings.xml for Google Sign-In
         run: |
@@ -462,6 +663,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk Chutki-Customer.apk
+          APK_SHA256="$(sha256sum Chutki-Customer.apk | awk '{print $1}')"
           cat > update.json <<EOF
           {
             "app": "customer",
@@ -469,7 +671,8 @@ jobs:
             "versionCode": ${GITHUB_RUN_NUMBER},
             "versionName": "1.1.${GITHUB_RUN_NUMBER}",
             "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/Chutki-Customer.apk",
-            "releaseNotes": "Category fix: drinks are shown under Snacks & Drinks, not Cleaning & Care.",
+            "sha256": "${APK_SHA256}",
+            "releaseNotes": "In-app update installer: APK downloads and verifies inside Chutki. Android shows only the final install confirmation.",
             "forceUpdate": false
           }
           EOF
