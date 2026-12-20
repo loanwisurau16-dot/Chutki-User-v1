@@ -228,10 +228,10 @@ jobs:
                                                   if (previous != null) {
                                                       try {
                                                           if (previous.moveToFirst()) {
-                                                              int status = previous.getInt(previous.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                                                              if (status == DownloadManager.STATUS_PENDING ||
-                                                                      status == DownloadManager.STATUS_RUNNING ||
-                                                                      status == DownloadManager.STATUS_PAUSED) {
+                                                              int downloadStatus = previous.getInt(previous.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                                                              if (downloadStatus == DownloadManager.STATUS_PENDING ||
+                                                                      downloadStatus == DownloadManager.STATUS_RUNNING ||
+                                                                      downloadStatus == DownloadManager.STATUS_PAUSED) {
                                                                   Toast.makeText(activity, "Chutki update is already downloading. Tap the completed download notification to install.", Toast.LENGTH_LONG).show();
                                                                   return;
                                                               }
