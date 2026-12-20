@@ -156,6 +156,7 @@ jobs:
 
           final class AppUpdateChecker {
               private static final String TAG = "ChutkiAppUpdate";
+              private static final AtomicBoolean DOWNLOAD_IN_PROGRESS = new AtomicBoolean(false);
               private static final java.util.concurrent.atomic.AtomicBoolean CHECK_IN_PROGRESS =
                       new java.util.concurrent.atomic.AtomicBoolean(false);
               private static final java.util.concurrent.atomic.AtomicBoolean PROMPT_PENDING =
