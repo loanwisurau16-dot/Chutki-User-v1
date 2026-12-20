@@ -15,6 +15,7 @@ import {
   validateUpiUtr,
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
+import { resolveDeliveryPricing, type DeliveryPricingConfig } from '../utils/deliveryPricing';
 import {
   getDeliveryPinCacheKey,
   normalizeDeliveryAddress,
@@ -70,6 +71,7 @@ interface CheckoutModalProps {
   usedUtrs?: string[];
   baseDeliveryCharge: number;
   freeDeliveryMinOrder: number;
+  deliveryPricingConfig?: DeliveryPricingConfig;
   handlingFee: number;
   isPlusActive: boolean;
   allowChutkiPlus?: boolean;
@@ -129,6 +131,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   usedUtrs,
   baseDeliveryCharge,
   freeDeliveryMinOrder,
+  deliveryPricingConfig,
   handlingFee,
   isPlusActive,
   allowChutkiPlus = true,
@@ -354,11 +357,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       ? riderTipOptions.filter((n) => Number.isFinite(n) && n > 0)
       : [10, 20, 30, 50];
   const effectiveTip = allowRiderTip ? riderTip : 0;
+  const quoteSubtotalPaise = Math.round(cartItems.reduce((sum, item) => sum + item.price * item.qty, 0) * 100);
+  const deliveryPricingQuote = resolveDeliveryPricing({
+    config: deliveryPricingConfig,
+    lat: matchingDeliveryPin?.lat,
+    lng: matchingDeliveryPin?.lng,
+    address,
+    subtotalPaise: quoteSubtotalPaise,
+    globalDeliveryCharge: baseDeliveryCharge,
+    globalFreeDeliveryAbove: freeDeliveryMinOrder,
+    globalMinOrderAmount: minOrderAmount,
+    plusActive: isPlusActive,
+  });
+  const quoteBaseDeliveryCharge = Number(deliveryPricingQuote.baseDeliveryFeePaise ?? Math.round(baseDeliveryCharge * 100)) / 100;
+  const quoteFreeDeliveryAbove = Number(deliveryPricingQuote.freeDeliveryThresholdPaise ?? Math.round(freeDeliveryMinOrder * 100)) / 100;
+  const minimumOrderRequired = Math.max(minOrderAmount, Number(deliveryPricingQuote.minOrderAmount || 0));
+  const areaPaymentMethodUnavailable =
+    (paymentMode === 'COD' && deliveryPricingQuote.allowCod === false) ||
+    (paymentMode === 'UPI' && deliveryPricingQuote.allowUpi === false);
   const summary = calculateCheckoutSummary({
     items: cartItems,
     stores,
-    baseDeliveryCharge,
-    freeDeliveryMinOrder,
+    baseDeliveryCharge: quoteBaseDeliveryCharge,
+    freeDeliveryMinOrder: quoteFreeDeliveryAbove,
     handlingFee,
     appliedDiscount,
     riderTip: effectiveTip,
@@ -368,7 +389,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     cashbackPercent,
   });
   const hasClosedStore = groupedByStore.some((g) => g.isClosed);
-  const belowMinOrder = minOrderAmount > 0 && summary.subtotal < minOrderAmount;
+  const belowMinOrder = minimumOrderRequired > 0 && summary.subtotal < minimumOrderRequired;
 
   const shareUrl = buildShareCartUrl(
     typeof window !== 'undefined' ? window.location.href : 'https://gossaigaonbazar.app/',
@@ -649,7 +670,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               ) : summary.deliveryCharge === 0 ? (
                 <>
                   🎉 <strong>FREE Delivery Unlocked!</strong> (Saved ₹
-                  {baseDeliveryCharge})
+                  {quoteBaseDeliveryCharge})
                 </>
               ) : (
                 <>
@@ -658,6 +679,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </>
               )}
             </span>
+            {deliveryPricingQuote.zoneName && (
+              <div style={{ width: '100%', fontSize: '0.7rem', color: '#475569', marginTop: '3px' }}>
+                📍 {deliveryPricingQuote.zoneName} · {deliveryPricingQuote.etaText || 'Service-area pricing'}
+              </div>
+            )}
+            {deliveryPricingQuote.needsLocation && (
+              <div style={{ width: '100%', fontSize: '0.7rem', color: '#92400e', marginTop: '3px' }}>
+                Attach map pin to confirm your exact delivery area and fee.
+              </div>
+            )}
             {!isPlusActive && allowChutkiPlus && (
               <button
                 type="button"
@@ -1542,10 +1573,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </div>
         )}
 
+        {!deliveryPricingQuote.available && (
+          <div className="utr-security-warning" role="alert" style={{ marginBottom: '0.65rem' }}>
+            <i className="fa-solid fa-ban" aria-hidden="true" /> {deliveryPricingQuote.message || 'Delivery is not available in this area.'}
+          </div>
+        )}
+        {areaPaymentMethodUnavailable && (
+          <div className="utr-security-warning" role="alert" style={{ marginBottom: '0.65rem' }}>
+            <i className="fa-solid fa-credit-card" aria-hidden="true" /> {paymentMode === 'COD' ? 'Cash on Delivery is not allowed in this service area. Choose UPI or Wallet.' : 'UPI is not allowed in this service area. Choose another method.'}
+          </div>
+        )}
         {belowMinOrder && (
           <div className="utr-security-warning" role="alert" style={{ marginBottom: '0.65rem' }}>
-            <i className="fa-solid fa-circle-info" aria-hidden="true" /> Minimum order amount is ₹
-            {minOrderAmount}. Add ₹{(minOrderAmount - summary.subtotal).toFixed(0)} more to
+            <i className="fa-solid fa-circle-info" aria-hidden="true" /> Minimum order amount for this area is ₹
+            {minimumOrderRequired}. Add ₹{(minimumOrderRequired - summary.subtotal).toFixed(0)} more to
             continue.
           </div>
         )}
@@ -1558,7 +1599,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             availablePayModes.length === 0 ||
             !matchingDeliveryPin ||
             hasClosedStore ||
-            belowMinOrder
+            belowMinOrder ||
+            !deliveryPricingQuote.available ||
+            areaPaymentMethodUnavailable
           }
           onClick={() =>
             onPlaceOrder({
@@ -1591,8 +1634,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             'Attach Delivery Map Pin'
           ) : hasClosedStore ? (
             'Remove Closed Store Items'
+          ) : !deliveryPricingQuote.available ? (
+            'Delivery Not Available Here'
+          ) : areaPaymentMethodUnavailable ? (
+            'Choose Allowed Payment Method'
           ) : belowMinOrder ? (
-            `Min Order ₹${minOrderAmount} Required`
+            `Min Order ₹${minimumOrderRequired} Required`
           ) : deliverySlot === 'EXPRESS_15' ? (
             `Place 15-Min Order • ₹${summary.netPayable.toFixed(0)}`
           ) : (
