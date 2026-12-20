@@ -83,8 +83,8 @@ export function resolveDeliveryPricing(params: {
 }): DeliveryPricingResult {
   const config = params.config || {};
   const subtotal = Math.max(0, Math.floor(finiteNumber(params.subtotalPaise, 0)));
-  const latitude = params.lat == null || params.lat === '' ? NaN : Number(params.lat);
-  const longitude = params.lng == null || params.lng === '' ? NaN : Number(params.lng);
+  const latitude = params.lat == null ? NaN : Number(params.lat);
+  const longitude = params.lng == null ? NaN : Number(params.lng);
   const validCoordinates = Number.isFinite(latitude) && Number.isFinite(longitude) &&
     latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
   const pin = extractPin(String(params.address || ''));
