@@ -217,6 +217,29 @@ export interface FeedbackItem {
 }
 
 export interface AdminSettings {
+  deliveryPricingConfig?: {
+    zones?: Array<{
+      id: string;
+      name?: string;
+      areaCode?: string;
+      pinCodes?: string[];
+      centerLat: number;
+      centerLng: number;
+      radiusKm: number;
+      enabled?: boolean;
+      deliveryCharge?: number;
+      freeDeliveryAbove?: number;
+      minOrderAmount?: number;
+      etaText?: string;
+      allowCod?: boolean;
+      allowUpi?: boolean;
+      priority?: string;
+      pauseReason?: string;
+    }>;
+    restrictOrdersToSelectedAreas?: boolean;
+    outsideAreaMessage?: string;
+    defaultFallbackCharge?: number;
+  };
   themePrimaryColor?: string;
   themeAccentColor?: string;
   themeBgColor?: string;
