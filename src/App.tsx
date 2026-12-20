@@ -60,6 +60,7 @@ import {
   type OrderSnapshotState,
 } from './utils/notifications';
 import { triggerHaptic } from './utils/haptics';
+import { resolveDeliveryPricing } from './utils/deliveryPricing';
 import {
   isValidDeliveryPin,
   normalizeDeliveryAddress,
@@ -1873,9 +1874,39 @@ export default function App() {
       }
     });
 
-    const isFreeDelivery =
-      (allowChutkiPlus && isPlusActive) || totalItemsSubtotal >= freeDeliveryMinOrder;
-    const delCharge = isFreeDelivery ? 0 : baseDeliveryCharge;
+    const deliveryPricing = resolveDeliveryPricing({
+      config: settings.deliveryPricingConfig,
+      lat: deliveryLatitude,
+      lng: deliveryLongitude,
+      address,
+      subtotalPaise: Math.round(totalItemsSubtotal * 100),
+      globalDeliveryCharge: baseDeliveryCharge,
+      globalFreeDeliveryAbove: freeDeliveryMinOrder,
+      globalMinOrderAmount: minOrderAmount,
+      plusActive: allowChutkiPlus && isPlusActive,
+      requireCoordinates: true,
+    });
+    if (!deliveryPricing.available) {
+      triggerHaptic('error');
+      showToast(deliveryPricing.message || 'Delivery is not available in this location.', 'danger');
+      return;
+    }
+    if (totalItemsSubtotal < Number(deliveryPricing.minOrderAmount || 0)) {
+      triggerHaptic('error');
+      showToast(`Is service area mein minimum order ₹${Number(deliveryPricing.minOrderAmount || 0).toFixed(0)} hai.`, 'danger');
+      return;
+    }
+    if (payload.paymentMode === 'COD' && deliveryPricing.allowCod === false) {
+      triggerHaptic('error');
+      showToast('Is service area mein Cash on Delivery available nahi hai. UPI ya Wallet choose karein.', 'danger');
+      return;
+    }
+    if (payload.paymentMode === 'UPI' && deliveryPricing.allowUpi === false) {
+      triggerHaptic('error');
+      showToast('Is service area mein UPI available nahi hai. Dusra payment method choose karein.', 'danger');
+      return;
+    }
+    const delCharge = Number(deliveryPricing.deliveryFeePaise || 0) / 100;
     const activeHandling = handlingFee > 0 ? handlingFee : 0;
     const cleanTip = allowRiderTip
       ? Math.max(0, Math.min(500, Math.round(Number(payload.riderTip || 0))))
