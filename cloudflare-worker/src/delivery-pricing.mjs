@@ -134,7 +134,7 @@ export function resolveDeliveryPricing({
     allowCod: zone?.allowCod !== false,
     allowUpi: zone?.allowUpi !== false,
     etaText: String(zone?.etaText || ""),
-    feeSource: zone ? "SERVICE_AREA" : config.defaultFallbackCharge != null ? "OUTSIDE_ZONE_FALLBACK" : "CUSTOMIZER_GLOBAL",
+    feeSource: zone ? "SERVICE_AREA" : "OUTSIDE_ZONE_FALLBACK",
     zoneId: zone ? String(zone.id || "") : "",
     zoneName: zone ? String(zone.name || "") : "",
     areaCode: zone ? String(zone.areaCode || "") : "",
