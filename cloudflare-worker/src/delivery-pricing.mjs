@@ -107,10 +107,10 @@ export function resolveDeliveryPricing({
     };
   }
 
-  const feeRupees = Math.max(0, finiteNumber(
-    zone ? zone.deliveryCharge : config.defaultFallbackCharge,
-    zone ? globalDeliveryCharge : globalDeliveryCharge
-  ));
+  const fallbackFee = Math.max(0, finiteNumber(config.defaultFallbackCharge, 35));
+  const feeRupees = Math.max(0, zone
+    ? finiteNumber(zone.deliveryCharge, globalDeliveryCharge)
+    : fallbackFee);
   const freeAboveRupees = Math.max(0, finiteNumber(
     zone ? zone.freeDeliveryAbove : globalFreeDeliveryAbove,
     globalFreeDeliveryAbove
