@@ -208,7 +208,7 @@ export default function App() {
     };
   }, [customerProfile?.address, customerProfile?.lat, customerProfile?.lng, customerProfile?.locationLink]);
 
-  // Navigation & filter states
+  // Navigation & filters; native APK updater checks again whenever MainActivity resumes.
   const [activeTab, setActiveTab] = useState<TabKey>(() => {
     if (typeof window === 'undefined') return 'home';
     const urlTab = new URLSearchParams(window.location.search).get('tab');
