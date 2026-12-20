@@ -6,6 +6,7 @@ import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-c
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
+import { resolveDeliveryPricing } from "./delivery-pricing.mjs";
 import {
   getEffectiveStoreOpen,
   getStoreStatusOverrideExpiry,
@@ -3139,7 +3140,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ] = await Promise.all([
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ, deliveryAreaRows] = await Promise.all([
           env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
@@ -3187,6 +3188,15 @@ export default {
           const publicSettings=publicSettingsRow?.value_json ? JSON.parse(publicSettingsRow.value_json) : {};
           if (publicSettings && typeof publicSettings === "object" && !Array.isArray(publicSettings)) Object.assign(settings, publicSettings);
         } catch {}
+        const deliveryPricingConfig = { zones: [], restrictOrdersToSelectedAreas: false };
+        for (const row of deliveryAreaRows.results || []) {
+          try {
+            const value = JSON.parse(row.value_json || "{}");
+            if (row.path === "admin/serviceAreaConfig") Object.assign(deliveryPricingConfig, value);
+            else if (row.path.startsWith("admin/serviceAreas/")) deliveryPricingConfig.zones.push(value);
+          } catch {}
+        }
+        settings.deliveryPricingConfig = deliveryPricingConfig;
         // Hide stale Paytm enablement if secure merchant credentials are absent.
         if (!isPaytmConfigured(env)) settings.allowPaytmGateway = false;
         for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
@@ -3385,19 +3395,42 @@ export default {
             totalStoreDiscountPaise += group.storeDiscount;
           }
           actionStage = "checkout:load-settings";
-          const [settingRows, publicSettings]=await Promise.all([
+          const [settingRows, publicSettings, deliveryAreaRows]=await Promise.all([
             env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
-            getPublicSettings()
+            getPublicSettings(),
+            env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 200").all()
           ]);
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           Object.assign(settings, publicSettings);
+          const deliveryPricingConfig = { zones: [], restrictOrdersToSelectedAreas: false };
+          for (const row of deliveryAreaRows.results || []) {
+            try {
+              const value = JSON.parse(row.value_json || "{}");
+              if (row.path === "admin/serviceAreaConfig") Object.assign(deliveryPricingConfig, value);
+              else if (row.path.startsWith("admin/serviceAreas/")) deliveryPricingConfig.zones.push(value);
+            } catch {}
+          }
           actionStage = "checkout:calculate-total";
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
           const customerProfile=savedProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
-          const freeDeliveryThresholdPaise=Math.round(Number(settings.freeDeliveryAbove??299)*100);
-          const deliveryFee= (plusActive || subtotal>=freeDeliveryThresholdPaise)?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          const deliveryPricing = resolveDeliveryPricing({
+            config: deliveryPricingConfig,
+            lat: deliveryLatitude,
+            lng: deliveryLongitude,
+            address,
+            subtotalPaise: subtotal,
+            globalDeliveryCharge: settings.deliveryCharge ?? 25,
+            globalFreeDeliveryAbove: settings.freeDeliveryAbove ?? 299,
+            globalMinOrderAmount: settings.minOrderAmount ?? 0,
+            plusActive,
+            requireCoordinates: true,
+          });
+          if (!deliveryPricing.available) {
+            return response({success:false,code:deliveryPricing.code,message:deliveryPricing.message},403);
+          }
+          const deliveryFee = deliveryPricing.deliveryFeePaise;
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
           const tip=Math.round(Number(body.riderTip||0)*100);
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
@@ -3432,15 +3465,15 @@ export default {
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount-totalStoreDiscountPaise)*Math.max(0,Number(settings.cashbackPercent??5))/100);
           const expected=Number(body.expectedTotalPaise);
           if(Number.isFinite(expected)&&Math.abs(expected-total)>100) return response({success:false,message:"Cart total changed after server price verification. Refresh checkout before paying.",serverTotalPaise:total},409);
-          if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
-          if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
+          if(mode==="COD" && (settings.allowCod===false || deliveryPricing.allowCod===false)) return response({success:false,code:"DELIVERY_COD_DISABLED",message:deliveryPricing.allowCod===false?"Cash on Delivery is not available in this service area. Please choose UPI or Wallet.":"COD is disabled by Admin"},403);
+          if(mode==="UPI" && (settings.allowUpi===false || deliveryPricing.allowUpi===false)) return response({success:false,code:"DELIVERY_UPI_DISABLED",message:deliveryPricing.allowUpi===false?"UPI is not available in this service area. Please choose another payment method.":"UPI is disabled by Admin"},403);
           if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
           if(mode==="PAYTM" && (settings.allowPaytmGateway!==true || !isPaytmConfigured(env))) return response({success:false,message:"Paytm Gateway is disabled by Admin or merchant credentials are not configured."},403);
           if(mode==="FAMGATEWAY" && (settings.allowFamGateway!==true || !isFamGatewayConfigured(env))) return response({success:false,message:"FamGateway is disabled by Admin or its API key is not configured."},403);
           if(mode==="UPI"&&!/^\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
           const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
           if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
-          if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
+          if(subtotal<Math.round(Number(deliveryPricing.minOrderAmount||0)*100)) return response({success:false,code:"DELIVERY_MINIMUM_ORDER",message:"This service area requires a minimum order of ₹"+Number(deliveryPricing.minOrderAmount||0).toFixed(0)+"."},400);
           if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount??3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
           if(mode==="COD") {
             const [codRestrictionRow, codRiskRow] = await Promise.all([
@@ -3521,7 +3554,7 @@ export default {
             statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
               .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,deliveryLatitude,deliveryLongitude,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount+order.storeDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
-            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),lat:deliveryLatitude,lng:deliveryLongitude,deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),lat:deliveryLatitude,lng:deliveryLongitude,deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,deliveryPricing:{zoneId:deliveryPricing.zoneId,zoneName:deliveryPricing.zoneName,areaCode:deliveryPricing.areaCode,feeSource:deliveryPricing.feeSource,matchedBy:deliveryPricing.matchedBy,baseDeliveryFeePaise:deliveryPricing.baseDeliveryFeePaise,freeDeliveryThresholdPaise:deliveryPricing.freeDeliveryThresholdPaise},createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
