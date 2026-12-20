@@ -27,8 +27,8 @@ function extractPin(address) {
 
 function compareCandidates(a, b) {
   if (a.radiusMatched !== b.radiusMatched) return a.radiusMatched ? -1 : 1;
-  if (a.normalizedDistance !== b.normalizedDistance) return a.normalizedDistance - b.normalizedDistance;
   if (a.radiusKm !== b.radiusKm) return a.radiusKm - b.radiusKm;
+  if (a.normalizedDistance !== b.normalizedDistance) return a.normalizedDistance - b.normalizedDistance;
   const aPriority = PRIORITY_RANK[String(a.zone.priority || "STANDARD").toUpperCase()] ?? 9;
   const bPriority = PRIORITY_RANK[String(b.zone.priority || "STANDARD").toUpperCase()] ?? 9;
   if (aPriority !== bPriority) return aPriority - bPriority;
