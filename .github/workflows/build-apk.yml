@@ -16,6 +16,7 @@ on:
       - 'tsconfig.json'
       - 'metadata.json'
       - '.env.example'
+      - '.github/workflows/build-apk.yml'
   pull_request:
     branches:
       - main
@@ -196,8 +197,8 @@ jobs:
                           String notes = json.optString("releaseNotes", "");
                           boolean force = json.optBoolean("forceUpdate", false);
                           String message = "A new version (" + versionName + ") is available."
-                                  + (notes.isEmpty() ? "" : "\n\n" + notes)
-                                  + "\n\nDownload and install the update to continue using the latest app.";
+                                  + (notes.isEmpty() ? "" : "\\n\\n" + notes)
+                                  + "\\n\\nDownload and install the update to continue using the latest app.";
 
                           if (!PROMPT_PENDING.compareAndSet(false, true)) return;
                           lastPromptedVersion = latestCode;
@@ -232,6 +233,7 @@ jobs:
                   }, "ChutkiUpdateCheck").start();
               }
           }
+          JAVA
 
           cat > android/app/src/main/java/com/chutki/user/MainActivity.java <<'JAVA'
           package com.chutki.user;
