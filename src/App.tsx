@@ -636,6 +636,8 @@ export default function App() {
   const maintenanceMessage =
     settings.maintenanceMessage ||
     'Chutki is currently closed for maintenance. Opening soon!';
+  const maintenanceAccessGranted = settings.maintenanceAccessGranted === true;
+  const maintenanceLocked = maintenanceMode && isLoggedIn && !maintenanceAccessGranted;
 
   const categories = useMemo<CategoryDef[]>(() => {
     if (Array.isArray(settings.customCategories) && settings.customCategories.length > 0) {
@@ -1692,7 +1694,7 @@ export default function App() {
     locationLink?: string;
   }) => {
     if (isPlacingOrder || !activeUid) return;
-    if (maintenanceMode) {
+    if (maintenanceMode && !maintenanceAccessGranted) {
       triggerHaptic('error');
       showToast(`🚧 ${maintenanceMessage}`, 'danger');
       return;
@@ -2611,7 +2613,7 @@ export default function App() {
           <div id="announcement-ticker">{settings.announcementText}</div>
         )}
 
-        {maintenanceMode && (
+        {maintenanceMode && !maintenanceAccessGranted && (
           <div id="maintenance-banner">🚧 {maintenanceMessage}</div>
         )}
 
@@ -3374,6 +3376,47 @@ export default function App() {
           onSelectTargetTab={(tab) => switchNav(tab)}
         />
       </div>
+      {maintenanceLocked && (
+        <div
+          id="maintenance-access-gate"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="maintenance-access-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 100000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '24px',
+            background: 'rgba(3, 7, 18, 0.98)',
+            color: '#f8fafc',
+            textAlign: 'center',
+          }}
+        >
+          <div style={{ width: '100%', maxWidth: '420px' }}>
+            <div style={{ fontSize: '3rem', marginBottom: '12px' }}>🚧</div>
+            <h2 id="maintenance-access-title" style={{ fontSize: '1.35rem', fontWeight: 900, marginBottom: '10px' }}>
+              Chutki is under maintenance
+            </h2>
+            <p style={{ color: '#cbd5e1', fontSize: '0.9rem', lineHeight: 1.6, marginBottom: '22px' }}>
+              {maintenanceMessage}
+            </p>
+            <p style={{ color: '#94a3b8', fontSize: '0.78rem', marginBottom: '18px' }}>
+              Only customers approved by Admin can use the app while maintenance is active.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
+                Check Access Again
+              </button>
+              <button type="button" className="btn btn-outline" style={{ color: '#fff', borderColor: '#64748b' }} onClick={handleLogout}>
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
