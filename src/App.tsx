@@ -73,9 +73,9 @@ import {
 } from './utils/dataRetention';
 import { AuthScreen } from './components/AuthScreen';
 import { HomeTab } from './components/HomeTab';
-import { OrdersTab } from './components/OrdersTab';
-import { WalletTab } from './components/WalletTab';
-import { ProfileTab } from './components/ProfileTab';
+const OrdersTab = React.lazy(() => import('./components/OrdersTab').then((module) => ({ default: module.OrdersTab })));
+const WalletTab = React.lazy(() => import('./components/WalletTab').then((module) => ({ default: module.WalletTab })));
+const ProfileTab = React.lazy(() => import('./components/ProfileTab').then((module) => ({ default: module.ProfileTab })));
 import { ProductDetailModal, StoreMenuModal } from './components/CatalogModals';
 import {
   CancelOrderModal,
@@ -3222,6 +3222,7 @@ export default function App() {
         )}
 
         {activeTab === 'orders' && (
+          <React.Suspense fallback={<div role="status" aria-live="polite" className="tab-loading">Loading your orders…</div>}>
           <OrdersTab
             onCheckPaytmStatus={(gatewayOrderId) => {
               if (checkingPaytmOrderId) return;
@@ -3265,9 +3266,11 @@ export default function App() {
             }}
             onReorderOrder={handleReorderPastOrder}
           />
+          </React.Suspense>
         )}
 
         {activeTab === 'wallet' && (
+          <React.Suspense fallback={<div role="status" aria-live="polite" className="tab-loading">Loading your wallet…</div>}>
           <WalletTab
             walletBalance={Number(customerProfile?.walletBalance || 0)}
             totalCashbackEarned={Number(customerProfile?.totalCashbackEarned || 0)}
@@ -3318,9 +3321,11 @@ export default function App() {
               }
             }}
           />
+          </React.Suspense>
         )}
 
         {activeTab === 'profile' && (
+          <React.Suspense fallback={<div role="status" aria-live="polite" className="tab-loading">Loading your profile…</div>}>
           <ProfileTab
             profile={customerProfile || {}}
             userEmail={currentUser?.email || customerProfile?.email || ''}
@@ -3355,6 +3360,7 @@ export default function App() {
             onCancelAccountDelete={() => void handleCancelAccountDelete()}
             onRun30DayCleanup={handleRun30DayCleanup}
           />
+          </React.Suspense>
         )}
 
         {/* FLOATING CART BAR */}
