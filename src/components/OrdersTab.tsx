@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { DeliveryPartner, GroupedOrder, OrderRecord, Store } from '../types/bazar';
 import {
   buildOrderStatusTimeline,
@@ -46,6 +46,10 @@ interface OrdersTabProps {
   onReorderOrder: (order: OrderRecord) => void;
   onCallRider?: (group: GroupedOrder) => void;
   onMessageRider?: (group: GroupedOrder) => void;
+  onCheckPaytmStatus?: (gatewayOrderId: string) => void;
+  isCheckingPaytmStatus?: boolean;
+  onCheckFamGatewayStatus?: (gatewayOrderId: string) => void;
+  isCheckingFamGatewayStatus?: boolean;
 }
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
@@ -68,14 +72,48 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onReorderOrder,
   onCallRider,
   onMessageRider,
+  onCheckPaytmStatus,
+  isCheckingPaytmStatus = false,
+  onCheckFamGatewayStatus,
+  isCheckingFamGatewayStatus = false,
 }) => {
   const [orderFilter, setOrderFilter] = useState<OrderFilterSegment>('ACTIVE');
   const [pastSearchQuery, setPastSearchQuery] = useState<string>('');
+  const [activeStatusFilter, setActiveStatusFilter] = useState('ALL');
   const [openReceiptId, setOpenReceiptId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const safeGroupedOrders = (groupedOrders || []).filter((g) => g && g.groupKey);
   const activeGroups = getActiveOrderGroups(safeGroupedOrders);
+  const filteredActiveGroups = useMemo(() => {
+    const query = pastSearchQuery.trim().toLowerCase();
+    return activeGroups.filter((group) => {
+      const status = normalizeOrderStatus(deriveGroupOrderStatus(group).status);
+      if (activeStatusFilter !== 'ALL' && status !== activeStatusFilter) return false;
+      if (!query) return true;
+      const searchableValues = [
+        group.groupKey,
+        group.canonicalOrderId,
+        group.phone,
+        group.address,
+        group.deliveryOtp,
+        group.deliveryUid,
+        group.paymentMode,
+        ...group.orders.flatMap((order) => [
+          order.orderId,
+          order.restaurantId,
+          order.phone,
+          order.address,
+          order.transactionId,
+          order.paymentStatus,
+          order.status,
+          Object.values(order.items || {}).map((item) => item?.name || '').join(' '),
+        ]),
+        ...group.orders.map((order) => stores[order.restaurantId]?.name || ''),
+      ];
+      return searchableValues.some((value) => String(value || '').toLowerCase().includes(query));
+    });
+  }, [activeGroups, pastSearchQuery, activeStatusFilter, stores]);
   const deliveredOrders = getPastOrdersFromCache(cachedOrders || {}, 'DELIVERED');
   const cancelledOrders = getPastOrdersFromCache(cachedOrders || {}, 'CANCELLED');
   const basePastOrders =
@@ -113,6 +151,45 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         </h2>
       </div>
 
+      <div className="orders-search-controls" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+        <label htmlFor="customer-orders-search" className="sr-only">Search orders</label>
+        <input
+          id="customer-orders-search"
+          type="search"
+          className="form-input"
+          style={{ flex: '1 1 220px', minWidth: 0 }}
+          placeholder="Search order ID, Store, phone, item or address..."
+          value={pastSearchQuery}
+          onChange={(event) => setPastSearchQuery(event.currentTarget.value)}
+          aria-label="Search orders"
+        />
+        {orderFilter === 'ACTIVE' && (
+          <select
+            className="form-input"
+            style={{ flex: '0 1 190px', minWidth: 145 }}
+            value={activeStatusFilter}
+            onChange={(event) => setActiveStatusFilter(event.currentTarget.value)}
+            aria-label="Filter active orders by status"
+          >
+            <option value="ALL">All active statuses</option>
+            <option value="PLACED">Placed</option>
+            <option value="ACCEPTED">Accepted</option>
+            <option value="PREPARING">Preparing</option>
+            <option value="READY_FOR_PICKUP">Ready for pickup</option>
+            <option value="OUT_FOR_DELIVERY">Out for delivery</option>
+          </select>
+        )}
+        {(pastSearchQuery || activeStatusFilter !== 'ALL') && (
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => { setPastSearchQuery(''); setActiveStatusFilter('ALL'); }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
       <div
         className="orders-filter-bar"
         role="tablist"
@@ -127,6 +204,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           onClick={() => {
             if (orderFilter !== 'ACTIVE') triggerHaptic('tap');
             setOrderFilter('ACTIVE');
+            setActiveStatusFilter('ALL');
           }}
         >
           Active <span className="orders-filter-count">({activeGroups.length})</span>
@@ -159,12 +237,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
       {orderFilter === 'ACTIVE' ? (
         <div id="orders-container">
-          {activeGroups.length === 0 ? (
+          {filteredActiveGroups.length === 0 ? (
             <div className="orders-empty-card" data-testid="orders-empty-active">
               <p className="orders-empty-text">
-                {totalPastCount === 0
-                  ? 'No orders placed yet.'
-                  : 'No active orders right now.'}
+                {activeGroups.length === 0
+                  ? (totalPastCount === 0 ? 'No orders placed yet.' : 'No active orders right now.')
+                  : 'No active orders match the search or selected status.'}
               </p>
               {totalPastCount > 0 && (
                 <button
@@ -187,7 +265,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               )}
             </div>
           ) : (
-            activeGroups.map((group) => {
+            filteredActiveGroups.map((group) => {
               const isMultiStore = (group.orders || []).length > 1;
               const rider = group.deliveryUid
                 ? deliveryPartners[group.deliveryUid]
@@ -226,6 +304,22 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               });
 
               const safeGroupKey = String(group.groupKey || 'ORDER');
+              const isPaytmUnverified =
+                String(group.paymentMode || '').toUpperCase() === 'PAYTM' &&
+                (group.orders || []).some((order) =>
+                  !['VERIFIED', 'PAID'].includes(String(order.paymentStatus || '').toUpperCase())
+                );
+              const paytmGatewayOrderId = (group.orders || [])
+                .map((order) => String(order.transactionId || ''))
+                .find((value) => value.length > 0) || '';
+              const isFamGatewayUnverified =
+                String(group.paymentMode || '').toUpperCase() === 'FAMGATEWAY' &&
+                (group.orders || []).some((order) =>
+                  !['VERIFIED', 'PAID'].includes(String(order.paymentStatus || '').toUpperCase())
+                );
+              const famGatewayOrderId = (group.orders || [])
+                .map((order) => String(order.transactionId || ''))
+                .find((value) => value.length > 0) || '';
 
               return (
                 <div key={safeGroupKey} className="order-card">
@@ -439,6 +533,37 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       ₹{Number(group.totalAmount || 0).toFixed(0)}
                     </span>
                   </div>
+
+                  {isPaytmUnverified && paytmGatewayOrderId && onCheckPaytmStatus && (
+                    <div style={{ margin: '8px 0' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={isCheckingPaytmStatus}
+                        onClick={() => onCheckPaytmStatus(paytmGatewayOrderId)}
+                      >
+                        {isCheckingPaytmStatus ? 'Checking Paytm…' : '🔄 Check Paytm Payment Status'}
+                      </button>
+                      <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#64748b' }}>
+                        Order remains pending until Paytm confirms the payment.
+                      </div>
+                    </div>
+                  )}
+                  {isFamGatewayUnverified && famGatewayOrderId && onCheckFamGatewayStatus && (
+                    <div style={{ margin: '8px 0' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={isCheckingFamGatewayStatus}
+                        onClick={() => onCheckFamGatewayStatus(famGatewayOrderId)}
+                      >
+                        {isCheckingFamGatewayStatus ? 'Checking FamGateway…' : '🔄 Check FamPay UPI Status'}
+                      </button>
+                      <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#64748b' }}>
+                        Order remains pending until Chutki verifies the bank credit with FamGateway.
+                      </div>
+                    </div>
+                  )}
 
                   <div className="order-receipt-toggle-row">
                     <button
