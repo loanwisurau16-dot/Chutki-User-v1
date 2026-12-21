@@ -303,6 +303,8 @@ export interface AdminSettings {
   allowVoiceSearch?: boolean;
   maintenanceMode?: boolean;
   maintenanceMessage?: string;
+  /** Per-session access decision returned by Worker; private customer allow-list is never exposed. */
+  maintenanceAccessGranted?: boolean;
   announcementActive?: boolean;
   announcementText?: string;
   customCategories?: CategoryDef[];
