@@ -3008,6 +3008,10 @@ export default {
       if (authResult.error) return authResult.error;
       const roleError = checkRole(authResult.user, ["customer"]);
       if (roleError) return roleError;
+      const maintenanceState = await getCustomerMaintenanceState(env, authResult.user.id);
+      if (maintenanceState.maintenanceMode && !maintenanceState.maintenanceAccessGranted) {
+        return response({success:false,code:"MAINTENANCE_MODE",message:maintenanceState.maintenanceMessage},503);
+      }
       const uid = authResult.user.id;
       try {
         const [codRow, profileRow, riskRow, settingRows, publicSettingsRow] = await Promise.all([
@@ -3086,6 +3090,10 @@ export default {
       if (authResult.error) return authResult.error;
       const roleError = checkRole(authResult.user, ["customer"]);
       if (roleError) return roleError;
+      const maintenanceState = await getCustomerMaintenanceState(env, authResult.user.id);
+      if (maintenanceState.maintenanceMode && !maintenanceState.maintenanceAccessGranted) {
+        return response({success:false,code:"MAINTENANCE_MODE",message:maintenanceState.maintenanceMessage},503);
+      }
       const uid = authResult.user.id;
       try {
         const result = await env.DB.prepare(`
@@ -3254,6 +3262,17 @@ export default {
         if (!isPaytmConfigured(env)) settings.allowPaytmGateway = false;
         for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
         for (const f of feedbackQ.results||[]) { try { const item=JSON.parse(f.value_json); if(item.uid===uid) feedbacks[item.id||f.path.split("/").pop()]=item; } catch {} }
+        if (settings.maintenanceMode === true && !settings.maintenanceAccessGranted) {
+          // Unapproved customers receive only the minimal payload needed to show
+          // the maintenance screen; do not ship catalog, orders or wallet data.
+          return response({
+            success:true,
+            user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
+            profile:{name:user.name,email:user.email,phone:user.phone||"",walletBalance:0,blocked:user.status==="blocked"},
+            stores:{},menus:{},orders:{},walletTransactions:{},settings,
+            deliveryPartners:{},feedbacks:{}
+          });
+        }
         return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
           profile:{...profile,name:user.name,email:user.email,phone:user.phone||profile.phone||"",walletBalance:Number(wallet?.balance_paise||0)/100,blocked:user.status==="blocked",restrictionReason:user.restriction_reason||"",restrictionNote:user.restriction_note||"",restrictionExpiresAt:user.restriction_expires_at||null,lat:user.current_latitude??profile.lat??null,lng:user.current_longitude??profile.lng??null},
           stores,menus,orders,walletTransactions,settings,deliveryPartners,feedbacks});
