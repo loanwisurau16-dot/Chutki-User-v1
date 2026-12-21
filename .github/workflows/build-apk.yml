@@ -589,23 +589,38 @@ jobs:
             sed -i 's|</resources>|    <string name="server_client_id">396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com</string>\n</resources>|' android/app/src/main/res/values/strings.xml
           fi
 
-      - name: Restore persistent Customer signing key (Gradle user home)
-        uses: actions/cache@v4
-        with:
-          # Android Gradle Plugin resolves the debug keystore under this exact path
-          # on the GitHub runner. Caching ~/.android alone does NOT persist the key.
-          # Keep this v2 cache key stable across all Customer APK releases.
-          path: ~/.config/.android/debug.keystore
-          key: chutki-customer-debug-signing-v2
-
-      - name: Create Customer signing key only on first build (Gradle path)
+      - name: Configure permanent Chutki signing key
+        if: github.event_name != 'pull_request'
+        env:
+          CHUTKI_RELEASE_KEYSTORE_BASE64: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_BASE64 }}
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
         run: |
-          mkdir -p ~/.config/.android
-          if [ ! -f ~/.config/.android/debug.keystore ]; then
-            keytool -genkeypair -v -keystore ~/.config/.android/debug.keystore -storepass android -alias AndroidDebugKey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Chutki Customer Debug,O=Chutki,C=IN"
+          set -euo pipefail
+          if [ -z "$CHUTKI_RELEASE_KEYSTORE_BASE64" ] || [ -z "$CHUTKI_RELEASE_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add CHUTKI_RELEASE_KEYSTORE_BASE64 and CHUTKI_RELEASE_KEYSTORE_PASSWORD to this repository's Actions secrets."
+            exit 1
           fi
-          echo "Customer Gradle signing certificate:"
-          keytool -list -v -keystore ~/.config/.android/debug.keystore -storepass android -alias AndroidDebugKey | grep -E "SHA1:|SHA256:"
+
+          mkdir -p android/app/signing
+          printf '%s' "$CHUTKI_RELEASE_KEYSTORE_BASE64" | base64 --decode > android/app/signing/chutki-release.jks
+          chmod 600 android/app/signing/chutki-release.jks
+          keytool -list -v -keystore android/app/signing/chutki-release.jks \
+            -storepass "$CHUTKI_RELEASE_KEYSTORE_PASSWORD" -alias chutki-release | grep -E "SHA1:|SHA256:"
+
+          cat <<'EOF' >> android/app/build.gradle
+
+          // Stable Chutki signing identity. Never generate a new signing key during CI.
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file("signing/chutki-release.jks")
+                      storePassword System.getenv("CHUTKI_RELEASE_KEYSTORE_PASSWORD")
+                      keyAlias "chutki-release"
+                      keyPassword System.getenv("CHUTKI_RELEASE_KEYSTORE_PASSWORD")
+                  }
+              }
+          }
+          EOF
 
       - name: Grant Execute Permission to Gradle
         run: |
@@ -614,12 +629,16 @@ jobs:
       - name: Build Debug APK with Gradle
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx2560m -Dfile.encoding=UTF-8"
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew assembleDebug -x lint -x test --no-daemon
 
       - name: Verify Customer APK package, version and signing identity
+        if: github.event_name != 'pull_request'
         shell: bash
+        env:
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           SDK_ROOT=""
@@ -631,7 +650,7 @@ jobs:
           AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -x "$APKSIGNER" && test -x "$AAPT"
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          KEY_DER_SHA256="$(keytool -exportcert -keystore "$HOME/.config/.android/debug.keystore" -storepass android -alias AndroidDebugKey | sha256sum | awk '{print tolower($1)}')"
+          KEY_DER_SHA256="$(keytool -exportcert -keystore android/app/signing/chutki-release.jks -storepass "$CHUTKI_RELEASE_KEYSTORE_PASSWORD" -alias chutki-release | sha256sum | awk '{print tolower($1)}')"
           APK_CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
           APK_SHA256="$(printf '%s\n' "$APK_CERTS" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {gsub(/:/,"",$NF); print tolower($NF); exit}')"
           echo "Customer key certificate SHA-256: $KEY_DER_SHA256"
@@ -641,7 +660,7 @@ jobs:
             printf '%s\n' "$APK_CERTS"
             exit 1
           fi
-          test "$KEY_DER_SHA256" = "$APK_SHA256" || { echo "Customer APK signing certificate does not match persistent key"; exit 1; }
+          test "$KEY_DER_SHA256" = "$APK_SHA256" || { echo "Customer APK signing certificate does not match saved Chutki key"; exit 1; }
           BADGING="$("$AAPT" dump badging "$APK" | sed -n '1p')"
           echo "$BADGING"
           echo "$BADGING" | grep -F "name='com.chutki.user'" >/dev/null
