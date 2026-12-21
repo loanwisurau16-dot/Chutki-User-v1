@@ -50,9 +50,13 @@ test('Orders tab uses adaptive fast foreground polling without catalog reloads',
   assert.ok(app.includes('hasActiveCustomerOrders') && app.includes("status !== 'DELIVERED' && status !== 'CANCELLED'"), 'polling cadence must slow down only when all cached orders are terminal');
 });
 
-test('local checkout and cancellation force an immediate order refresh, including stale cancellation conflicts', () => {
-  const occurrences = app.match(/await refreshCustomerOrders\(true\);/g) || [];
-  assert.equal(occurrences.length, 3, 'checkout, successful cancellation and rejected stale cancellation must each force a refresh');
+test('local checkout, gateway status and cancellation force an immediate order refresh, including stale cancellation conflicts', () => {
+  const occurrences = app.match(/await refreshCustomerOrders\\(true\\);/g) || [];
+  assert.ok(occurrences.length >= 3, 'checkout and cancellation must force refresh; server-verified gateway status checks may add more');
+  const checkoutStart = app.indexOf('const handlePlaceOrder');
+  const checkoutEnd = app.indexOf('// Wallet Deposit / Withdraw', checkoutStart);
+  assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart, 'customer checkout handler must exist');
+  assert.ok(app.slice(checkoutStart, checkoutEnd).includes('await refreshCustomerOrders(true);'), 'successful checkout must refresh the authoritative D1 order snapshot');
   const cancelStart = app.indexOf('const handleConfirmCancelOrder');
   const cancelEnd = app.indexOf('const handleLogout', cancelStart);
   assert.ok(cancelStart >= 0 && cancelEnd > cancelStart, 'customer cancellation handler must exist');
@@ -60,5 +64,5 @@ test('local checkout and cancellation force an immediate order refresh, includin
   assert.ok(cancelHandler.includes('getCancellableOrdersForGroup(targetGroup)'), 'cancel only Store orders still eligible for cancellation');
   assert.ok(cancelHandler.includes('await refreshCustomerOrders(true);'), 'a rejected cancellation must refresh the authoritative D1 order snapshot');
   assert.ok(cancelHandler.includes('setCancelGroupKey(null);'), 'a rejected cancellation must dismiss the stale confirmation sheet');
-  assert.ok(app.includes('if (!ordersHydratedRef.current) {\n          setCachedOrders(snapshot.orders'), 'bootstrap should only seed the initial order snapshot');
+  assert.ok(app.includes('if (!ordersHydratedRef.current) {\\n          setCachedOrders(snapshot.orders'), 'bootstrap should only seed the initial order snapshot');
 });
