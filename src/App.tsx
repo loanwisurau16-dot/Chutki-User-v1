@@ -92,6 +92,82 @@ import {
   OfflineIndicator,
 } from './components/PWAControls';
 
+type PaytmCheckoutInit = {
+  groupId: string;
+  gatewayOrderId: string;
+  txnToken: string;
+  tokenType: 'TXN_TOKEN';
+  amount: string;
+  mid: string;
+  pgDomain: string;
+};
+
+type FamGatewayCheckoutInit = {
+  groupId: string;
+  gatewayOrderId: string;
+  checkoutUrl: string;
+  qrUrl: string;
+  upiIntent: string;
+  payableAmount: string;
+  amountPaise: number;
+  expiresAt?: string;
+  expiresAtMs?: number;
+  status?: string;
+};
+
+type PaytmCheckoutConfig = {
+  root: string;
+  flow: 'DEFAULT';
+  data: { orderId: string; token: string; tokenType: 'TXN_TOKEN'; amount: string };
+  merchant: { redirect: boolean };
+  handler: {
+    notifyMerchant: (eventName: string, data?: unknown) => void;
+    transactionStatus: (data: Record<string, unknown>) => void;
+  };
+};
+
+declare global {
+  interface Window {
+    Paytm?: {
+      CheckoutJS: {
+        init: (config: PaytmCheckoutConfig) => Promise<void>;
+        invoke: () => void;
+        close: () => void;
+      };
+    };
+  }
+}
+
+let paytmCheckoutScriptPromise: Promise<void> | null = null;
+
+function loadPaytmCheckoutScript(pgDomain: string, mid: string): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('Paytm checkout requires a browser.'));
+  if (window.Paytm?.CheckoutJS) return Promise.resolve();
+  if (paytmCheckoutScriptPromise) return paytmCheckoutScriptPromise;
+
+  paytmCheckoutScriptPromise = new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.async = true;
+    script.type = 'application/javascript';
+    script.src = `${pgDomain.replace(/\/+$/, '')}/merchantpgpui/checkoutjs/merchants/${encodeURIComponent(mid)}.js`;
+    script.onload = () => {
+      if (window.Paytm?.CheckoutJS) resolve();
+      else {
+        paytmCheckoutScriptPromise = null;
+        reject(new Error('Paytm CheckoutJS did not initialise.'));
+      }
+    };
+    script.onerror = () => {
+      paytmCheckoutScriptPromise = null;
+      reject(new Error('Could not load Paytm CheckoutJS. Check network and try again.'));
+    };
+    // Do not set crossOrigin; Paytm's merchant CDN may not return CORS headers.
+    document.head.appendChild(script);
+  });
+  return paytmCheckoutScriptPromise;
+}
+
+
 interface ToastItem {
   id: number;
   msg: string;
@@ -302,6 +378,9 @@ export default function App() {
   const [isDetectingHomeGps, setIsDetectingHomeGps] = useState(false);
   const [isLiveGpsTracking, setIsLiveGpsTracking] = useState(false);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [checkingPaytmOrderId, setCheckingPaytmOrderId] = useState<string | null>(null);
+  const [checkingFamGatewayOrderId, setCheckingFamGatewayOrderId] = useState<string | null>(null);
+  const [famGatewayCheckout, setFamGatewayCheckout] = useState<FamGatewayCheckoutInit | null>(null);
   const [isActivatingPlus, setIsActivatingPlus] = useState(false);
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
 
@@ -609,6 +688,8 @@ export default function App() {
 
   const allowCod = settings.allowCod !== false;
   const allowUpi = settings.allowUpi !== false;
+  const allowPaytmGateway = settings.allowPaytmGateway === true;
+  const allowFamGateway = settings.allowFamGateway === true;
   // Card gateway is intentionally disabled; checkout supports UPI, COD and Wallet only.
   const allowCardPayment = false;
   const allowWalletPayment = settings.allowWalletPayment !== false;
@@ -1675,10 +1756,34 @@ export default function App() {
   };
 
   // Place Order
+  const checkFamGatewayPaymentStatus = async (gatewayOrderId: string) => {
+    if (!gatewayOrderId || checkingFamGatewayOrderId) return;
+    setCheckingFamGatewayOrderId(gatewayOrderId);
+    try {
+      const result = await customerAction('famgateway_verify', { gatewayOrderId });
+      const status = String(result.status || 'PENDING').toUpperCase();
+      if (status === 'TXN_SUCCESS') {
+        showToast('✅ FamGateway payment verified by Chutki server.', 'success');
+        setFamGatewayCheckout((prev) => prev && prev.gatewayOrderId === gatewayOrderId ? { ...prev, status: 'verified' } : prev);
+      } else if (status === 'AMOUNT_MISMATCH' || status === 'UTR_CONFLICT') {
+        showToast('FamGateway reference or amount mismatch. Order is not marked paid; contact support.', 'danger');
+      } else if (status === 'EXPIRED' || status === 'TXN_FAILURE') {
+        showToast('FamGateway payment session expired or failed. Order is not marked paid.', 'danger');
+      } else {
+        showToast('FamGateway payment is still pending server confirmation. Do not pay twice.', 'info');
+      }
+      await refreshCustomerOrders(true);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not verify FamGateway payment status.', 'danger');
+    } finally {
+      setCheckingFamGatewayOrderId(null);
+    }
+  };
+
   const handlePlaceOrder = async (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET';
+    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
@@ -1767,6 +1872,8 @@ export default function App() {
     const paymentDisabled =
       (payload.paymentMode === 'COD' && !allowCod) ||
       (payload.paymentMode === 'UPI' && !allowUpi) ||
+      (payload.paymentMode === 'PAYTM' && !allowPaytmGateway) ||
+      (payload.paymentMode === 'FAMGATEWAY' && !allowFamGateway) ||
       (payload.paymentMode === 'CARD' && !allowCardPayment) ||
       (payload.paymentMode === 'WALLET' && !allowWalletPayment);
     if (paymentDisabled) {
@@ -2057,6 +2164,103 @@ export default function App() {
         couponCode: effectiveCouponCode,
         expectedTotalPaise: Math.round(netPayableTotal * 100),
       });
+      if (payload.paymentMode === 'PAYTM') {
+        // Orders are created as pending first; Paytm status must be verified by
+        // the Worker before any order is marked paid.
+        try {
+          const payment = await customerAction('paytm_init', {
+            groupId: String(checkout.groupId || ''),
+          }) as unknown as PaytmCheckoutInit;
+          if (!payment.gatewayOrderId || !payment.txnToken || !payment.mid || !payment.pgDomain) {
+            throw new Error('Paytm did not return a complete checkout session.');
+          }
+          await loadPaytmCheckoutScript(payment.pgDomain, payment.mid);
+          const paytmCheckout = window.Paytm?.CheckoutJS;
+          if (!paytmCheckout) throw new Error('Paytm CheckoutJS is unavailable.');
+
+          let verificationInFlight = false;
+          const verifyPaytmOnServer = () => {
+            if (verificationInFlight) return;
+            verificationInFlight = true;
+            void customerAction('paytm_verify', { gatewayOrderId: payment.gatewayOrderId })
+              .then(async (result) => {
+                const status = String(result.status || 'PENDING').toUpperCase();
+                if (status === 'TXN_SUCCESS') {
+                  showToast('✅ Paytm payment verified by Chutki server.', 'success');
+                } else if (status === 'TXN_FAILURE') {
+                  showToast('Paytm payment failed. Order is not marked paid.', 'danger');
+                } else if (status === 'AMOUNT_MISMATCH') {
+                  showToast('Payment amount mismatch. Contact Chutki support; do not retry payment.', 'danger');
+                } else {
+                  showToast('Paytm payment is pending server confirmation. Do not pay again yet.', 'info');
+                }
+                await refreshCustomerOrders(true);
+              })
+              .catch((error: unknown) => {
+                showToast(
+                  error instanceof Error ? `Payment status check failed: ${error.message}` : 'Payment status is still pending.',
+                  'info'
+                );
+              })
+              .finally(() => { verificationInFlight = false; });
+          };
+
+          const config: PaytmCheckoutConfig = {
+            root: '',
+            flow: 'DEFAULT',
+            data: {
+              orderId: payment.gatewayOrderId,
+              token: payment.txnToken,
+              tokenType: 'TXN_TOKEN',
+              amount: payment.amount,
+            },
+            merchant: { redirect: true },
+            handler: {
+              notifyMerchant: (eventName) => {
+                if (eventName === 'APP_CLOSED' || eventName === 'SESSION_EXPIRED' || eventName === 'CHECK_ORDER_STATUS') {
+                  verifyPaytmOnServer();
+                }
+              },
+              transactionStatus: () => {
+                try { window.Paytm?.CheckoutJS.close(); } catch { /* checkout may already be closed */ }
+                verifyPaytmOnServer();
+              },
+            },
+          };
+          await paytmCheckout.init(config);
+          paytmCheckout.invoke();
+        } catch (paymentError) {
+          // The order batch already exists and remains pending. Avoid creating a
+          // second order or showing a false paid/success message.
+          const message = paymentError instanceof Error ? paymentError.message : 'Paytm checkout could not open.';
+          showToast(`Order created but Paytm did not start: ${message}. Check Orders before retrying.`, 'danger');
+        }
+      }
+      if (payload.paymentMode === 'FAMGATEWAY') {
+        // Payment is created after the order exists. Only Worker-side verification
+        // can change payment_status to verified.
+        try {
+          const payment = await customerAction('famgateway_init', {
+            groupId: String(checkout.groupId || ''),
+          }) as unknown as FamGatewayCheckoutInit;
+          const safeCheckoutUrl = new URL(String(payment.checkoutUrl || ''));
+          const safeQrUrl = new URL(String(payment.qrUrl || ''));
+          if (!payment.gatewayOrderId ||
+              safeCheckoutUrl.protocol !== 'https:' ||
+              !['famgateway.in', 'www.famgateway.in'].includes(safeCheckoutUrl.hostname) ||
+              safeCheckoutUrl.pathname !== '/pay.php' ||
+              safeQrUrl.protocol !== 'https:' ||
+              !['famgateway.in', 'www.famgateway.in'].includes(safeQrUrl.hostname) ||
+              safeQrUrl.pathname !== '/api/qr-image.php') {
+            throw new Error('FamGateway did not return a valid secure checkout session.');
+          }
+          setFamGatewayCheckout(payment);
+        } catch (paymentError) {
+          const message = paymentError instanceof Error ? paymentError.message : 'FamGateway checkout could not start.';
+          showToast(`Order created but FamGateway did not start: ${message}. Check Orders before retrying.`, 'danger');
+        }
+      }
+
       if (payload.paymentMode === 'UPI') recordUsedUtr(utr);
       try { localStorage.removeItem(CHECKOUT_ATTEMPT_STORAGE_KEY); } catch {}
       setCartItems([]);
@@ -2065,8 +2269,14 @@ export default function App() {
       switchNav('orders');
       await refreshCustomerOrders(true);
       triggerHaptic('success');
-      const serverCashback = Number(checkout.cashbackPaise || 0) / 100;
-      if (serverCashback > 0) {
+      const serverCashback = payload.paymentMode === 'PAYTM' || payload.paymentMode === 'FAMGATEWAY'
+        ? 0
+        : Number(checkout.cashbackPaise || 0) / 100;
+      if (payload.paymentMode === 'PAYTM') {
+        showToast('Paytm checkout started. Chutki will confirm payment from Paytm server; order stays pending until verified.', 'info');
+      } else if (payload.paymentMode === 'FAMGATEWAY') {
+        showToast('FamGateway payment session created. Complete the UPI payment; order stays pending until verified.', 'info');
+      } else if (serverCashback > 0) {
         showToast(`🎉 Order placed! ₹${serverCashback} cashback credited to Wallet.`, 'success');
       } else {
         showToast('Order placed successfully. Order details are syncing from Cloudflare.', 'success');
@@ -3013,6 +3223,24 @@ export default function App() {
 
         {activeTab === 'orders' && (
           <OrdersTab
+            onCheckPaytmStatus={(gatewayOrderId) => {
+              if (checkingPaytmOrderId) return;
+              setCheckingPaytmOrderId(gatewayOrderId);
+              void customerAction('paytm_verify', { gatewayOrderId })
+                .then(async (result) => {
+                  const status = String(result.status || 'PENDING').toUpperCase();
+                  if (status === 'TXN_SUCCESS') showToast('✅ Paytm payment verified by server.', 'success');
+                  else if (status === 'TXN_FAILURE') showToast('Paytm payment failed. Order is not marked paid.', 'danger');
+                  else if (status === 'AMOUNT_MISMATCH') showToast('Paytm amount mismatch. Contact support; do not retry.', 'danger');
+                  else showToast('Paytm still reports pending. Check again later; do not pay twice.', 'info');
+                  await refreshCustomerOrders(true);
+                })
+                .catch((error) => showToast(error instanceof Error ? error.message : 'Could not check Paytm payment status.', 'danger'))
+                .finally(() => setCheckingPaytmOrderId(null));
+            }}
+            isCheckingPaytmStatus={checkingPaytmOrderId !== null}
+            onCheckFamGatewayStatus={(gatewayOrderId) => void checkFamGatewayPaymentStatus(gatewayOrderId)}
+            isCheckingFamGatewayStatus={checkingFamGatewayOrderId !== null}
             groupedOrders={groupedOrders}
             cachedOrders={cachedOrders}
             stores={stores}
@@ -3270,6 +3498,8 @@ export default function App() {
           customDeliverySlots={customDeliverySlots}
           allowCod={allowCod}
           allowUpi={allowUpi}
+          allowPaytmGateway={allowPaytmGateway}
+          allowFamGateway={allowFamGateway}
           allowCardPayment={allowCardPayment}
           allowWalletPayment={allowWalletPayment}
           allowCoupons={allowCoupons}
@@ -3292,6 +3522,98 @@ export default function App() {
           onPlaceOrder={(p) => void handlePlaceOrder(p)}
           showToast={showToast}
         />
+
+        {famGatewayCheckout && (
+          <div
+            role="presentation"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 2200,
+              background: 'rgba(15,23,42,0.72)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="famgateway-checkout-title"
+              style={{
+                width: '100%',
+                maxWidth: '420px',
+                maxHeight: '90vh',
+                overflowY: 'auto',
+                background: '#fff',
+                color: '#0f172a',
+                borderRadius: '18px',
+                padding: '20px',
+                boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
+                textAlign: 'center',
+              }}
+            >
+              <h3 id="famgateway-checkout-title" style={{ margin: '0 0 6px', fontWeight: 900 }}>
+                Complete FamPay UPI Payment
+              </h3>
+              <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '0 0 12px' }}>
+                Pay the exact amount shown. Do not close this Chutki screen until you have returned from checkout.
+              </p>
+              <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#15803d', marginBottom: '12px' }}>
+                ₹{Number(famGatewayCheckout.payableAmount || 0).toFixed(2)}
+              </div>
+              {famGatewayCheckout.qrUrl && (
+                <img
+                  src={famGatewayCheckout.qrUrl}
+                  alt="FamGateway dynamic UPI QR code"
+                  style={{ width: 'min(72vw, 240px)', height: 'auto', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '8px' }}
+                />
+              )}
+              {famGatewayCheckout.expiresAt && (
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: '8px 0' }}>
+                  QR session expires: {famGatewayCheckout.expiresAt}
+                </p>
+              )}
+              <a
+                href={famGatewayCheckout.checkoutUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary"
+                style={{ display: 'block', width: '100%', marginTop: '12px' }}
+              >
+                Open Secure FamGateway Checkout
+              </a>
+              <a
+                href={famGatewayCheckout.upiIntent}
+                className="btn btn-outline"
+                style={{ display: 'block', width: '100%', marginTop: '8px' }}
+              >
+                Open UPI App
+              </a>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ width: '100%', marginTop: '12px' }}
+                disabled={checkingFamGatewayOrderId !== null}
+                onClick={() => void checkFamGatewayPaymentStatus(famGatewayCheckout.gatewayOrderId)}
+              >
+                {checkingFamGatewayOrderId === famGatewayCheckout.gatewayOrderId ? 'Verifying with server…' : 'Check Payment Status'}
+              </button>
+              <p style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '9px' }}>
+                Chutki confirms payment directly with FamGateway. A pending payment is never shown as paid.
+              </p>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ width: '100%', marginTop: '4px' }}
+                onClick={() => setFamGatewayCheckout(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
 
         <WalletDepositModal
           isOpen={isDepositOpen}
