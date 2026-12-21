@@ -688,8 +688,8 @@ export default function App() {
 
   const allowCod = settings.allowCod !== false;
   const allowUpi = settings.allowUpi !== false;
-  const allowPaytmGateway = settings.allowPaytmGateway === true;
-  const allowFamGateway = settings.allowFamGateway === true;
+  const allowPaytmGateway = allowUpi && settings.allowPaytmGateway === true;
+  const allowFamGateway = allowUpi && settings.allowFamGateway === true;
   // Card gateway is intentionally disabled; checkout supports UPI, COD and Wallet only.
   const allowCardPayment = false;
   const allowWalletPayment = settings.allowWalletPayment !== false;
@@ -2010,9 +2010,9 @@ export default function App() {
       showToast('Is service area mein Cash on Delivery available nahi hai. UPI ya Wallet choose karein.', 'danger');
       return;
     }
-    if (payload.paymentMode === 'UPI' && deliveryPricing.allowUpi === false) {
+    if ((payload.paymentMode === 'UPI' || payload.paymentMode === 'PAYTM' || payload.paymentMode === 'FAMGATEWAY') && deliveryPricing.allowUpi === false) {
       triggerHaptic('error');
-      showToast('Is service area mein UPI available nahi hai. Dusra payment method choose karein.', 'danger');
+      showToast('Is service area mein UPI payment available nahi hai. Dusra payment method choose karein.', 'danger');
       return;
     }
     const delCharge = Number(deliveryPricing.deliveryFeePaise || 0) / 100;
