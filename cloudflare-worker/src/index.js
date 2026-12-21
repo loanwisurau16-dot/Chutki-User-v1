@@ -14,6 +14,7 @@ import {
   parseStoreOperatingHours
 } from "./store-schedule.mjs";
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
+import { isMaintenanceCustomerAllowed } from "./maintenance-access.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -1159,6 +1160,45 @@ function response(data, status = 200) {
     status,
     headers: responseHeaders
   });
+}
+
+async function getCustomerMaintenanceAccess(env, uid) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1"
+    ).first();
+    const adminSettings = row?.value_json ? JSON.parse(row.value_json) : {};
+    return isMaintenanceCustomerAllowed(adminSettings.maintenanceAllowedCustomerIds, uid);
+  } catch (error) {
+    console.warn("CUSTOMER_MAINTENANCE_ACCESS_READ_FAILED", String(error?.message || error).slice(0, 120));
+    return false;
+  }
+}
+
+async function getCustomerMaintenanceState(env, uid) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1"
+    ).first();
+    const publicSettings = row?.value_json ? JSON.parse(row.value_json) : {};
+    const maintenanceMode = publicSettings?.maintenanceMode === true;
+    const maintenanceAccessGranted = maintenanceMode
+      ? await getCustomerMaintenanceAccess(env, uid)
+      : false;
+    return {
+      maintenanceMode,
+      maintenanceAccessGranted,
+      maintenanceMessage: String(publicSettings?.maintenanceMessage || "Chutki is currently closed for scheduled maintenance.").slice(0, 300)
+    };
+  } catch (error) {
+    console.error("CUSTOMER_MAINTENANCE_STATE_READ_FAILED", String(error?.message || error).slice(0, 120));
+    // Fail closed if the maintenance gate cannot be read reliably.
+    return {
+      maintenanceMode: true,
+      maintenanceAccessGranted: false,
+      maintenanceMessage: "Chutki maintenance status is temporarily unavailable. Please try again shortly."
+    };
+  }
 }
 
 function adminD1ReadFailure(error, fallbackMessage, operation) {
@@ -3140,7 +3180,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ, deliveryAreaRows] = await Promise.all([
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ, storeProfileSettingsQ, deliveryAreaRows, privateAdminSettingsRow] = await Promise.all([
           env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
@@ -3155,7 +3195,8 @@ export default {
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_feedbacks_updated WHERE path GLOB 'feedbacks/*' ORDER BY updated_at DESC LIMIT 300").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_order_meta_updated WHERE path GLOB 'order_meta/*' ORDER BY updated_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents INDEXED BY idx_admin_docs_store_profile_settings_updated WHERE path GLOB 'store/*/profile_settings' ORDER BY updated_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 200").all()
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 200").all(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first()
         ]);
         if (!user) return response({success:false,message:"Customer account not found"},404);
         const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
@@ -3197,6 +3238,18 @@ export default {
           } catch {}
         }
         settings.deliveryPricingConfig = deliveryPricingConfig;
+        // Only return the current user's maintenance access result; never expose
+        // the private Admin allow-list to the Customer App.
+        let privateAdminSettings = {};
+        try {
+          privateAdminSettings = privateAdminSettingsRow?.value_json
+            ? JSON.parse(privateAdminSettingsRow.value_json)
+            : {};
+        } catch {}
+        settings.maintenanceAccessGranted = isMaintenanceCustomerAllowed(
+          privateAdminSettings.maintenanceAllowedCustomerIds,
+          uid
+        );
         // Hide stale Paytm enablement if secure merchant credentials are absent.
         if (!isPaytmConfigured(env)) settings.allowPaytmGateway = false;
         for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
@@ -3212,8 +3265,13 @@ export default {
       if (authResult.error) return authResult.error;
       const roleError = checkRole(authResult.user, ["customer"]);
       if (roleError) return roleError;
+      const uid = authResult.user.id;
+      const maintenanceState = await getCustomerMaintenanceState(env, uid);
+      if (maintenanceState.maintenanceMode && !maintenanceState.maintenanceAccessGranted) {
+        return response({success:false,code:"MAINTENANCE_MODE",message:maintenanceState.maintenanceMessage},503);
+      }
       try {
-        const body=await request.json(), uid=authResult.user.id, now=new Date().toISOString();
+        const body=await request.json(), now=new Date().toISOString();
         const allowed=["name","phone","address","lat","lng","locationLink","favorites","favoriteStores"], patch={};
         for(const key of allowed) if(Object.prototype.hasOwnProperty.call(body,key)) patch[key]=body[key];
         if(patch.name!==undefined) patch.name=String(patch.name).trim().slice(0,100);
@@ -3258,6 +3316,18 @@ export default {
           return {};
         }
       };
+      const publicSettings = await getPublicSettings();
+      const maintenanceVerificationActions = new Set(["paytm_verify", "famgateway_verify"]);
+      if (publicSettings.maintenanceMode === true && !maintenanceVerificationActions.has(action)) {
+        const allowedDuringMaintenance = await getCustomerMaintenanceAccess(env, uid);
+        if (!allowedDuringMaintenance) {
+          return response({
+            success: false,
+            code: "MAINTENANCE_MODE",
+            message: String(publicSettings.maintenanceMessage || "Chutki is currently closed for scheduled maintenance.").slice(0, 300)
+          }, 503);
+        }
+      }
       const parseSetting = value => {
         try { return JSON.parse(value); } catch { return value; }
       };
