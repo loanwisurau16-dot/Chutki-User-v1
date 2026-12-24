@@ -4368,3 +4368,32 @@ body {
     transition: none;
   }
 }
+
+
+/* Mobile interaction polish */
+.header-icon-btn,
+.voice-mic-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.quick-search-wrap {
+  min-height: 48px;
+}
+
+.quick-search-input {
+  font-size: 16px;
+}
+
+#products-feed-section .qc-add-btn,
+#products-feed-section .qc-counter {
+  min-height: 36px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qc-product-card,
+  .header-icon-btn,
+  .voice-mic-btn {
+    transition: none !important;
+  }
+}
