@@ -1,21 +1,11 @@
 # Shared Chutki Worker
 
-This is a version-controlled development copy of the current production `chutki-api` Worker source. It is not deployed automatically. Keep the shared D1 binding pointed at `chutki-production` only after explicit deployment approval and compatibility review.
+This is the version-controlled development copy of the production `chutki-api` Worker. It is not deployed automatically. Production changes require explicit deployment approval and compatibility review. The Worker keeps the shared D1 binding pointed at `chutki-production`.
 
-## Product image storage (D1-only; no R2)
+## Product image storage (private R2 with D1 fallback)
 
-The Store Android app uploads gallery selections to `POST /api/store/images`.
-The shared Worker stores each compressed image as a BLOB in the same D1 database
-used by the catalog, then serves it from `GET /api/product-images/{key}`.
+The Store Android app continues uploading gallery selections to `POST /api/store/images`. The endpoint contract is unchanged, so the existing Store app does not need a new APK for this storage change.
 
-No R2 bucket or R2 Worker binding is required. The image table is initialized automatically on first upload or read. The Worker lazily creates the
-`product_images` table with `CREATE TABLE IF NOT EXISTS`; this does not modify
-existing product/order records. Uploads require an authenticated, active and
-approved Store account and accept JPEG, PNG, or WebP up to 512 KB after compression.
-The Android Store app currently resizes gallery images to 450 px and JPEG quality
-82, which is intended to keep uploads small.
+New JPEG, PNG, and WebP product images (compressed to 512 KB or less) are stored in the private `chutki-media` R2 bucket through the Worker's `MEDIA` binding. Uploads still require an authenticated, active, approved Store account. The Worker serves published product photos from `GET /api/product-images/{key}`; the bucket itself is not publicly exposed.
 
-The upload route returns a stable HTTPS image URL. The existing Store product save
-path persists that URL in `products.image_key`; Customer bootstrap projects it as
-each product's `imageUrl`. D1 storage is convenient for this low-volume fallback,
-but is less suitable than object storage for a large product-photo catalogue.
+Existing product-image records and URLs are not migrated or rewritten. If an image is not found in R2, the Worker checks the legacy `product_images` D1 BLOB table, so older catalog images continue to work. The Store save path and Customer catalog `imageUrl` response remain unchanged.
