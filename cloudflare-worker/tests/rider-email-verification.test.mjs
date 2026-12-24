@@ -67,3 +67,21 @@ test("Rider OTP verification is expiring, attempt-limited, atomic and returns a 
   assert.ok(route.includes("makeToken(verifiedUser, env.JWT_SECRET)"));
   assert.ok(route.includes('role:"rider"'));
 });
+
+
+test("Customer and Rider auth-code emails use the verified Resend sender", () => {
+  const sender = extract("async function sendResendEmail", "async function issueCustomerAuthCode");
+  assert.ok(sender.includes('env.RESEND_API_KEY'));
+  assert.ok(sender.includes('https://api.resend.com/emails'));
+  assert.ok(sender.includes('Authorization: "Bearer " + apiKey'));
+  assert.ok(sender.includes('from: "Chutki <verify@gossaigaonbazzar.in>"'));
+  assert.ok(sender.includes('to: [to]'));
+  assert.ok(sender.includes('if (!response.ok)'));
+  assert.ok(sender.includes('resend_api_invalid_response'));
+
+  const issuer = extract("async function issueCustomerAuthCode", "async function verifyCustomerAuthCode");
+  assert.ok(issuer.includes("sendResendEmail(env, account.email, subject, text)"));
+  assert.ok(issuer.includes("provider: \"resend\""));
+  assert.ok(!source.includes("sendGmailEmail"));
+  assert.ok(!source.includes("smtp.gmail.com"));
+});

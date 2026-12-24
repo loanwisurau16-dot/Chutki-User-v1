@@ -1,4 +1,3 @@
-import { connect } from "cloudflare:sockets";
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
 import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
 import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
@@ -755,104 +754,44 @@ function constantTimeTextEqual(a, b) {
 function randomSixDigitCode() {
   return String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
 }
-function smtpBase64(bytes) {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
-}
-async function readSmtpReply(reader, state) {
-  const lines = [];
-  while (true) {
-    const index = state.buffer.indexOf("\r\n");
-    if (index >= 0) {
-      const line = state.buffer.slice(0, index);
-      state.buffer = state.buffer.slice(index + 2);
-      lines.push(line);
-      if (/^\d{3} /.test(line)) return { code: Number(line.slice(0, 3)), lines };
-      continue;
-    }
-    const chunk = await reader.read();
-    if (chunk.done) throw new Error("smtp_connection_closed");
-    state.buffer += state.decoder.decode(chunk.value, { stream: true });
+async function sendResendEmail(env, recipient, subject, plainText) {
+  const apiKey = String(env.RESEND_API_KEY || "").trim();
+  const to = String(recipient || "").trim().toLowerCase();
+  if (!apiKey || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    throw new Error("email_configuration_missing");
   }
-}
-async function sendGmailEmail(env, recipient, subject, plainText) {
-  const username = String(env.GMAIL_SMTP_USER || "").trim();
-  const password = String(env.GMAIL_SMTP_APP_PASSWORD || "").replace(/\s+/g, "");
-  const to = String(recipient || "").trim();
-  if (!username || !password || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username) ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new Error("email_configuration_missing");
 
-  let socket, reader, writer;
+  const safeSubject = String(subject || "Chutki notification")
+    .replace(/[\r\n]+/g, " ")
+    .slice(0, 180);
+
+  let response;
   try {
-    // Gmail supports implicit TLS on 465. Use AUTH LOGIN rather than the
-    // previous 587/STARTTLS + AUTH PLAIN path.
-    socket = connect({ hostname: "smtp.gmail.com", port: 465 }, { secureTransport: "on" });
-    reader = socket.readable.getReader();
-    writer = socket.writable.getWriter();
-    const state = { buffer: "", decoder: new TextDecoder() };
-    let smtpStage = "connect_greeting";
-    const expectReply = async (codes) => {
-      const result = await readSmtpReply(reader, state);
-      if (!codes.includes(result.code)) {
-        const enhancedStatus = result.lines
-          .map(line => line.match(/\b[245]\.\d{1,3}\.\d{1,3}\b/)?.[0])
-          .find(Boolean);
-        const enhancedSuffix = enhancedStatus ? "_" + enhancedStatus.replace(/\./g, "_") : "";
-        throw new Error("smtp_reply_" + result.code + "_" + smtpStage + enhancedSuffix);
-      }
-      return result;
-    };
-    const command = async (value, codes, stage) => {
-      smtpStage = stage;
-      await writer.write(encoder.encode(value + "\r\n"));
-      return expectReply(codes);
-    };
-
-    await expectReply([220]);
-    const hello = await command("EHLO chutki-api.workers.dev", [250], "ehlo");
-    if (!hello.lines.some(line => /AUTH\b/i.test(line))) throw new Error("smtp_auth_not_advertised");
-    await command("AUTH LOGIN", [334], "auth_mechanism");
-    await command(smtpBase64(encoder.encode(username)), [334], "auth_username");
-    await command(smtpBase64(encoder.encode(password)), [235], "auth_password");
-    await command("MAIL FROM:<" + username + ">", [250], "mail_from");
-    await command("RCPT TO:<" + to + ">", [250, 251], "recipient");
-    await command("DATA", [354], "data_command");
-
-    const safeSubject = String(subject || "Chutki notification").replace(/[\r\n]+/g, " ").slice(0, 180);
-    const encodedSubject = smtpBase64(encoder.encode(safeSubject));
-    const bodyBase64 = smtpBase64(encoder.encode(String(plainText || "")));
-    const wrappedBody = (bodyBase64.match(/.{1,76}/g) || [""]).join("\r\n");
-    const message = [
-      "From: Chutki <" + username + ">",
-      "To: " + to,
-      "Subject: =?UTF-8?B?" + encodedSubject + "?=",
-      "Date: " + new Date().toUTCString(),
-      "Auto-Submitted: auto-generated",
-      "X-Auto-Response-Suppress: All",
-      "MIME-Version: 1.0",
-      "Content-Type: text/plain; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      wrappedBody,
-      ""
-    ].join("\r\n");
-    smtpStage = "message_data";
-    await writer.write(encoder.encode(message + ".\r\n"));
-    await expectReply([250]);
-    try {
-      smtpStage = "quit";
-      await writer.write(encoder.encode("QUIT\r\n"));
-      await expectReply([221]);
-    } catch {
-      // Gmail has already accepted the message after DATA returned 250.
-    }
-    return true;
-  } finally {
-    try { reader?.releaseLock(); } catch {}
-    try { writer?.releaseLock(); } catch {}
-    try { await socket?.close(); } catch {}
+    response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from: "Chutki <verify@gossaigaonbazzar.in>",
+        to: [to],
+        subject: safeSubject,
+        text: String(plainText || "")
+      })
+    });
+  } catch {
+    throw new Error("resend_network_error");
   }
+
+  if (!response.ok) {
+    throw new Error("resend_api_http_" + response.status);
+  }
+
+  const result = await response.json().catch(() => null);
+  const messageId = String(result?.id || "").trim();
+  if (!messageId) throw new Error("resend_api_invalid_response");
+  return messageId;
 }
 async function issueCustomerAuthCode(env, account, purpose) {
   const nowMs = Date.now(), now = new Date(nowMs).toISOString();
@@ -882,20 +821,22 @@ async function issueCustomerAuthCode(env, account, purpose) {
     ? "Hello,\n\nWe received a request to verify this email address for your Chutki account.\n\nYour Chutki verification code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Chutki support will never ask you to share this code.\n\nIf you did not create a Chutki account, you can ignore this email.\n\nChutki Team"
     : "Hello,\n\nWe received a request to reset the password for your Chutki account.\n\nYour password reset code is:\n\n" + code + "\n\nThis code expires in 10 minutes. Enter it only in the Chutki app. Never share it with anyone.\n\nIf you did not request a password reset, ignore this email. Your password will not change unless this code is entered.\n\nChutki Team";
   try {
-    await sendGmailEmail(env, account.email, subject, text);
-    // SMTP 250 after DATA means Gmail accepted the message for processing;
-    // it does not prove Inbox placement or final delivery.
-    console.log("chutki_account_auth_email_accepted_by_gmail_smtp", {
+    const emailId = await sendResendEmail(env, account.email, subject, text);
+    // A successful Resend API response means the provider accepted the message;
+    // it does not prove final Inbox placement or delivery.
+    console.log("chutki_account_auth_email_accepted_by_resend", {
       purpose,
-      transport: "gmail_smtp"
+      provider: "resend",
+      emailId
     });
   } catch (error) {
-    const smtpReason = String(error?.message || "unknown_error");
-    const safeReason = /^(email_configuration_missing|smtp_[a-z0-9_]+)$/.test(smtpReason)
-      ? smtpReason
-      : "smtp_transport_error";
+    const resendReason = String(error?.message || "unknown_error");
+    const safeReason = /^(email_configuration_missing|resend_(network_error|api_invalid_response|api_http_[0-9]{3}))$/.test(resendReason)
+      ? resendReason
+      : "resend_transport_error";
     console.error("chutki_account_auth_email_delivery_failed", {
       purpose,
+      provider: "resend",
       reason: safeReason
     });
     await env.DB.prepare("UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL")
