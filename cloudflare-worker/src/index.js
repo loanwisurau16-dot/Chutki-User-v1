@@ -5236,30 +5236,19 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
   }
 }
 
-// STORE: PRODUCT IMAGE UPLOAD + PUBLIC DELIVERY (D1-only; no R2 binding required)
+// STORE: PRODUCT IMAGE UPLOAD + PRIVATE R2 OBJECT STORAGE
 if (url.pathname === "/api/store/images" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
   const roleError = checkRole(authResult.user, ["store"]);
   if (roleError) return roleError;
+
   try {
+    if (!env.MEDIA) return response({ success: false, message: "Product image storage is not configured" }, 503);
     const store = await env.DB.prepare(
       "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' AND approved = 1 AND suspended = 0 LIMIT 1"
     ).bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Approved active Store not found" }, 403);
-
-    // Create the image table lazily so deployment needs no destructive migration.
-    await env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS product_images (
-        id TEXT PRIMARY KEY,
-        store_id TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        content_type TEXT NOT NULL,
-        data BLOB NOT NULL,
-        byte_length INTEGER NOT NULL,
-        created_at TEXT NOT NULL
-      )
-    `).run();
 
     const body = await request.json();
     const dataUrl = String(body.data_url || "");
@@ -5268,7 +5257,6 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
 
     const mime = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
     const encoded = match[2];
-    // D1-only storage: keep each image comfortably below the per-row limit.
     if (encoded.length > 700000) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
     const binary = atob(encoded);
     if (!binary.length || binary.length > 524288) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
@@ -5277,9 +5265,17 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
     const imageId = crypto.randomUUID();
     const key = "products/" + String(store.id) + "/" + imageId + "." + extension;
 
-    await env.DB.prepare(
-      "INSERT INTO product_images (id, store_id, owner_id, content_type, data, byte_length, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(imageId, String(store.id), String(authResult.user.id), "image/" + mime, bytes, bytes.byteLength, new Date().toISOString()).run();
+    await env.MEDIA.put(key, bytes, {
+      httpMetadata: {
+        contentType: "image/" + mime,
+        cacheControl: "public, max-age=31536000, immutable"
+      },
+      customMetadata: {
+        storeId: String(store.id),
+        ownerId: String(authResult.user.id),
+        createdAt: new Date().toISOString()
+      }
+    });
 
     return response({
       success: true,
@@ -5287,6 +5283,7 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
       image_url: new URL("/api/product-images/" + key, url.origin).toString()
     }, 201);
   } catch (error) {
+    console.warn("PRODUCT_IMAGE_R2_UPLOAD_FAILED", String(error?.message || error).slice(0, 180));
     return response({ success: false, message: "Product image upload failed" }, 500);
   }
 }
@@ -5321,28 +5318,37 @@ if (url.pathname.startsWith("/api/images/") && request.method === "GET") {
 if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
   const key = url.pathname.slice("/api/product-images/".length);
   const keyMatch = key.match(/^products\/([A-Za-z0-9_-]+)\/([A-Fa-f0-9-]+)\.(jpg|png|webp)$/i);
-  if (!keyMatch || key.includes("..")) {
-    return new Response("Invalid image key", { status: 400 });
-  }
+  if (!keyMatch || key.includes("..")) return new Response("Invalid image key", { status: 400 });
+
   try {
-    await env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS product_images (
-        id TEXT PRIMARY KEY,
-        store_id TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        content_type TEXT NOT NULL,
-        data BLOB NOT NULL,
-        byte_length INTEGER NOT NULL,
-        created_at TEXT NOT NULL
-      )
-    `).run();
+    // New catalog images are served from R2. The bucket stays private; this
+    // Worker route is the public read path for already-published product photos.
+    if (env.MEDIA) {
+      const object = await env.MEDIA.get(key);
+      if (object) {
+        const headers = new Headers();
+        if (typeof object.writeHttpMetadata === "function") object.writeHttpMetadata(headers);
+        const mimeByExtension = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+        headers.set("Content-Type", object.httpMetadata?.contentType || mimeByExtension[keyMatch[3].toLowerCase()] || "application/octet-stream");
+        headers.set("Content-Length", String(object.size));
+        headers.set("Cache-Control", object.httpMetadata?.cacheControl || "public, max-age=31536000, immutable");
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("Access-Control-Allow-Origin", "*");
+        return new Response(object.body, { status: 200, headers });
+      }
+    }
+
+    // Backward compatibility: product records created before R2 still resolve
+    // from their existing D1 BLOB rows. No existing image keys are rewritten.
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS product_images (id TEXT PRIMARY KEY, store_id TEXT NOT NULL, owner_id TEXT NOT NULL, content_type TEXT NOT NULL, data BLOB NOT NULL, byte_length INTEGER NOT NULL, created_at TEXT NOT NULL)"
+    ).run();
     const row = await env.DB.prepare(
       "SELECT content_type, data, byte_length FROM product_images WHERE id = ? AND store_id = ? LIMIT 1"
     ).bind(keyMatch[2], keyMatch[1]).first();
     if (!row || !row.data) return new Response("Image not found", { status: 404 });
-    const bytes = row.data instanceof ArrayBuffer
-      ? new Uint8Array(row.data)
-      : new Uint8Array(row.data);
+
+    const bytes = row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
     const headers = new Headers();
     headers.set("Content-Type", row.content_type || "application/octet-stream");
     headers.set("Content-Length", String(bytes.byteLength));
@@ -5351,6 +5357,7 @@ if (url.pathname.startsWith("/api/product-images/") && request.method === "GET")
     headers.set("Access-Control-Allow-Origin", "*");
     return new Response(bytes, { status: 200, headers });
   } catch (error) {
+    console.warn("PRODUCT_IMAGE_READ_FAILED", String(error?.message || error).slice(0, 180));
     return new Response("Image delivery failed", { status: 500 });
   }
 }
