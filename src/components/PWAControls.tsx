@@ -106,7 +106,7 @@ export const OfflineIndicator: React.FC = () => {
           display: 'inline-block',
         }}
       />
-      Offline Mode — Cached groceries & orders are available.
+      Your device is offline. Sign-in, orders, payments and live updates need an internet connection.
     </div>
   );
 };
