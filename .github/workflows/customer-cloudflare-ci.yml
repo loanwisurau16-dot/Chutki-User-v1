@@ -376,21 +376,26 @@ jobs:
           for (const token of ['checkRiderOperationalAccess(a.user,env)', 'Number.isFinite(accuracy)', 'accuracy>10000', 'status IN (\'picked_up\',\'out_for_delivery\')', 'rider_order_location_history']) {
             assert.ok(orderLocationRoute.includes(token), 'Per-order GPS authorization/validation missing: '+token);
           }
-          assert.ok(
-            emailIssue.includes('chutki_customer_auth_email_accepted_by_gmail_smtp') ||
-            emailIssue.includes('chutki_account_auth_email_accepted_by_gmail_smtp'),
-            'Successful SMTP acceptance must be observable'
-          );
-          assert.ok(emailIssue.includes('transport: "gmail_smtp"'), 'SMTP success log must identify the transport');
-          const mailStart = source.indexOf('async function sendGmailEmail');
+          assert.ok(emailIssue.includes('chutki_account_auth_email_accepted_by_resend'), 'Successful Resend acceptance must be observable');
+          assert.ok(emailIssue.includes('provider: "resend"'), 'Email success log must identify Resend');
+          const mailStart = source.indexOf('async function sendResendEmail');
           const mailEnd = source.indexOf('async function issueCustomerAuthCode', mailStart);
-          assert.ok(mailStart >= 0 && mailEnd > mailStart, 'Gmail SMTP sender is missing');
+          assert.ok(mailStart >= 0 && mailEnd > mailStart, 'Resend email sender is missing');
           const mailSender = source.slice(mailStart, mailEnd);
-          for (const token of ['From: Chutki <', 'Auto-Submitted: auto-generated', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64']) {
-            assert.ok(mailSender.includes(token), 'Transactional mail header/body missing: '+token);
+          for (const token of [
+            'env.RESEND_API_KEY',
+            'https://api.resend.com/emails',
+            'Authorization: "Bearer " + apiKey',
+            'from: "Chutki <verify@gossaigaonbazzar.in>"',
+            'to: [to]',
+            'subject: safeSubject',
+            'text: String(plainText || "")',
+            'if (!response.ok)',
+            'resend_api_invalid_response'
+          ]) {
+            assert.ok(mailSender.includes(token), 'Resend transactional email safeguard missing: '+token);
           }
-          assert.ok(!mailSender.includes('Message-ID: <'), 'Do not forge a Message-ID using the Worker hostname');
-          assert.ok(!mailSender.includes('text/html'), 'OTP email must remain plain text only');
+          assert.ok(!source.includes('smtp.gmail.com') && !source.includes('sendGmailEmail'), 'Legacy Gmail SMTP must not remain in the Worker');
           const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
           const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
           assert.ok(completionStart >= 0 && completionEnd > completionStart, 'Missing Rider multi-order completion route');
