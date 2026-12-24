@@ -757,12 +757,12 @@ function randomSixDigitCode() {
 async function sendResendEmail(env, recipient, subject, plainText) {
   const apiKey = String(env.RESEND_API_KEY || "").trim();
   const to = String(recipient || "").trim().toLowerCase();
-  if (!apiKey || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(to)) {
+  if (!apiKey || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
     throw new Error("email_configuration_missing");
   }
 
   const safeSubject = String(subject || "Chutki notification")
-    .replace(/[\\r\\n]+/g, " ")
+    .replace(/[\r\n]+/g, " ")
     .slice(0, 180);
 
   let response;
