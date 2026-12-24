@@ -14,6 +14,7 @@ import {
 } from "./store-schedule.mjs";
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
 import { isMaintenanceCustomerAllowed } from "./maintenance-access.mjs";
+import { decodeHeroBannerDataUrl, getHeroBannerObjectKey } from "./hero-banner-images.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -5237,6 +5238,79 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     return response({ success: true, order_id: orderId, status: "cancelled", inventoryRestored: true });
   } catch {
     return response({ success: false, message: "Could not reject order" }, 500);
+  }
+}
+
+// ADMIN: HERO BANNER IMAGE UPLOAD TO PRIVATE R2 STORAGE
+if (url.pathname === "/api/admin/cms-images/hero" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+
+  try {
+    if (!env.MEDIA) return response({ success: false, message: "Hero image storage is not configured" }, 503);
+    const contentLength = Number(request.headers.get("Content-Length") || 0);
+    if (contentLength > 1500000) {
+      return response({ success: false, message: "Compressed hero banner image must be 1 MB or smaller" }, 413);
+    }
+
+    const body = await request.json();
+    const image = decodeHeroBannerDataUrl(body.data_url);
+    const imageId = crypto.randomUUID();
+    const key = "banners/hero/" + imageId + "." + image.extension;
+
+    await env.MEDIA.put(key, image.bytes, {
+      httpMetadata: {
+        contentType: image.mime,
+        cacheControl: "public, max-age=31536000, immutable"
+      },
+      customMetadata: {
+        imageType: "hero-banner",
+        uploadedBy: String(authResult.user.id),
+        createdAt: new Date().toISOString()
+      }
+    });
+
+    return response({
+      success: true,
+      image_key: key,
+      image_url: new URL("/api/cms-images/hero/" + imageId + "." + image.extension, url.origin).toString()
+    }, 201);
+  } catch (error) {
+    const message = String(error?.message || error);
+    if (/Only JPEG|must be 1 MB|contents do not match/i.test(message)) {
+      return response({ success: false, message }, 400);
+    }
+    console.warn("ADMIN_HERO_BANNER_R2_UPLOAD_FAILED", message.slice(0, 180));
+    return response({ success: false, message: "Hero banner upload failed" }, 500);
+  }
+}
+
+// PUBLIC: SERVE ONLY VALIDATED HERO BANNER OBJECTS FROM THE PRIVATE R2 BUCKET
+if (url.pathname.startsWith("/api/cms-images/hero/") && request.method === "GET") {
+  const key = getHeroBannerObjectKey(url.pathname);
+  if (!key) return new Response("Invalid hero image key", { status: 400 });
+  if (!env.MEDIA) return new Response("Hero image storage is not configured", { status: 503 });
+
+  try {
+    const object = await env.MEDIA.get(key);
+    if (!object) return new Response("Hero image not found", { status: 404 });
+
+    const extension = key.split(".").pop().toLowerCase();
+    const mimeByExtension = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+    const headers = new Headers();
+    if (typeof object.writeHttpMetadata === "function") object.writeHttpMetadata(headers);
+    headers.set("Content-Type", object.httpMetadata?.contentType || mimeByExtension[extension]);
+    headers.set("Content-Length", String(object.size));
+    headers.set("Cache-Control", object.httpMetadata?.cacheControl || "public, max-age=31536000, immutable");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+    return new Response(object.body, { status: 200, headers });
+  } catch (error) {
+    console.warn("ADMIN_HERO_BANNER_R2_READ_FAILED", String(error?.message || error).slice(0, 160));
+    return new Response("Hero image could not be loaded", { status: 500 });
   }
 }
 
