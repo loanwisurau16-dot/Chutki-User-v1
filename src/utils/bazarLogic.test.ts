@@ -9,6 +9,7 @@ import {
   calculateCheckoutSummary,
   calculateStoreDiscounts,
   calculateDistanceKm,
+  DEFAULT_NEARBY_RADIUS_KM,
   calculateOrderCashback,
   computeDeliveryCountdown,
   decodeCartFromShareParam,
@@ -954,6 +955,53 @@ test('prioritizes stores and products within 5km first on Home and Search lists 
     disabledSort.map((p) => p.itemId),
     ['p_far', 'p_none', 'p_mid', 'p_near']
   );
+});
+
+test('Admin nearby-radius mode strictly filters stores and products, and safely falls back when GPS is unavailable', () => {
+  assert.equal(DEFAULT_NEARBY_RADIUS_KM, 15);
+
+  const lat = 26.4524;
+  const lng = 89.9723;
+  const stores: Record<string, Store> = {
+    outside: { name: 'Outside Store', approved: true, isOpen: true, lat: 26.512, lng: 90.005 },
+    inside: { name: 'Inside Store', approved: true, isOpen: true, lat: 26.453, lng: 89.973 },
+    noCoords: { name: 'Unknown Location Store', approved: true, isOpen: true },
+  };
+
+  const strictStores = sortStoresByProximity(Object.entries(stores), lat, lng, {
+    radiusKm: 5,
+    prioritizeNearby: true,
+    restrictToRadius: true,
+  });
+  assert.deepEqual(strictStores.map(([id]) => id), ['inside']);
+
+  const products: MenuItem[] = [
+    { itemId: 'outside-item', storeId: 'outside', name: 'Outside Tomato', price: 10 },
+    { itemId: 'inside-item', storeId: 'inside', name: 'Inside Tomato', price: 10 },
+    { itemId: 'unknown-item', storeId: 'noCoords', name: 'Unknown Tomato', price: 10 },
+  ];
+
+  const strictProducts = sortProductsByProximity(products, stores, lat, lng, {
+    radiusKm: 5,
+    prioritizeNearby: true,
+    restrictToRadius: true,
+  });
+  assert.deepEqual(strictProducts.map((item) => item.itemId), ['inside-item']);
+
+  // No customer GPS: do not falsely hide the catalog; HomeTab asks the customer to enable location.
+  const noGpsProducts = sortProductsByProximity(products, stores, null, null, {
+    radiusKm: 5,
+    prioritizeNearby: true,
+    restrictToRadius: true,
+  });
+  assert.deepEqual(noGpsProducts.map((item) => item.itemId), products.map((item) => item.itemId));
+
+  const noGpsStores = sortStoresByProximity(Object.entries(stores), null, null, {
+    radiusKm: 5,
+    prioritizeNearby: true,
+    restrictToRadius: true,
+  });
+  assert.deepEqual(noGpsStores.map(([id]) => id), Object.keys(stores));
 });
 
 test('calculates Store-wide discounts with paise precision instead of whole-rupee rounding', () => {

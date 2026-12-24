@@ -42,7 +42,7 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
   allowDeliveryQr: true,
   allowRiderVoiceCall: true,
   allowRiderChat: true,
-  nearbyRadiusKm: 5,
+  nearbyRadiusKm: 15,
   prioritizeNearbyStores: true,
   strictAntiScamShield: true,
   codMaxOrderAmount: 3000,
@@ -177,7 +177,7 @@ export function calculateDistanceKm(
   return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
-export const DEFAULT_NEARBY_RADIUS_KM = 5;
+export const DEFAULT_NEARBY_RADIUS_KM = 15;
 
 export function getStoreDistanceKm(
   store: Pick<Store, 'lat' | 'lng'> | undefined | null,
@@ -219,6 +219,7 @@ export function sortStoresByProximity(
   options?: {
     radiusKm?: number;
     prioritizeNearby?: boolean;
+    restrictToRadius?: boolean;
   }
 ): Array<[string, Store]> {
   const safeRadius =
@@ -249,7 +250,7 @@ export function sortStoresByProximity(
       const dist = getStoreDistanceKm(entry[1], customerLat, customerLng);
       const isOpen = entry[1].isOpen !== false;
       const within = isStoreWithinRadius(dist, safeRadius);
-      // Tier order ensures all stores within nearbyRadiusKm (5km) appear strictly first
+      // Nearby stores stay first; strict radius mode removes stores outside the configured limit below.
       let tier = 5;
       if (within && isOpen) tier = 0;
       else if (within && !isOpen) tier = 1;
@@ -258,6 +259,7 @@ export function sortStoresByProximity(
       else if (dist !== null && !isOpen) tier = 4;
       return { entry, idx, dist, tier };
     })
+    .filter((item) => !options?.restrictToRadius || (item.dist !== null && isStoreWithinRadius(item.dist, safeRadius)))
     .sort((a, b) => {
       if (a.tier !== b.tier) return a.tier - b.tier;
       if (a.dist !== null && b.dist !== null && a.dist !== b.dist) {
@@ -276,6 +278,7 @@ export function sortProductsByProximity(
   options?: {
     radiusKm?: number;
     prioritizeNearby?: boolean;
+    restrictToRadius?: boolean;
     searchQuery?: string;
   }
 ): MenuItem[] {
@@ -319,7 +322,11 @@ export function sortProductsByProximity(
     return enriched.map((e) => e.annotated);
   }
 
-  return enriched
+  const radiusFiltered = options?.restrictToRadius
+    ? enriched.filter((item) => item.annotated.isWithinNearbyRadius === true)
+    : enriched;
+
+  return radiusFiltered
     .sort((a, b) => {
       if (a.tier !== b.tier) return a.tier - b.tier;
       if (a.dist !== null && b.dist !== null && Math.abs(a.dist - b.dist) > 0.001) {
