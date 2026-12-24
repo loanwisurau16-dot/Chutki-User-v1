@@ -85,3 +85,11 @@ test("Customer and Rider auth-code emails use the verified Resend sender", () =>
   assert.ok(!source.includes("sendGmailEmail"));
   assert.ok(!source.includes("smtp.gmail.com"));
 });
+
+
+test("Rider and Store resend errors describe Resend, not retired Gmail SMTP setup", () => {
+  assert.ok(!source.includes("Gmail SMTP"));
+  assert.ok(!source.includes("smtp_transport_error"));
+  assert.ok(source.includes("resend_transport_error"));
+  assert.ok(source.includes("Try again later or tap Resend Code."));
+});

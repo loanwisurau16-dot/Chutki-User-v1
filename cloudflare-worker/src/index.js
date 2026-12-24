@@ -2292,9 +2292,9 @@ export default {
             verificationRateLimited = Boolean(issued.limited);
           } catch (error) {
             const reason = String(error?.message || "unknown_error");
-            const safeReason = /^(email_delivery_failed|email_configuration_missing|smtp_[a-z0-9_]+)$/.test(reason)
+            const safeReason = /^(email_delivery_failed|email_configuration_missing|resend_(network_error|api_invalid_response|api_http_[0-9]{3}))$/.test(reason)
               ? reason
-              : "smtp_transport_error";
+              : "resend_transport_error";
             console.error("rider_email_verification_send_failed", {
               purpose: "VERIFY_EMAIL",
               reason: safeReason
@@ -2336,9 +2336,9 @@ export default {
             verificationRateLimited = Boolean(issued.limited);
           } catch (error) {
             const reason = String(error?.message || "unknown_error");
-            const safeReason = /^(email_delivery_failed|email_configuration_missing|smtp_[a-z0-9_]+)$/.test(reason)
+            const safeReason = /^(email_delivery_failed|email_configuration_missing|resend_(network_error|api_invalid_response|api_http_[0-9]{3}))$/.test(reason)
               ? reason
-              : "smtp_transport_error";
+              : "resend_transport_error";
             console.error("store_email_verification_send_failed", {
               purpose: "VERIFY_EMAIL",
               reason: safeReason
@@ -2414,7 +2414,7 @@ export default {
         console.error("rider_email_verification_send_failed", {
           reason:String(error?.message || "unknown_error").slice(0,80)
         });
-        return response({success:false,message:"Verification email could not be sent. Check Gmail SMTP configuration and try again."},503);
+        return response({success:false,message:"Verification email could not be sent. Try again later or tap Resend Code."},503);
       }
     }
 
@@ -2495,7 +2495,7 @@ export default {
         console.error("store_email_verification_send_failed", {
           reason:String(error?.message || "unknown_error").slice(0,80)
         });
-        return response({success:false,message:"Store verification email could not be sent. Check Gmail SMTP configuration and try again."},503);
+        return response({success:false,message:"Store verification email could not be sent. Try again later or tap Resend Code."},503);
       }
     }
 
