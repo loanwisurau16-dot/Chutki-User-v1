@@ -326,20 +326,48 @@ export function sortProductsByProximity(
     ? enriched.filter((item) => item.annotated.isWithinNearbyRadius === true)
     : enriched;
 
-  return radiusFiltered
-    .sort((a, b) => {
-      if (a.tier !== b.tier) return a.tier - b.tier;
-      if (a.dist !== null && b.dist !== null && Math.abs(a.dist - b.dist) > 0.001) {
-        return a.dist - b.dist;
-      }
+  // Rank stores by proximity, then round-robin their products so one large
+  // nearby store cannot occupy the entire first page of the customer feed.
+  const productsByStore = new Map<string, typeof radiusFiltered>();
+  radiusFiltered.forEach((product) => {
+    const storeId = product.annotated.storeId;
+    const storeProducts = productsByStore.get(storeId) || [];
+    storeProducts.push(product);
+    productsByStore.set(storeId, storeProducts);
+  });
+
+  const storeGroups = [...productsByStore.values()].sort((a, b) => {
+    const aFirst = a[0];
+    const bFirst = b[0];
+    if (aFirst.dist !== null && bFirst.dist !== null && Math.abs(aFirst.dist - bFirst.dist) > 0.001) {
+      return aFirst.dist - bFirst.dist;
+    }
+    if (aFirst.dist !== null && bFirst.dist === null) return -1;
+    if (aFirst.dist === null && bFirst.dist !== null) return 1;
+    return aFirst.idx - bFirst.idx;
+  });
+
+  storeGroups.forEach((group) => {
+    group.sort((a, b) => {
       if (cleanQuery && a.queryMatchRank !== b.queryMatchRank) {
         return a.queryMatchRank - b.queryMatchRank;
       }
       const rateDiff = Number(b.annotated.ratingAvg || 0) - Number(a.annotated.ratingAvg || 0);
       if (rateDiff !== 0) return rateDiff;
       return a.idx - b.idx;
-    })
-    .map((x) => x.annotated);
+    });
+  });
+
+  const mixedProducts: typeof radiusFiltered = [];
+  let round = 0;
+  while (storeGroups.some((group) => round < group.length)) {
+    storeGroups.forEach((group) => {
+      if (round < group.length) mixedProducts.push(group[round]);
+    });
+    round += 1;
+  }
+
+  return mixedProducts.map((product) => product.annotated);
 }
 
 export function matchesKeywordSearch(

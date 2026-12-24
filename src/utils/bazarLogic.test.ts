@@ -1004,6 +1004,42 @@ test('Admin nearby-radius mode strictly filters stores and products, and safely 
   assert.deepEqual(noGpsStores.map(([id]) => id), Object.keys(stores));
 });
 
+
+test('mixes nearby products across stores instead of filling the feed with the nearest store', () => {
+  const lat = 26.4524;
+  const lng = 89.9723;
+  const stores: Record<string, Store> = {
+    nearest: { name: 'Nearest Store', approved: true, isOpen: true, lat: 26.453, lng: 89.973 },
+    second: { name: 'Second Store', approved: true, isOpen: true, lat: 26.46, lng: 89.98 },
+    third: { name: 'Third Store', approved: true, isOpen: true, lat: 26.47, lng: 89.99 },
+  };
+  const products: MenuItem[] = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      itemId: `near-${i + 1}`, storeId: 'nearest', name: `Nearest item ${i + 1}`, price: 10,
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      itemId: `second-${i + 1}`, storeId: 'second', name: `Second item ${i + 1}`, price: 10,
+    })),
+    ...Array.from({ length: 2 }, (_, i) => ({
+      itemId: `third-${i + 1}`, storeId: 'third', name: `Third item ${i + 1}`, price: 10,
+    })),
+  ];
+
+  const mixed = sortProductsByProximity(products, stores, lat, lng, {
+    radiusKm: 15,
+    prioritizeNearby: true,
+    restrictToRadius: true,
+  });
+
+  assert.deepEqual(
+    mixed.slice(0, 9).map((item) => item.storeId),
+    ['nearest', 'second', 'third', 'nearest', 'second', 'third', 'nearest', 'second', 'nearest']
+  );
+  assert.equal(mixed.length, 11);
+  assert.equal(mixed.some((item) => item.storeId === 'second'), true);
+  assert.equal(mixed.some((item) => item.storeId === 'third'), true);
+});
+
 test('calculates Store-wide discounts with paise precision instead of whole-rupee rounding', () => {
   const grouped = [
     {
