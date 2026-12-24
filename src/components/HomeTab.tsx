@@ -153,6 +153,25 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         onDismiss={onDismissPushPrompt}
       />
 
+      {prioritizeNearbyStores && !hasCustomerCoords && (
+        <div
+          role="status"
+          data-testid="nearby-location-required"
+          style={{
+            margin: '0.65rem 0',
+            padding: '0.75rem 0.9rem',
+            borderRadius: '12px',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1e40af',
+            fontSize: '0.78rem',
+            lineHeight: 1.45,
+          }}
+        >
+          📍 Allow location to show only stores and products within {nearbyRadiusKm} km. Until your location is available, all approved listings remain visible.
+        </div>
+      )}
+
       {showHero && (
         <div className="promo-hero-card" id="promo-hero-card">
           <div>
@@ -228,8 +247,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   {isDetectingGps
                     ? '📍 Updating GPS...'
                     : isLiveGpsTracking
-                      ? `🟢 Live GPS • ≤ ${nearbyRadiusKm} km first`
-                      : `📍 ≤ ${nearbyRadiusKm} km first`}
+                      ? `🟢 Live GPS • Within ${nearbyRadiusKm} km`
+                      : `📍 Within ${nearbyRadiusKm} km`}
                 </button>
               ) : (
                 prioritizeNearbyStores &&
@@ -242,7 +261,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   >
                     {isDetectingGps
                       ? '📍 Detecting GPS...'
-                      : `📍 Use Live GPS (≤ ${nearbyRadiusKm} km)`}
+                      : `📍 Use Live GPS (within ${nearbyRadiusKm} km)`}
                   </button>
                 )
               )}
@@ -302,8 +321,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       {isDetectingGps
                         ? '📍 Updating GPS...'
                         : isLiveGpsTracking
-                          ? `🟢 Live GPS • Within ${nearbyRadiusKm} km first`
-                          : `📍 Within ${nearbyRadiusKm} km first`}
+                          ? `🟢 Live GPS • Within ${nearbyRadiusKm} km`
+                          : `📍 Within ${nearbyRadiusKm} km`}
                     </button>
                   ) : (
                     <span className="nearby-priority-pill" data-testid="nearby-products-pill">
@@ -322,7 +341,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     >
                       {isDetectingGps
                         ? '📍 Detecting GPS...'
-                        : `📍 Detect GPS for ${nearbyRadiusKm} km priority`}
+                        : `📍 Detect GPS to filter within ${nearbyRadiusKm} km`}
                     </button>
                   )
                 )}
@@ -348,7 +367,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 <strong
                   style={{ color: '#111', fontSize: '0.95rem', display: 'block' }}
                 >
-                  No verified items found in {activeCat?.name || 'this search'}
+                  {prioritizeNearbyStores && hasCustomerCoords
+                    ? `No verified items available within ${nearbyRadiusKm} km`
+                    : `No verified items found in ${activeCat?.name || 'this search'}`}
                 </strong>
                 <p
                   style={{
@@ -357,7 +378,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     margin: '4px 0 12px',
                   }}
                 >
-                  Try another keyword or browse all approved groceries.
+                  {prioritizeNearbyStores && hasCustomerCoords
+                    ? 'Refresh your GPS location or try again later. Only stores with known coordinates inside this radius are shown.'
+                    : 'Try another keyword or browse all approved groceries.'}
                 </p>
                 <button
                   type="button"
@@ -407,7 +430,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             </span>
             {showNearbyBannerTag && (
               <span className="nearby-priority-pill" data-testid="nearby-stores-pill">
-                📍 ≤ {nearbyRadiusKm} km first
+                📍 Within {nearbyRadiusKm} km
               </span>
             )}
           </div>
@@ -503,7 +526,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           <div className="stores-empty-card" data-testid="stores-empty-card">
             <p className="stores-empty-text">
               {approvedStores.length === 0
-                ? 'No stores available right now.'
+                ? prioritizeNearbyStores && hasCustomerCoords
+                  ? `No stores found within ${nearbyRadiusKm} km. Refresh GPS or ask Admin to increase the nearby radius.`
+                  : 'No stores available right now.'
                 : storeSearchQuery.trim() && effectiveStoreFilter !== 'ALL'
                   ? `No stores matching "${storeSearchQuery.trim()}" in this category.`
                   : storeSearchQuery.trim()

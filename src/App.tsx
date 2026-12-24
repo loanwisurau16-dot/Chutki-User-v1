@@ -1045,7 +1045,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [showToast, switchNav]);
 
-  // Memoized products & stores lists (prioritizing <= nearbyRadiusKm stores & search hits first)
+  // Memoized products & stores lists (limited to the Admin-configured radius when GPS is available)
   const filteredProducts = useMemo<MenuItem[]>(() => {
     const query = searchQuery.toLowerCase().trim();
     const list: MenuItem[] = [];
@@ -1087,6 +1087,7 @@ export default function App() {
     return sortProductsByProximity(filtered, stores, activeCustomerLat, activeCustomerLng, {
       radiusKm: nearbyRadiusKm,
       prioritizeNearby: prioritizeNearbyStores,
+      restrictToRadius: prioritizeNearbyStores,
       searchQuery: query,
     });
   }, [
@@ -1123,6 +1124,7 @@ export default function App() {
     return sortStoresByProximity(matching, activeCustomerLat, activeCustomerLng, {
       radiusKm: nearbyRadiusKm,
       prioritizeNearby: prioritizeNearbyStores,
+      restrictToRadius: prioritizeNearbyStores,
     });
   }, [
     activeCustomerLat,
@@ -1502,7 +1504,7 @@ export default function App() {
     rec.start();
   };
 
-  // Real-time GPS listener for continuous 5km store/product sorting on Home & Search
+  // Real-time GPS listener for Admin-configured nearby-radius filtering on Home & Search
   const applyRealtimeGpsCoords = useCallback(
     (rawLat: number, rawLng: number) => {
       if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng)) return;
@@ -1590,7 +1592,7 @@ export default function App() {
         setIsDetectingHomeGps(false);
         triggerHaptic('success');
         showToast(
-          `📍 Live GPS updated — stores within ${nearbyRadiusKm} km sorted first!`,
+          `📍 Live GPS updated — showing stores within ${nearbyRadiusKm} km!`,
           'success'
         );
       },
