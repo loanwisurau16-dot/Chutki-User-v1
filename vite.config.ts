@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
-        includeAssets: ['chutki-wordmark.jpg', 'chutki-app-icon-wordmark.svg'],
+        includeAssets: ['chutki-wordmark.svg', 'chutki-app-icon-wordmark.svg'],
         manifest: {
           id: '/',
           name: 'Chutki',

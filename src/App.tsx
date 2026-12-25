@@ -2864,7 +2864,7 @@ export default function App() {
                 title={appBrandName}
               >
                 <img
-                  src="/chutki-wordmark.jpg"
+                  src="/chutki-wordmark.svg"
                   alt={`${appBrandName} Logo`}
                   data-testid="app-header-logo"
                   style={{
