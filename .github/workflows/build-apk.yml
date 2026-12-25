@@ -470,28 +470,46 @@ jobs:
           JAVA
 
       # =========================================================================
-      # 1. APP HOME-SCREEN ICON GENERATION (Readable complete wordmark)
+      # 1. APP HOME-SCREEN ICON GENERATION (Safe-zone centered PNG monogram)
       # =========================================================================
       - name: Set Chutki App Logo Icons
         run: |
-          sudo apt-get update -y && sudo apt-get install -y imagemagick fonts-dejavu-core
+          sudo apt-get update -y && sudo apt-get install -y imagemagick
 
-          SRC_ICON="public/chutki-logo.svg"
+          SRC_ICON="public/chutki-app-icon.png"
           test -s "$SRC_ICON"
+          identify "$SRC_ICON" | grep -F '512x512'
           RES_DIR="android/app/src/main/res"
 
-          # Rasterize the complete wordmark on a square canvas at high resolution.
-          convert -background white -density 384 "$SRC_ICON" -resize 420x420 -gravity center -extent 512x512 /tmp/chutki-launcher-master.png
-          identify /tmp/chutki-launcher-master.png | grep -F '512x512'
-
-          for spec in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+          # Android adaptive icons use a 108dp canvas. The mark itself remains
+          # within the central 66dp safe zone, so OEM launcher masks do not clip it.
+          for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
             density="${spec%%:*}"
-            icon_size="${spec##*:}"
+            rest="${spec#*:}"
+            icon_size="${rest%%:*}"
+            foreground_size="${rest##*:}"
             mkdir -p "$RES_DIR/mipmap-$density"
-            convert /tmp/chutki-launcher-master.png -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
-            convert /tmp/chutki-launcher-master.png -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
-            convert /tmp/chutki-launcher-master.png -filter Lanczos -resize "$((icon_size * 3 / 2))x$((icon_size * 3 / 2))" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
+            convert "$SRC_ICON" -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
+            convert "$SRC_ICON" -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
+            convert "$SRC_ICON" -filter Lanczos -resize "${foreground_size}x${foreground_size}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
           done
+
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          root = Path("android/app/src/main/res")
+          sizes = {"mdpi": (48,108), "hdpi": (72,162), "xhdpi": (96,216), "xxhdpi": (144,324), "xxxhdpi": (192,432)}
+          for density, (icon_size, foreground_size) in sizes.items():
+              folder = root / f"mipmap-{density}"
+              for name, expected in (("ic_launcher.png", icon_size), ("ic_launcher_round.png", icon_size), ("ic_launcher_foreground.png", foreground_size)):
+                  with Image.open(folder / name) as image:
+                      if image.size != (expected, expected):
+                          raise SystemExit(f"{density}/{name}: unexpected size {image.size}")
+                      colors = image.convert("RGB").getcolors(expected * expected)
+                      if colors is None or len(colors) < 8:
+                          raise SystemExit(f"{density}/{name}: icon is blank or monochrome")
+          print("Launcher icon dimensions and color validation: PASS")
+          PY
 
           sed -i 's/<color name="colorPrimary">.*<\/color>/<color name="colorPrimary">#0c831f<\/color>/' "$RES_DIR/values/colors.xml" || true
 
