@@ -35,7 +35,7 @@ export default defineConfig(({ mode }) => {
           id: '/',
           name: 'Chutki',
           short_name: 'Chutki',
-          description: '15-Minute Local Grocery Delivery App with live order tracking, multi-store basket, wallet, and push notifications.',
+          description: '15-Minute Local Grocery Delivery App with live order tracking, multi-store basket, wallet, and on-device notifications.',
           theme_color: '#0c831f',
           background_color: '#f4f6fb',
           display: 'standalone',
