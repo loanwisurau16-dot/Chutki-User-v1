@@ -1819,7 +1819,13 @@ export default {
         );
         const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
         if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
-          return response({ success: false, message: "Customer APK download is temporarily unavailable" }, 502);
+          return response({
+            success: false,
+            message: "Customer APK download is temporarily unavailable",
+            upstreamStatus: upstream.status,
+            contentType,
+            redirected: upstream.redirected
+          }, 502);
         }
 
         const headers = new Headers({
