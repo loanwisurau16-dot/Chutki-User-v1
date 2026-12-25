@@ -2651,7 +2651,12 @@ export default function App() {
   const handleScheduleAccountDelete = useCallback(async () => {
     if (!activeUid) return;
     try {
-      await customerAction('schedule_delete');
+      const result = await customerAction('schedule_delete');
+      if (result.profile && typeof result.profile === 'object') {
+        setCustomerProfile((previous) => previous
+          ? { ...previous, ...(result.profile as Partial<CustomerProfile>) }
+          : previous);
+      }
       triggerHaptic('warning');
       showToast(
         '⏳ Deletion request recorded. Automatic erasure is not enabled yet; contact support to verify and complete the request. Some transaction or security records may need to be retained.',
@@ -2668,7 +2673,12 @@ export default function App() {
   const handleCancelAccountDelete = useCallback(async () => {
     if (!activeUid) return;
     try {
-      await customerAction('cancel_delete');
+      const result = await customerAction('cancel_delete');
+      if (result.profile && typeof result.profile === 'object') {
+        setCustomerProfile((previous) => previous
+          ? { ...previous, ...(result.profile as Partial<CustomerProfile>) }
+          : previous);
+      }
       triggerHaptic('success');
       showToast(
         '✅ Account deletion request cancelled. Your account remains active.',
