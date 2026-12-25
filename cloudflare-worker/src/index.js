@@ -1813,19 +1813,54 @@ export default {
 
     if (url.pathname === "/api/app-updates/customer/download" && request.method === "GET") {
       try {
-        const upstream = await fetch(
-          "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/Chutki-Customer.apk",
-          { headers: { Accept: "application/octet-stream" } }
+        // Resolve the release asset through GitHub's public Releases API. The
+        // direct /releases/latest/download binary redirect can be unreliable
+        // for APK streams from some Worker edge locations.
+        const releaseResponse = await fetch(
+          "https://api.github.com/repos/loanwisurau16-dot/Chutki-User-v1/releases/latest",
+          {
+            headers: {
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "Chutki-Customer-Updater"
+            },
+            cf: { cacheTtl: 30, cacheEverything: true }
+          }
         );
+        if (!releaseResponse.ok) {
+          return response({ success: false, message: "Customer release information is temporarily unavailable" }, 502);
+        }
+
+        const release = await releaseResponse.json();
+        if (
+          release?.draft !== false ||
+          release?.prerelease === true ||
+          !/^customer-v\\d+$/.test(String(release?.tag_name || ""))
+        ) {
+          return response({ success: false, message: "No published Customer production release is available" }, 502);
+        }
+
+        const asset = Array.isArray(release.assets)
+          ? release.assets.find(item =>
+              item?.name === "Chutki-Customer.apk" &&
+              item?.state === "uploaded" &&
+              typeof item?.url === "string"
+            )
+          : null;
+        if (!asset || !Number.isSafeInteger(Number(asset.size)) || Number(asset.size) < 1024) {
+          return response({ success: false, message: "Customer APK release asset is missing or invalid" }, 502);
+        }
+
+        const upstream = await fetch(asset.url, {
+          headers: {
+            Accept: "application/octet-stream",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Chutki-Customer-Updater"
+          }
+        });
         const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
         if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
-          return response({
-            success: false,
-            message: "Customer APK download is temporarily unavailable",
-            upstreamStatus: upstream.status,
-            contentType,
-            redirected: upstream.redirected
-          }, 502);
+          return response({ success: false, message: "Customer APK asset stream is temporarily unavailable" }, 502);
         }
 
         const headers = new Headers({
@@ -1835,8 +1870,10 @@ export default {
           "X-Content-Type-Options": "nosniff"
         });
         const contentLength = upstream.headers.get("content-length");
-        if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > 0) {
+        if (contentLength && /^\\d+$/.test(contentLength) && Number(contentLength) > 0) {
           headers.set("Content-Length", contentLength);
+        } else {
+          headers.set("Content-Length", String(asset.size));
         }
         return new Response(upstream.body, { status: 200, headers });
       } catch {

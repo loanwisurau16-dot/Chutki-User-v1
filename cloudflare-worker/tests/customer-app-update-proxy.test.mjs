@@ -22,7 +22,11 @@ test("Customer update manifest is package-scoped, checksums its APK and returns 
 
 test("Customer APK is streamed through the Worker and rejects HTML responses", () => {
   assert.ok(routes.includes('/api/app-updates/customer/download'));
-  assert.ok(routes.includes('releases/latest/download/Chutki-Customer.apk'));
+  assert.ok(routes.includes('api.github.com/repos/loanwisurau16-dot/Chutki-User-v1/releases/latest'));
+  assert.ok(routes.includes('item?.name === "Chutki-Customer.apk"'));
+  assert.ok(routes.includes('item?.state === "uploaded"'));
+  assert.ok(routes.includes('release?.draft !== false'));
+  assert.ok(routes.includes('release?.prerelease === true'));
   assert.ok(routes.includes('contentType.includes("text/html")'));
   assert.ok(routes.includes('new Response(upstream.body'));
   assert.ok(routes.includes('filename="Chutki-Customer.apk"'));
