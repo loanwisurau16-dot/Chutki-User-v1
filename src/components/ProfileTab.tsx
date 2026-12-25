@@ -491,7 +491,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           style={{ width: '100%' }}
           onClick={onSendPasswordReset}
         >
-          <i className="fa-solid fa-key" aria-hidden="true" /> Send Password Reset Link
+          <i className="fa-solid fa-key" aria-hidden="true" /> Send Password Reset Code
         </button>
       </section>
 
