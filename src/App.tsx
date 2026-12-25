@@ -67,10 +67,7 @@ import {
   type DeliveryPin,
 } from './utils/deliveryLocation';
 import { usePushNotifications } from './hooks/usePushNotifications';
-import {
-  checkAccount30DayAutoDeleteStatus,
-  prune30DayExpiredOrders,
-} from './utils/dataRetention';
+
 import { AuthScreen } from './components/AuthScreen';
 import { HomeTab } from './components/HomeTab';
 const OrdersTab = React.lazy(() => import('./components/OrdersTab').then((module) => ({ default: module.OrdersTab })));
@@ -2651,31 +2648,13 @@ export default function App() {
     showToast('👋 Signed out successfully.', 'info');
   };
 
-  // 30-Day Auto-deletion compliance check
-  useEffect(() => {
-    if (!customerProfile) return;
-    const status = checkAccount30DayAutoDeleteStatus(customerProfile);
-    if (!status.isScheduled || !status.isExpired) return;
-    let cancelled = false;
-    void (async () => {
-      // D1 account erasure is intentionally not performed by the client; retain financial audit records.
-      if (cancelled) return;
-      handleLogout();
-      showToast('Your scheduled deletion period elapsed. Contact support to complete verified account erasure.', 'info');
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [customerProfile, activeUid, showToast]);
-
   const handleScheduleAccountDelete = useCallback(async () => {
     if (!activeUid) return;
-    const nowTs = Date.now();
     try {
       await customerAction('schedule_delete');
       triggerHaptic('warning');
       showToast(
-        '⏳ Account deletion request recorded. Contact support to complete erasure; automatic data purge is not active yet.',
+        '⏳ Deletion request recorded. Automatic erasure is not enabled yet; contact support to verify and complete the request. Some transaction or security records may need to be retained.',
         'info'
       );
     } catch (err) {
@@ -2688,7 +2667,6 @@ export default function App() {
 
   const handleCancelAccountDelete = useCallback(async () => {
     if (!activeUid) return;
-    const nowTs = Date.now();
     try {
       await customerAction('cancel_delete');
       triggerHaptic('success');
@@ -2703,19 +2681,6 @@ export default function App() {
       );
     }
   }, [activeUid, showToast]);
-
-  const handleRun30DayCleanup = useCallback(() => {
-    const { retainedOrders, purgedCount: ordersPurged } =
-      prune30DayExpiredOrders(cachedOrders);
-    setCachedOrders(retainedOrders);
-    triggerHaptic('success');
-    showToast(
-      ordersPurged > 0
-        ? `🧹 30-Day auto-cleanup complete: ${ordersPurged} expired record(s) purged.`
-        : '🛡️ All activity records are within the 30-day retention window.',
-      'success'
-    );
-  }, [cachedOrders, showToast]);
 
   const handleEnablePush = async () => {
     const res = await enablePushNotifications();
@@ -3360,7 +3325,6 @@ export default function App() {
             onLogout={handleLogout}
             onScheduleAccountDelete={() => void handleScheduleAccountDelete()}
             onCancelAccountDelete={() => void handleCancelAccountDelete()}
-            onRun30DayCleanup={handleRun30DayCleanup}
           />
           </React.Suspense>
         )}
