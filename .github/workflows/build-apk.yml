@@ -474,7 +474,7 @@ jobs:
       # =========================================================================
       - name: Set Chutki App Logo Icons
         run: |
-          sudo apt-get update -y && sudo apt-get install -y imagemagick librsvg2-bin
+          sudo apt-get install -y imagemagick
 
           SRC_ICON="public/chutki-app-icon.svg"
           test -s "$SRC_ICON"
@@ -482,7 +482,7 @@ jobs:
           MASTER="/tmp/chutki-app-icon-master.png"
 
           # Render vector paths directly; no font substitution or text rasterization.
-          rsvg-convert --width=512 --height=512 "$SRC_ICON" > "$MASTER"
+          magick -background white "$SRC_ICON" -resize 512x512 "$MASTER"
           identify "$MASTER" | grep -F '512x512'
 
           # Adaptive icon foreground is 108dp; artwork remains inside the central
