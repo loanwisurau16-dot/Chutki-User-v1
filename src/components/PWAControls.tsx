@@ -266,7 +266,7 @@ export const NotificationInboxModal: React.FC<NotificationInboxModalProps> = ({
               Status:{' '}
               <strong style={{ color: permission === 'granted' ? 'var(--brand-green)' : 'var(--warning)' }}>
                 {permission === 'granted'
-                  ? 'Active'
+                  ? 'Permission allowed'
                   : permission === 'denied'
                     ? 'Blocked by device/browser'
                     : permission === 'unsupported'
