@@ -30,7 +30,6 @@ interface ProfileTabProps {
   onLogout: () => void;
   onScheduleAccountDelete?: () => void;
   onCancelAccountDelete?: () => void;
-  onRun30DayCleanup?: () => void;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
@@ -59,7 +58,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onLogout,
   onScheduleAccountDelete,
   onCancelAccountDelete,
-  onRun30DayCleanup,
 }) => {
   const [name, setName] = useState(profile.name || '');
   const [phone, setPhone] = useState(profile.phone || '');
@@ -213,7 +211,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               className="fa-solid fa-bell"
               style={{ color: 'var(--brand-green)' }}
             />{' '}
-            Push Notifications & App
+            Device Notifications & App
           </strong>
           <span
             style={{
@@ -240,8 +238,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             marginBottom: '8px',
           }}
         >
-          Receive instant alerts for order packing, rider arrival PIN & wallet
-          updates.
+          Shows alerts for events received while Chutki is running. Remote alerts while the app is closed are not configured yet.
         </p>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {pushPermission !== 'granted' ? (
@@ -251,7 +248,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               style={{ flex: 1 }}
               onClick={onEnablePush}
             >
-              <i className="fa-solid fa-bell" /> Enable Push Alerts
+              <i className="fa-solid fa-bell" /> Enable Notifications
             </button>
           ) : (
             <button
@@ -264,7 +261,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               }}
               onClick={onSendTestPush}
             >
-              <i className="fa-solid fa-paper-plane" /> Send Test Push
+              <i className="fa-solid fa-paper-plane" /> Send Test Notification
             </button>
           )}
           <button
@@ -498,20 +495,20 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         </button>
       </section>
 
-      {/* 30-DAY DATA RETENTION & AUTO-DELETE PRIVACY */}
+      {/* Account deletion request and 30-day cancellation window */}
       {(() => {
         const deleteStatus = checkAccount30DayAutoDeleteStatus(profile);
         return (
           <section
             className="security-shield-card"
-            style={{ display: 'none', borderColor: deleteStatus.isScheduled ? '#f59e0b' : 'var(--border)' }}
-            aria-label="30-Day Data Retention and Privacy"
+            style={{ borderColor: deleteStatus.isScheduled ? '#f59e0b' : 'var(--border)' }}
+            aria-label="Account deletion request"
             data-testid="data-retention-card"
           >
             <div className="security-shield-head">
               <strong>
-                <i className="fa-solid fa-clock-rotate-left" aria-hidden="true" style={{ color: 'var(--brand-green)' }} />{' '}
-                30-Day Auto-Retention & Privacy
+                <i className="fa-solid fa-user-shield" aria-hidden="true" style={{ color: 'var(--brand-green)' }} />{' '}
+                Account & Data Deletion
               </strong>
               <span
                 className="security-shield-badge"
@@ -520,16 +517,16 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                   color: deleteStatus.isScheduled ? '#b45309' : 'var(--brand-green)',
                 }}
               >
-                {deleteStatus.isScheduled ? 'PURGE SCHEDULED' : 'AUTO-PURGE 30D'}
+                {deleteStatus.isScheduled ? 'REQUEST SUBMITTED' : 'AVAILABLE'}
               </span>
             </div>
 
             <ul className="security-shield-rules">
               <li>
-                <strong>Automatic 30-Day Purge:</strong> Delivered and cancelled orders, push notification logs, and temporary location trails older than 30 days are automatically deleted.
+                <strong>How deletion works:</strong> Your request is saved to your account with a 30-day cancellation window. Automatic account erasure is not enabled yet; support must verify and complete the request.
               </li>
               <li>
-                <strong>DPDP Privacy Compliant:</strong> Your personal data is automatically minimized and expired audit logs are safely wiped without manual intervention.
+                <strong>Records:</strong> Some order, transaction, dispute, or security records may need to be retained. This request does not promise that every record will be immediately erased.
               </li>
             </ul>
 
@@ -545,13 +542,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontWeight: 800, fontSize: '0.82rem' }}>
                   <span>⏳</span>
-                  <span>Account Auto-Deletion Scheduled</span>
+                  <span>Deletion Request Recorded</span>
                 </div>
                 <p style={{ fontSize: '0.76rem', color: '#78350f', margin: '4px 0 8px' }}>
-                  Your account and all associated profile, wallet, and address data will be permanently erased in{' '}
-                  <strong>{deleteStatus.daysRemaining} days</strong> (on {deleteStatus.scheduledPurgeDateStr}).
+                  {deleteStatus.isExpired
+                    ? 'The 30-day cancellation window has elapsed. Your account has not been automatically erased. Contact support to verify and complete deletion.'
+                    : <>You can cancel this request for <strong>{deleteStatus.daysRemaining} more days</strong> (through {deleteStatus.scheduledPurgeDateStr}). Support must still verify and complete account erasure.</>}
                 </p>
-                {onCancelAccountDelete && (
+                {onCancelAccountDelete && !deleteStatus.isExpired && (
                   <button
                     type="button"
                     className="btn btn-outline btn-sm"
@@ -573,10 +571,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 }}
               >
                 <div style={{ color: 'var(--danger)', fontWeight: 800, fontSize: '0.82rem', marginBottom: '4px' }}>
-                  ⚠️ Confirm 30-Day Account Auto-Deletion?
+                  ⚠️ Submit account deletion request?
                 </div>
                 <p style={{ fontSize: '0.75rem', color: '#991b1b', marginBottom: '8px' }}>
-                  Your account will enter a 30-day grace period. After 30 days, your user profile, saved addresses, and all personal data will be permanently deleted.
+                  This records your request and starts a 30-day cancellation window. It does not automatically erase your account after 30 days. Support must verify and complete the request.
                 </p>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <button
@@ -588,7 +586,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                       onScheduleAccountDelete?.();
                     }}
                   >
-                    Confirm Schedule
+                    Submit Request
                   </button>
                   <button
                     type="button"
@@ -602,30 +600,18 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               </div>
             ) : null}
 
-            <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
-              {onRun30DayCleanup && (
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  style={{ flex: 1, minWidth: '140px' }}
-                  onClick={onRun30DayCleanup}
-                  title="Manually trigger 30-day expired data cleanup"
-                >
-                  <i className="fa-solid fa-broom" /> Run 30-Day Cleanup
-                </button>
-              )}
-
-              {!deleteStatus.isScheduled && !showDeleteConfirm && onScheduleAccountDelete && (
+            {!deleteStatus.isScheduled && !showDeleteConfirm && onScheduleAccountDelete && (
+              <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"
                   style={{ flex: 1, minWidth: '140px', color: '#b91c1c', borderColor: '#fca5a5' }}
                   onClick={() => setShowDeleteConfirm(true)}
                 >
-                  <i className="fa-solid fa-user-xmark" /> Auto-Delete Account (30D)
+                  <i className="fa-solid fa-user-xmark" /> Request Account Deletion
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </section>
         );
       })()}
