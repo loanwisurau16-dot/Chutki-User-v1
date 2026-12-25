@@ -4397,3 +4397,113 @@ body {
     transition: none !important;
   }
 }
+
+
+/* Home hero banner carousel */
+.hero-banner-carousel {
+  position: relative;
+  width: 100%;
+  margin: 0 0 14px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #e5e7eb;
+  touch-action: pan-y;
+  isolation: isolate;
+}
+.hero-banner-track {
+  display: flex;
+  width: 100%;
+  transition: transform 420ms cubic-bezier(.22,.68,0,1);
+  will-change: transform;
+}
+.hero-banner-slide {
+  position: relative;
+  flex: 0 0 100%;
+  min-width: 100%;
+  aspect-ratio: 16 / 6;
+  overflow: hidden;
+}
+.hero-banner-slide img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.hero-banner-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 22px 16px 20px;
+  color: #fff;
+  background: linear-gradient(transparent, rgba(0,0,0,.68));
+  text-shadow: 0 1px 3px rgba(0,0,0,.35);
+}
+.hero-banner-caption span {
+  width: fit-content;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(0,0,0,.45);
+}
+.hero-banner-caption strong {
+  font-size: clamp(14px, 4vw, 20px);
+  line-height: 1.2;
+}
+.hero-banner-arrow {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0 0 3px;
+  border: 1px solid rgba(255,255,255,.65);
+  border-radius: 50%;
+  color: #111827;
+  background: rgba(255,255,255,.88);
+  font-size: 27px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0,0,0,.16);
+}
+.hero-banner-arrow-left { left: 9px; }
+.hero-banner-arrow-right { right: 9px; }
+.hero-banner-dots {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+.hero-banner-dots button {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255,255,255,.7);
+  cursor: pointer;
+  transition: width 180ms ease, background 180ms ease;
+}
+.hero-banner-dots button.active {
+  width: 19px;
+  background: #fff;
+}
+@media (max-width: 480px) {
+  .hero-banner-slide { aspect-ratio: 16 / 7; }
+  .hero-banner-arrow { width: 30px; height: 30px; font-size: 23px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-banner-track, .hero-banner-dots button { transition: none; }
+}
