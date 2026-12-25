@@ -37,6 +37,26 @@ test("Rider acceptance rejects split ownership and inconsistent partial acceptan
   ]) assert.ok(route.includes(token), "Missing checkout acceptance-state guard: " + token);
 });
 
+test("Concurrent duplicate acceptance only reports success after confirming the complete group belongs to this Rider", () => {
+  const route = acceptRoute();
+  for (const token of [
+    "const reconcileConcurrentAcceptance=async()=>",
+    "SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at",
+    "const expectedIds=group.rows.map(row=>String(row.id)).sort()",
+    "const currentIds=rows.map(row=>String(row.id)).sort()",
+    "currentIds.some((id,index)=>id!==expectedIds[index])",
+    "String(row.rider_id||'')!==String(a.user.id)",
+    "row.rider_accepted_at==null",
+    "concurrentAcceptance:true",
+    "CHECKOUT_GROUP_ACCEPTANCE_RACE"
+  ]) assert.ok(route.includes(token), "Missing safe concurrent-acceptance reconciliation: " + token);
+  assert.ok(
+    route.indexOf("const reconciled=await reconcileConcurrentAcceptance()") >
+      route.indexOf("const results=await env.DB.batch(statements)"),
+    "Concurrent success must be checked only after the atomic acceptance batch conflicts"
+  );
+});
+
 test("Repeated acceptance is idempotent and never overwrites an accepted timestamp", () => {
   const route = acceptRoute();
   for (const token of [
