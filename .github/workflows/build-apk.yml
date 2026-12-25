@@ -476,38 +476,36 @@ jobs:
         run: |
           sudo apt-get update -y && sudo apt-get install -y imagemagick
 
-          SRC_ICON="public/assets/aistudio/IMG-20261115-WA0008_6f19703a.jpg"
-          if [ ! -f "$SRC_ICON" ]; then
-            SRC_ICON="public/pwa-512x512.png"
-          fi
+          SRC_ICON="public/pwa-512x512.png"
+          test -f "$SRC_ICON"
           echo "Generating centered Safe-Zone App Icon from: $SRC_ICON"
 
           RES_DIR="android/app/src/main/res"
 
           # mdpi
-          convert "$SRC_ICON" -resize 72x72 -background '#0c831f' -gravity center -extent 108x108 "$RES_DIR/mipmap-mdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 44x44 -background '#0c831f' -gravity center -extent 48x48   "$RES_DIR/mipmap-mdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 44x44 -background '#0c831f' -gravity center -extent 48x48   "$RES_DIR/mipmap-mdpi/ic_launcher_round.png"
+          convert "$SRC_ICON" -resize 72x72 -background '#ffffff' -gravity center -extent 108x108 "$RES_DIR/mipmap-mdpi/ic_launcher_foreground.png"
+          convert "$SRC_ICON" -resize 44x44 -background '#ffffff' -gravity center -extent 48x48   "$RES_DIR/mipmap-mdpi/ic_launcher.png"
+          convert "$SRC_ICON" -resize 44x44 -background '#ffffff' -gravity center -extent 48x48   "$RES_DIR/mipmap-mdpi/ic_launcher_round.png"
 
           # hdpi
-          convert "$SRC_ICON" -resize 108x108 -background '#0c831f' -gravity center -extent 162x162 "$RES_DIR/mipmap-hdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 66x66   -background '#0c831f' -gravity center -extent 72x72   "$RES_DIR/mipmap-hdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 66x66   -background '#0c831f' -gravity center -extent 72x72   "$RES_DIR/mipmap-hdpi/ic_launcher_round.png"
+          convert "$SRC_ICON" -resize 108x108 -background '#ffffff' -gravity center -extent 162x162 "$RES_DIR/mipmap-hdpi/ic_launcher_foreground.png"
+          convert "$SRC_ICON" -resize 66x66   -background '#ffffff' -gravity center -extent 72x72   "$RES_DIR/mipmap-hdpi/ic_launcher.png"
+          convert "$SRC_ICON" -resize 66x66   -background '#ffffff' -gravity center -extent 72x72   "$RES_DIR/mipmap-hdpi/ic_launcher_round.png"
 
           # xhdpi
-          convert "$SRC_ICON" -resize 144x144 -background '#0c831f' -gravity center -extent 216x216 "$RES_DIR/mipmap-xhdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 88x88   -background '#0c831f' -gravity center -extent 96x96   "$RES_DIR/mipmap-xhdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 88x88   -background '#0c831f' -gravity center -extent 96x96   "$RES_DIR/mipmap-xhdpi/ic_launcher_round.png"
+          convert "$SRC_ICON" -resize 144x144 -background '#ffffff' -gravity center -extent 216x216 "$RES_DIR/mipmap-xhdpi/ic_launcher_foreground.png"
+          convert "$SRC_ICON" -resize 88x88   -background '#ffffff' -gravity center -extent 96x96   "$RES_DIR/mipmap-xhdpi/ic_launcher.png"
+          convert "$SRC_ICON" -resize 88x88   -background '#ffffff' -gravity center -extent 96x96   "$RES_DIR/mipmap-xhdpi/ic_launcher_round.png"
 
           # xxhdpi
-          convert "$SRC_ICON" -resize 216x216 -background '#0c831f' -gravity center -extent 324x324 "$RES_DIR/mipmap-xxhdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 132x132 -background '#0c831f' -gravity center -extent 144x144 "$RES_DIR/mipmap-xxhdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 132x132 -background '#0c831f' -gravity center -extent 144x144 "$RES_DIR/mipmap-xxhdpi/ic_launcher_round.png"
+          convert "$SRC_ICON" -resize 216x216 -background '#ffffff' -gravity center -extent 324x324 "$RES_DIR/mipmap-xxhdpi/ic_launcher_foreground.png"
+          convert "$SRC_ICON" -resize 132x132 -background '#ffffff' -gravity center -extent 144x144 "$RES_DIR/mipmap-xxhdpi/ic_launcher.png"
+          convert "$SRC_ICON" -resize 132x132 -background '#ffffff' -gravity center -extent 144x144 "$RES_DIR/mipmap-xxhdpi/ic_launcher_round.png"
 
           # xxxhdpi
-          convert "$SRC_ICON" -resize 288x288 -background '#0c831f' -gravity center -extent 432x432 "$RES_DIR/mipmap-xxxhdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 176x176 -background '#0c831f' -gravity center -extent 192x192 "$RES_DIR/mipmap-xxxhdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 176x176 -background '#0c831f' -gravity center -extent 192x192 "$RES_DIR/mipmap-xxxhdpi/ic_launcher_round.png"
+          convert "$SRC_ICON" -resize 288x288 -background '#ffffff' -gravity center -extent 432x432 "$RES_DIR/mipmap-xxxhdpi/ic_launcher_foreground.png"
+          convert "$SRC_ICON" -resize 176x176 -background '#ffffff' -gravity center -extent 192x192 "$RES_DIR/mipmap-xxxhdpi/ic_launcher.png"
+          convert "$SRC_ICON" -resize 176x176 -background '#ffffff' -gravity center -extent 192x192 "$RES_DIR/mipmap-xxxhdpi/ic_launcher_round.png"
 
           # Background green
           sed -i 's/<color name="colorPrimary">.*<\/color>/<color name="colorPrimary">#0c831f<\/color>/' "$RES_DIR/values/colors.xml" || true

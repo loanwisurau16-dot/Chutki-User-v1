@@ -473,7 +473,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             }}
           >
             <img
-              src="/assets/aistudio/IMG-20261115-WA0008_6f19703a.jpg"
+              src="/pwa-512x512.png"
               alt={`${brandName} Logo`}
               style={{
                 width: '100%',
@@ -805,7 +805,7 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
           }}
         >
           <img
-            src="/assets/aistudio/IMG-20261115-WA0008_6f19703a.jpg"
+            src="/pwa-512x512.png"
             alt={`${brandName} Logo`}
             style={{
               width: '100%',

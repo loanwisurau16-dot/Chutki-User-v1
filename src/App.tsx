@@ -2864,7 +2864,7 @@ export default function App() {
                 title={appBrandName}
               >
                 <img
-                  src="/assets/aistudio/IMG-20261115-WA0008_6f19703a.jpg"
+                  src="/pwa-512x512.png"
                   alt={`${appBrandName} Logo`}
                   data-testid="app-header-logo"
                   style={{
