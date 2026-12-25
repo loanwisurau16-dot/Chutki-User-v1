@@ -142,10 +142,10 @@ export const PushPermissionBanner: React.FC<PushPermissionBannerProps> = ({
     >
       <div style={{ flex: 1 }}>
         <strong style={{ fontSize: '0.82rem', color: '#14532d', display: 'block' }}>
-          <i className="fa-solid fa-bell" style={{ color: 'var(--brand-green)' }} /> Enable Push Notifications
+          <i className="fa-solid fa-bell" style={{ color: 'var(--brand-green)' }} /> Enable Device Notifications
         </strong>
         <span style={{ fontSize: '0.72rem', color: '#166534', fontWeight: 600 }}>
-          Get instant order status, rider arrival PIN & offer alerts.
+          Allow on-device/browser alerts. Remote push while Chutki is closed is not configured yet.
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -260,7 +260,7 @@ export const NotificationInboxModal: React.FC<NotificationInboxModalProps> = ({
         >
           <div>
             <h3 style={{ fontWeight: 900, fontSize: '1.1rem' }}>
-              <i className="fa-solid fa-bell" style={{ color: 'var(--brand-green)' }} /> Push Alerts
+              <i className="fa-solid fa-bell" style={{ color: 'var(--brand-green)' }} /> Notifications
             </h3>
             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>
               Status:{' '}
@@ -268,7 +268,7 @@ export const NotificationInboxModal: React.FC<NotificationInboxModalProps> = ({
                 {permission === 'granted'
                   ? 'Active'
                   : permission === 'denied'
-                    ? 'Blocked in Browser'
+                    ? 'Blocked by device/browser'
                     : permission === 'unsupported'
                       ? 'Not Supported'
                       : 'Not Enabled'}
@@ -288,11 +288,11 @@ export const NotificationInboxModal: React.FC<NotificationInboxModalProps> = ({
         <div style={{ display: 'flex', gap: '8px', marginBottom: '0.85rem', flexWrap: 'wrap' }}>
           {permission !== 'granted' && permission !== 'unsupported' ? (
             <button type="button" className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={onEnablePush}>
-              <i className="fa-solid fa-bell" /> Turn On Push Alerts
+              <i className="fa-solid fa-bell" /> Turn On Notifications
             </button>
           ) : (
             <button type="button" className="btn btn-outline btn-sm" style={{ flex: 1, borderColor: 'var(--brand-green)', color: 'var(--brand-green)' }} onClick={onSendTestPush}>
-              <i className="fa-solid fa-paper-plane" /> Send Test Push
+              <i className="fa-solid fa-paper-plane" /> Send Test Notification
             </button>
           )}
           {notifications.length > 0 && (
