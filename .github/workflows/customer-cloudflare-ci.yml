@@ -115,6 +115,8 @@ jobs:
         run: node --test cloudflare-worker/tests/checkout-math.test.mjs
       - name: Test grouped Rider assignment, pass and suspension safeguards
         run: node --test cloudflare-worker/tests/checkout-group-rider-assignment.test.mjs
+      - name: Whole-checkout Rider acceptance and concurrent retry regression tests
+        run: node --test cloudflare-worker/tests/rider-accept-checkout-group.test.mjs
       - name: Test Admin manual Rider assignment for complete checkout groups
         run: node --test cloudflare-worker/tests/admin-manual-rider-assignment.test.mjs
       - name: Test one Rider minimum per multi-store checkout trip
