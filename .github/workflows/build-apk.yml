@@ -476,7 +476,7 @@ jobs:
         run: |
           sudo apt-get update -y && sudo apt-get install -y imagemagick
 
-          SRC_ICON="public/pwa-512x512.png"
+          SRC_ICON="public/chutki-logo.svg"
           test -f "$SRC_ICON"
           echo "Generating centered Safe-Zone App Icon from: $SRC_ICON"
 
