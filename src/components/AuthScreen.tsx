@@ -473,7 +473,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             }}
           >
             <img
-              src="/pwa-512x512.png"
+              src="/chutki-logo.svg"
               alt={`${brandName} Logo`}
               style={{
                 width: '100%',
@@ -805,7 +805,7 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
           }}
         >
           <img
-            src="/pwa-512x512.png"
+            src="/chutki-logo.svg"
             alt={`${brandName} Logo`}
             style={{
               width: '100%',
