@@ -216,6 +216,14 @@ export interface FeedbackItem {
   createdAt?: number;
 }
 
+export interface HeroBannerConfig {
+  id: string;
+  imageUrl: string;
+  title?: string;
+  tag?: string;
+  active?: boolean;
+}
+
 export interface AdminSettings {
   deliveryPricingConfig?: {
     zones?: Array<{
@@ -281,6 +289,7 @@ export interface AdminSettings {
   heroEmoji?: string;
   extraBannerText?: string;
   customBannerImageUrl?: string;
+  heroBanners?: HeroBannerConfig[];
   activeCouponCode?: string;
   activeCouponDiscount?: number;
   couponMinOrder?: number;
