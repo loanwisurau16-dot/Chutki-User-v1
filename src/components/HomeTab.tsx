@@ -98,10 +98,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const showHero = settings.showHeroBanner !== false;
   const heroSlides = useMemo(() => {
     const configured = Array.isArray(settings.heroBanners)
-      ? settings.heroBanners.filter((banner) => banner && banner.active !== false && typeof banner.imageUrl === 'string' && /^https?:\\/\\//i.test(banner.imageUrl.trim())).slice(0, 4)
+      ? settings.heroBanners.filter((banner) => banner && banner.active !== false && typeof banner.imageUrl === 'string' && /^https?:\/\///i.test(banner.imageUrl.trim())).slice(0, 4)
       : [];
     if (configured.length) return configured;
-    return settings.customBannerImageUrl && /^https?:\\/\\//i.test(settings.customBannerImageUrl.trim())
+    return settings.customBannerImageUrl && /^https?:\/\///i.test(settings.customBannerImageUrl.trim())
       ? [{ id: 'legacy-hero', imageUrl: settings.customBannerImageUrl, title: '', tag: '', active: true }]
       : [];
   }, [settings.heroBanners, settings.customBannerImageUrl]);
