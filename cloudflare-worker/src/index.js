@@ -8599,13 +8599,71 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       statements.push(env.DB.prepare(
         "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_ACCEPT_GROUP_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at=? AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup') AND lower(payment_status) IN ('cod','verified','paid','completed')) != ?"
       ).bind(...expandedIds,a.user.id,now,now,expandedIds.length));
+      // A second tap / retry can race with the first acceptance request.
+      // The winning request has already accepted the full group; the losing
+      // request's conditional UPDATE then changes 0 rows. Re-read D1 and
+      // return idempotent success only when the entire checkout is now
+      // accepted by this same Rider. Never mask split ownership or partial state.
+      const reconcileConcurrentAcceptance=async()=>{
+        try{
+          const committedRows=[];
+          for(const [groupId,group] of groups){
+            const latest=await env.DB.prepare(`
+              SELECT id,rider_id,status,batch_group_id,payment_status,rider_accepted_at
+              FROM orders
+              WHERE COALESCE(NULLIF(batch_group_id,''),id)=?
+                AND LOWER(status) NOT IN ('cancelled','rejected')
+              ORDER BY created_at ASC,id ASC
+            `).bind(groupId).all();
+            const rows=latest.results||[];
+            const expectedIds=group.rows.map(row=>String(row.id)).sort();
+            const currentIds=rows.map(row=>String(row.id)).sort();
+            if(rows.length!==group.rows.length ||
+              currentIds.some((id,index)=>id!==expectedIds[index]) ||
+              rows.some(row=>{
+                const status=String(row.status||'').toLowerCase();
+                return String(row.rider_id||'')!==String(a.user.id) ||
+                  row.rider_accepted_at==null ||
+                  (!acceptableStatuses.includes(status) &&
+                    !['picked_up','out_for_delivery','delivered'].includes(status)) ||
+                  !acceptablePayments.includes(String(row.payment_status||'').toLowerCase());
+              })){
+              return null;
+            }
+            committedRows.push(...rows);
+          }
+          if(committedRows.length!==expandedIds.length) return null;
+          const acceptedAt=committedRows.map(row=>String(row.rider_accepted_at||'')).filter(Boolean).sort()[0]||now;
+          return response({
+            success:true,
+            alreadyAccepted:true,
+            concurrentAcceptance:true,
+            acceptedOrderIds:expandedIds,
+            acceptedAt
+          });
+        }catch{
+          return null;
+        }
+      };
       try {
         const results=await env.DB.batch(statements);
         if(results.slice(0,expandedIds.length).some(result=>Number(result?.meta?.changes||0)!==1)){
-          return response({success:false,message:"Checkout group changed while accepting. No orders were accepted; refresh and retry."},409);
+          const reconciled=await reconcileConcurrentAcceptance();
+          if(reconciled)return reconciled;
+          return response({
+            success:false,
+            code:"CHECKOUT_GROUP_ACCEPTANCE_RACE",
+            message:"Checkout changed while accepting. Refresh the trip and check its latest status before retrying."
+          },409);
         }
       } catch {
-        return response({success:false,message:"Checkout group changed while accepting. No orders were accepted; refresh and retry."},409);
+        const reconciled=await reconcileConcurrentAcceptance();
+        if(reconciled)return reconciled;
+        return response({
+          success:false,
+          code:"CHECKOUT_GROUP_ACCEPTANCE_RACE",
+          message:"Checkout changed while accepting. Refresh the trip and check its latest status before retrying."
+        },409);
       }
       return response({success:true,acceptedOrderIds:expandedIds,acceptedAt:now});
     }
