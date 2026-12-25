@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
-        includeAssets: ['pwa-512x512.png'],
+        includeAssets: ['chutki-logo.svg'],
         manifest: {
           id: '/',
           name: 'Chutki',
@@ -39,9 +39,9 @@ export default defineConfig(({ mode }) => {
           categories: ['shopping', 'food', 'lifestyle'],
           icons: [
             {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
+              src: '/chutki-logo.svg',
+              sizes: 'any',
+              type: 'image/svg+xml',
               purpose: 'any maskable',
             },
           ],
