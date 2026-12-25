@@ -470,44 +470,29 @@ jobs:
           JAVA
 
       # =========================================================================
-      # 1. APP HOME-SCREEN ICON GENERATION (Safe-Zone Centered)
+      # 1. APP HOME-SCREEN ICON GENERATION (Readable complete wordmark)
       # =========================================================================
-      - name: Set Chutki App Logo Icons (Safe-Zone Adjusted)
+      - name: Set Chutki App Logo Icons
         run: |
-          sudo apt-get update -y && sudo apt-get install -y imagemagick
+          sudo apt-get update -y && sudo apt-get install -y imagemagick fonts-dejavu-core
 
           SRC_ICON="public/chutki-logo.svg"
-          test -f "$SRC_ICON"
-          echo "Generating centered Safe-Zone App Icon from: $SRC_ICON"
-
+          test -s "$SRC_ICON"
           RES_DIR="android/app/src/main/res"
 
-          # mdpi
-          convert "$SRC_ICON" -resize 72x72 -background '#ffffff' -gravity center -extent 108x108 "$RES_DIR/mipmap-mdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 44x44 -background '#ffffff' -gravity center -extent 48x48   "$RES_DIR/mipmap-mdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 44x44 -background '#ffffff' -gravity center -extent 48x48   "$RES_DIR/mipmap-mdpi/ic_launcher_round.png"
+          # Rasterize the complete wordmark on a square canvas at high resolution.
+          convert -background white -density 384 "$SRC_ICON" -resize 420x420 -gravity center -extent 512x512 /tmp/chutki-launcher-master.png
+          identify /tmp/chutki-launcher-master.png | grep -F '512x512'
 
-          # hdpi
-          convert "$SRC_ICON" -resize 108x108 -background '#ffffff' -gravity center -extent 162x162 "$RES_DIR/mipmap-hdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 66x66   -background '#ffffff' -gravity center -extent 72x72   "$RES_DIR/mipmap-hdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 66x66   -background '#ffffff' -gravity center -extent 72x72   "$RES_DIR/mipmap-hdpi/ic_launcher_round.png"
+          for spec in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+            density="${spec%%:*}"
+            icon_size="${spec##*:}"
+            mkdir -p "$RES_DIR/mipmap-$density"
+            convert /tmp/chutki-launcher-master.png -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
+            convert /tmp/chutki-launcher-master.png -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
+            convert /tmp/chutki-launcher-master.png -filter Lanczos -resize "$((icon_size * 3 / 2))x$((icon_size * 3 / 2))" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
+          done
 
-          # xhdpi
-          convert "$SRC_ICON" -resize 144x144 -background '#ffffff' -gravity center -extent 216x216 "$RES_DIR/mipmap-xhdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 88x88   -background '#ffffff' -gravity center -extent 96x96   "$RES_DIR/mipmap-xhdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 88x88   -background '#ffffff' -gravity center -extent 96x96   "$RES_DIR/mipmap-xhdpi/ic_launcher_round.png"
-
-          # xxhdpi
-          convert "$SRC_ICON" -resize 216x216 -background '#ffffff' -gravity center -extent 324x324 "$RES_DIR/mipmap-xxhdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 132x132 -background '#ffffff' -gravity center -extent 144x144 "$RES_DIR/mipmap-xxhdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 132x132 -background '#ffffff' -gravity center -extent 144x144 "$RES_DIR/mipmap-xxhdpi/ic_launcher_round.png"
-
-          # xxxhdpi
-          convert "$SRC_ICON" -resize 288x288 -background '#ffffff' -gravity center -extent 432x432 "$RES_DIR/mipmap-xxxhdpi/ic_launcher_foreground.png"
-          convert "$SRC_ICON" -resize 176x176 -background '#ffffff' -gravity center -extent 192x192 "$RES_DIR/mipmap-xxxhdpi/ic_launcher.png"
-          convert "$SRC_ICON" -resize 176x176 -background '#ffffff' -gravity center -extent 192x192 "$RES_DIR/mipmap-xxxhdpi/ic_launcher_round.png"
-
-          # Background green
           sed -i 's/<color name="colorPrimary">.*<\/color>/<color name="colorPrimary">#0c831f<\/color>/' "$RES_DIR/values/colors.xml" || true
 
       # =========================================================================
