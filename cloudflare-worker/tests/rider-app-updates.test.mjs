@@ -16,9 +16,13 @@ test("Rider update manifest is public, package-scoped and served through the Wor
   assert.ok(routes.includes('"Cache-Control", "no-store"'));
 });
 
-test("Rider APK download is proxied from the canonical latest release and rejects HTML", () => {
+test("Rider APK download streams the exact published GitHub release asset and rejects HTML", () => {
   assert.ok(routes.includes('/api/app-updates/rider/download'));
-  assert.ok(routes.includes('releases/latest/download/Chutki-Rider.apk'));
+  assert.ok(routes.includes('api.github.com/repos/loanwisurau16-dot/chutki-rider-d1/releases/latest'));
+  assert.ok(routes.includes('item?.name === "Chutki-Rider.apk"'));
+  assert.ok(routes.includes('item?.state === "uploaded"'));
+  assert.ok(routes.includes('release?.draft !== false'));
+  assert.ok(routes.includes('release?.prerelease === true'));
   assert.ok(routes.includes('contentType.includes("text/html")'));
   assert.ok(routes.includes('"application/vnd.android.package-archive"'));
 });
