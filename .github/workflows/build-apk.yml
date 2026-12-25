@@ -494,22 +494,22 @@ jobs:
             convert "$SRC_ICON" -filter Lanczos -resize "${foreground_size}x${foreground_size}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
           done
 
-          python3 - <<'PY'
-          from pathlib import Path
-          from PIL import Image
-          root = Path("android/app/src/main/res")
-          sizes = {"mdpi": (48,108), "hdpi": (72,162), "xhdpi": (96,216), "xxhdpi": (144,324), "xxxhdpi": (192,432)}
-          for density, (icon_size, foreground_size) in sizes.items():
-              folder = root / f"mipmap-{density}"
-              for name, expected in (("ic_launcher.png", icon_size), ("ic_launcher_round.png", icon_size), ("ic_launcher_foreground.png", foreground_size)):
-                  with Image.open(folder / name) as image:
-                      if image.size != (expected, expected):
-                          raise SystemExit(f"{density}/{name}: unexpected size {image.size}")
-                      colors = image.convert("RGB").getcolors(expected * expected)
-                      if colors is None or len(colors) < 8:
-                          raise SystemExit(f"{density}/{name}: icon is blank or monochrome")
-          print("Launcher icon dimensions and color validation: PASS")
-          PY
+          for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+            density="${spec%%:*}"
+            rest="${spec#*:}"
+            icon_size="${rest%%:*}"
+            foreground_size="${rest##*:}"
+            for item in "ic_launcher.png:${icon_size}" "ic_launcher_round.png:${icon_size}" "ic_launcher_foreground.png:${foreground_size}"; do
+              name="${item%%:*}"
+              expected="${item##*:}"
+              file="$RES_DIR/mipmap-$density/$name"
+              actual="$(identify -format '%wx%h' "$file")"
+              colors="$(identify -format '%k' "$file")"
+              test "$actual" = "${expected}x${expected}" || { echo "Bad dimensions for $file: $actual"; exit 1; }
+              test "$colors" -gt 8 || { echo "Icon has too few colors: $file ($colors)"; exit 1; }
+            done
+          done
+          echo "Launcher icon dimensions and color validation: PASS"
 
           sed -i 's/<color name="colorPrimary">.*<\/color>/<color name="colorPrimary">#0c831f<\/color>/' "$RES_DIR/values/colors.xml" || true
 
