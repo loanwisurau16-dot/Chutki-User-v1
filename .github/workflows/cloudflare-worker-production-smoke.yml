@@ -42,6 +42,8 @@ jobs:
         run: node --test cloudflare-worker/tests/store-order-rejection-idempotency.test.mjs
       - name: Store in-app update proxy regression tests
         run: node --test cloudflare-worker/tests/store-app-update-proxy.test.mjs
+      - name: Customer in-app update proxy regression tests
+        run: node --test cloudflare-worker/tests/customer-app-update-proxy.test.mjs
       - name: Rider COD depositable balance summary regression tests
         run: node --test cloudflare-worker/tests/rider-cod-depositable-balance-summary.test.mjs
 
@@ -61,6 +63,47 @@ jobs:
               process.exit(1);
             }
             console.log("Worker health and D1 connectivity verified.");
+          '
+
+      - name: Verify Customer in-app update manifest and APK proxy are live
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --retry 3 --retry-all-errors --max-time 20 \
+            "$API_BASE_URL/api/app-updates/customer/manifest" \
+            --output customer-update-manifest.json
+          node -e '
+            const manifest = require("./customer-update-manifest.json");
+            const expected = process.env.API_BASE_URL + "/api/app-updates/customer/download";
+            if (manifest.app !== "customer" ||
+                manifest.packageName !== "com.chutki.user" ||
+                !Number.isSafeInteger(Number(manifest.versionCode)) ||
+                Number(manifest.versionCode) < 1 ||
+                manifest.downloadUrl !== expected ||
+                !/^[a-f0-9]{64}$/i.test(String(manifest.sha256 || ""))) {
+              console.error("Unexpected Customer update manifest:", manifest);
+              process.exit(1);
+            }
+            console.log("Customer update manifest is package-scoped and uses the Cloudflare APK proxy.", {versionCode: manifest.versionCode, versionName: manifest.versionName});
+          '
+          curl --silent --show-error --fail --max-time 45 \
+            --dump-header customer-apk-headers.txt \
+            --output customer-apk.bin \
+            "$API_BASE_URL/api/app-updates/customer/download"
+          grep -qi '^content-type: application/vnd.android.package-archive' customer-apk-headers.txt
+          grep -qi '^content-disposition: attachment; filename="Chutki-Customer.apk"' customer-apk-headers.txt
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const manifest = require("./customer-update-manifest.json");
+            const apk = fs.readFileSync("customer-apk.bin");
+            const actual = crypto.createHash("sha256").update(apk).digest("hex");
+            const expected = String(manifest.sha256 || "").toLowerCase();
+            if (!apk.length || actual !== expected) {
+              console.error("Customer APK SHA-256 mismatch:", {actual, expected, bytes: apk.length});
+              process.exit(1);
+            }
+            console.log("Live Customer APK proxy bytes match update.json SHA-256.", {bytes: apk.length});
           '
 
       - name: Verify Store in-app update manifest and APK proxy are live

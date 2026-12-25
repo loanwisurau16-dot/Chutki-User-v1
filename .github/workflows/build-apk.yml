@@ -163,7 +163,7 @@ jobs:
                   new Thread(() -> {
                       HttpURLConnection connection = null;
                       try {
-                          String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";
+                          String manifestUrl = "https://chutki-api.nurhussainpramanik15.workers.dev/api/app-updates/customer/manifest";
                           connection = (HttpURLConnection) new URL(manifestUrl + "?ts=" + System.currentTimeMillis()).openConnection();
                           connection.setRequestMethod("GET");
                           connection.setConnectTimeout(8000);
@@ -193,8 +193,8 @@ jobs:
                           String downloadUrl = json.optString("downloadUrl", "");
                           Uri downloadUri = Uri.parse(downloadUrl);
                           if (!"https".equalsIgnoreCase(downloadUri.getScheme()) ||
-                                  !"github.com".equalsIgnoreCase(downloadUri.getHost()) ||
-                                  !downloadUri.getPath().startsWith("/loanwisurau16-dot/Chutki-User-v1/releases/")) {
+                                  !"chutki-api.nurhussainpramanik15.workers.dev".equalsIgnoreCase(downloadUri.getHost()) ||
+                                  !"/api/app-updates/customer/download".equals(downloadUri.getPath())) {
                               Log.w(TAG, "Update manifest contains an unexpected download URL");
                               return;
                           }

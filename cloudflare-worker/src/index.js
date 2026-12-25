@@ -1774,6 +1774,70 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
+    // Public Customer updater endpoints. The Customer app talks to this Worker,
+    // and the Worker validates and proxies the canonical GitHub release assets.
+    if (url.pathname === "/api/app-updates/customer/manifest" && request.method === "GET") {
+      try {
+        const upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json",
+          { headers: { Accept: "application/json", "Cache-Control": "no-cache" } }
+        );
+        if (!upstream.ok) {
+          return response({ success: false, message: "Customer update manifest is temporarily unavailable" }, 502);
+        }
+
+        const manifest = await upstream.json();
+        const expectedDownloadUrl =
+          "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/Chutki-Customer.apk";
+        if (
+          manifest?.app !== "customer" ||
+          manifest?.packageName !== "com.chutki.user" ||
+          !Number.isSafeInteger(Number(manifest?.versionCode)) ||
+          Number(manifest.versionCode) < 1 ||
+          manifest?.downloadUrl !== expectedDownloadUrl ||
+          !/^[a-f0-9]{64}$/i.test(String(manifest?.sha256 || ""))
+        ) {
+          return response({ success: false, message: "Customer update manifest is invalid" }, 502);
+        }
+
+        manifest.downloadUrl = url.origin + "/api/app-updates/customer/download";
+        const headers = new Headers(responseHeaders);
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Cache-Control", "no-store");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return new Response(JSON.stringify(manifest), { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not load Customer update information" }, 502);
+      }
+    }
+
+    if (url.pathname === "/api/app-updates/customer/download" && request.method === "GET") {
+      try {
+        const upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/Chutki-Customer.apk",
+          { headers: { Accept: "application/octet-stream" } }
+        );
+        const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
+        if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
+          return response({ success: false, message: "Customer APK download is temporarily unavailable" }, 502);
+        }
+
+        const headers = new Headers({
+          "Content-Type": "application/vnd.android.package-archive",
+          'Content-Disposition': 'attachment; filename="Chutki-Customer.apk"',
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff"
+        });
+        const contentLength = upstream.headers.get("content-length");
+        if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > 0) {
+          headers.set("Content-Length", contentLength);
+        }
+        return new Response(upstream.body, { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not download the Customer APK" }, 502);
+      }
+    }
+
     // Public Rider updater endpoints. The Android app talks only to this Worker;
     // the Worker fetches the current GitHub release and proxies the APK stream.
     if (url.pathname === "/api/app-updates/rider/manifest" && request.method === "GET") {

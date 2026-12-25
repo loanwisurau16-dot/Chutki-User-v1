@@ -99,6 +99,8 @@ jobs:
           NODE
       - name: Cloudflare Worker syntax check
         run: node --check cloudflare-worker/src/index.js
+      - name: Customer in-app update proxy and Android updater regression tests
+        run: node --test cloudflare-worker/tests/customer-app-update-proxy.test.mjs
       - name: Store opening hours, IST schedule, manual override and icon preset tests
         run: node --test cloudflare-worker/tests/store-operating-hours.test.mjs
       - name: Admin Store payout UPI read-model regression test
