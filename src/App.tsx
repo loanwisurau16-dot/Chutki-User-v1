@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerOrders, getCustomerCodPolicy, getPublicCatalog, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, logoutCustomer, customerAction, countCustomerVisibleCatalog, normalizeCustomerCatalog, getCustomerBootstrap, getCustomerOrders, getCustomerCodPolicy, getPublicCatalog, requestCustomerPasswordReset, type CloudflareUser, type CustomerBootstrap, type CustomerCodPolicy } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -2693,7 +2693,20 @@ export default function App() {
   };
 
   const handleSendPasswordReset = async () => {
-    showToast('Customer password-reset email is not configured on the Cloudflare backend yet. Contact support for a reset.', 'info');
+    const email = String(currentUser?.email || '').trim();
+    if (!email) {
+      showToast('Your registered email address could not be found. Sign in again and retry.', 'danger');
+      return;
+    }
+    try {
+      await requestCustomerPasswordReset(email);
+      showToast(
+        'If this Customer account is eligible, a 6-digit password reset code has been sent to your registered email. Sign out and use Forgot Password to set a new password.',
+        'info'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not request a password reset code.', 'danger');
+    }
   };
 
   const favCount = Object.keys(customerProfile?.favorites || {}).length;
