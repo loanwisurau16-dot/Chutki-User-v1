@@ -2850,7 +2850,7 @@ export default function App() {
                   switchNav('home');
                 }}
                 style={{
-                  width: '40px',
+                  width: '92px',
                   height: '40px',
                   borderRadius: '11px',
                   overflow: 'hidden',
@@ -2858,20 +2858,20 @@ export default function App() {
                   padding: 0,
                   flexShrink: 0,
                   cursor: 'pointer',
-                  background: '#029b02',
-                  boxShadow: '0 2px 8px rgba(12, 131, 31, 0.22)',
+                  background: '#ffffff',
+                  boxShadow: 'none',
                 }}
                 title={appBrandName}
               >
                 <img
-                  src="/chutki-logo.svg"
+                  src="/chutki-wordmark.jpg"
                   alt={`${appBrandName} Logo`}
                   data-testid="app-header-logo"
                   style={{
                     width: '100%',
                     height: '100%',
-                    objectFit: 'cover',
-                    transform: 'scale(1.05)',
+                    objectFit: 'contain',
+                    transform: 'none',
                     display: 'block',
                   }}
                 />
