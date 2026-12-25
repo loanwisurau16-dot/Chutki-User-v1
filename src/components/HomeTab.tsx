@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { AdminSettings, CategoryDef, MenuItem, Store } from '../types/bazar';
 import {
   DEFAULT_NEARBY_RADIUS_KM,
@@ -96,6 +96,32 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 }) => {
   const activeCat = categories.find((c) => c.id === currentCategoryFilter);
   const showHero = settings.showHeroBanner !== false;
+  const heroSlides = useMemo(() => {
+    const configured = Array.isArray(settings.heroBanners)
+      ? settings.heroBanners.filter((banner) => banner && banner.active !== false && typeof banner.imageUrl === 'string' && /^https?:\\/\\//i.test(banner.imageUrl.trim())).slice(0, 4)
+      : [];
+    if (configured.length) return configured;
+    return settings.customBannerImageUrl && /^https?:\\/\\//i.test(settings.customBannerImageUrl.trim())
+      ? [{ id: 'legacy-hero', imageUrl: settings.customBannerImageUrl, title: '', tag: '', active: true }]
+      : [];
+  }, [settings.heroBanners, settings.customBannerImageUrl]);
+  const [heroIndex, setHeroIndex] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
+  const [heroTouchStartX, setHeroTouchStartX] = useState<number | null>(null);
+
+  useEffect(() => {
+    setHeroIndex(0);
+  }, [heroSlides.length]);
+
+  useEffect(() => {
+    if (!showHero || heroSlides.length < 2 || heroPaused) return;
+    const timer = window.setInterval(() => setHeroIndex((index) => (index + 1) % heroSlides.length), 5000);
+    return () => window.clearInterval(timer);
+  }, [showHero, heroSlides.length, heroPaused]);
+
+  const moveHero = (direction: -1 | 1) => {
+    setHeroIndex((index) => (index + direction + heroSlides.length) % heroSlides.length);
+  };
 
   const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('ALL');
   const [storeSearchQuery, setStoreSearchQuery] = useState<string>('');
@@ -172,51 +198,68 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         </div>
       )}
 
-      {showHero && (
+      {showHero && heroSlides.length > 0 ? (
+        <section
+          className="hero-banner-carousel"
+          id="hero-banner-carousel"
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="Promotional banners"
+          onMouseEnter={() => setHeroPaused(true)}
+          onMouseLeave={() => setHeroPaused(false)}
+          onFocus={() => setHeroPaused(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeroPaused(false);
+          }}
+          onTouchStart={(event) => setHeroTouchStartX(event.touches[0]?.clientX ?? null)}
+          onTouchEnd={(event) => {
+            if (heroTouchStartX === null) return;
+            const delta = (event.changedTouches[0]?.clientX ?? heroTouchStartX) - heroTouchStartX;
+            if (Math.abs(delta) > 45 && heroSlides.length > 1) moveHero(delta < 0 ? 1 : -1);
+            setHeroTouchStartX(null);
+          }}
+        >
+          <div className="hero-banner-track" style={{ transform: `translateX(-${heroIndex * 100}%)` }}>
+            {heroSlides.map((banner, index) => (
+              <div className="hero-banner-slide" key={banner.id || `hero-${index}`} aria-hidden={index !== heroIndex}>
+                <img src={banner.imageUrl} alt={banner.title || banner.tag || `Promotion ${index + 1}`} loading={index === 0 ? 'eager' : 'lazy'} />
+                {(banner.title || banner.tag) && (
+                  <div className="hero-banner-caption">
+                    {banner.tag && <span>{banner.tag}</span>}
+                    {banner.title && <strong>{banner.title}</strong>}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          {heroSlides.length > 1 && (
+            <>
+              <button type="button" className="hero-banner-arrow hero-banner-arrow-left" aria-label="Previous banner" onClick={() => moveHero(-1)}>‹</button>
+              <button type="button" className="hero-banner-arrow hero-banner-arrow-right" aria-label="Next banner" onClick={() => moveHero(1)}>›</button>
+              <div className="hero-banner-dots" role="group" aria-label="Choose banner">
+                {heroSlides.map((banner, index) => (
+                  <button key={banner.id || index} type="button" aria-label={`Show banner ${index + 1}`} aria-current={heroIndex === index ? 'true' : undefined} className={heroIndex === index ? 'active' : ''} onClick={() => setHeroIndex(index)} />
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      ) : showHero ? (
         <div className="promo-hero-card" id="promo-hero-card">
           <div>
-            <span className="promo-tag-pill" id="hero-tag-text">
-              {settings.heroTag || 'Chutki'}
-            </span>
-            <h3
-              style={{ fontWeight: 900, fontSize: '1.15rem', marginTop: '2px' }}
-              id="hero-title-text"
-            >
-              {settings.heroTitle || 'Fresh Groceries Delivered'}
-            </h3>
+            <span className="promo-tag-pill" id="hero-tag-text">{settings.heroTag || 'Chutki'}</span>
+            <h3 style={{ fontWeight: 900, fontSize: '1.15rem', marginTop: '2px' }} id="hero-title-text">{settings.heroTitle || 'Fresh Groceries Delivered'}</h3>
             <p style={{ fontSize: '0.78rem', opacity: 0.95 }} id="hero-sub-text">
-              {settings.heroSubtitle ? (
-                <>
-                  {settings.heroSubtitle} (Free &gt; ₹
-                  <span id="hero-free-del-limit">{freeDeliveryMinOrder}</span>)
-                </>
-              ) : (
-                <>
-                  Shop from any store together! Free Delivery &gt; ₹
-                  <span id="hero-free-del-limit">{freeDeliveryMinOrder}</span>
-                </>
-              )}
+              {settings.heroSubtitle ? <>{settings.heroSubtitle} (Free &gt; ₹<span id="hero-free-del-limit">{freeDeliveryMinOrder}</span>)</> : <>Shop from any store together! Free Delivery &gt; ₹<span id="hero-free-del-limit">{freeDeliveryMinOrder}</span></>}
             </p>
           </div>
-          <div style={{ fontSize: '2.4rem' }} id="hero-emoji-el">
-            {settings.heroEmoji || '🛍️'}
-          </div>
+          <div style={{ fontSize: '2.4rem' }} id="hero-emoji-el">{settings.heroEmoji || '🛍️'}</div>
         </div>
-      )}
+      ) : null}
 
-      {settings.customBannerImageUrl && (
+      {showHero && !heroSlides.length && settings.customBannerImageUrl && (
         <div id="custom-banner-img-wrap">
-          <img
-            id="custom-banner-img"
-            src={settings.customBannerImageUrl}
-            style={{
-              width: '100%',
-              maxHeight: '135px',
-              objectFit: 'cover',
-              display: 'block',
-            }}
-            alt="Promo"
-          />
+          <img id="custom-banner-img" src={settings.customBannerImageUrl} style={{ width: '100%', maxHeight: '135px', objectFit: 'cover', display: 'block' }} alt="Promo" />
         </div>
       )}
 
