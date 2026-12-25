@@ -470,35 +470,32 @@ jobs:
           JAVA
 
       # =========================================================================
-      # 1. APP HOME-SCREEN ICON GENERATION (Safe-zone centered PNG monogram)
+      # 1. APP HOME-SCREEN ICON GENERATION (Vector monogram, adaptive safe zone)
       # =========================================================================
       - name: Set Chutki App Logo Icons
         run: |
-          sudo apt-get update -y && sudo apt-get install -y imagemagick
+          sudo apt-get update -y && sudo apt-get install -y imagemagick librsvg2-bin
 
-          SRC_ICON="public/chutki-app-icon.png"
+          SRC_ICON="public/chutki-app-icon.svg"
           test -s "$SRC_ICON"
-          identify "$SRC_ICON" | grep -F '512x512'
           RES_DIR="android/app/src/main/res"
+          MASTER="/tmp/chutki-app-icon-master.png"
 
-          # Android adaptive icons use a 108dp canvas. The mark itself remains
-          # within the central 66dp safe zone, so OEM launcher masks do not clip it.
+          # Render vector paths directly; no font substitution or text rasterization.
+          rsvg-convert --width=512 --height=512 "$SRC_ICON" > "$MASTER"
+          identify "$MASTER" | grep -F '512x512'
+
+          # Adaptive icon foreground is 108dp; artwork remains inside the central
+          # 66dp safe zone, preventing launcher-mask clipping on Android OEM skins.
           for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
             density="${spec%%:*}"
             rest="${spec#*:}"
             icon_size="${rest%%:*}"
             foreground_size="${rest##*:}"
             mkdir -p "$RES_DIR/mipmap-$density"
-            convert "$SRC_ICON" -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
-            convert "$SRC_ICON" -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
-            convert "$SRC_ICON" -filter Lanczos -resize "${foreground_size}x${foreground_size}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
-          done
-
-          for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
-            density="${spec%%:*}"
-            rest="${spec#*:}"
-            icon_size="${rest%%:*}"
-            foreground_size="${rest##*:}"
+            magick "$MASTER" -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
+            magick "$MASTER" -filter Lanczos -resize "${icon_size}x${icon_size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
+            magick "$MASTER" -filter Lanczos -resize "${foreground_size}x${foreground_size}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
             for item in "ic_launcher.png:${icon_size}" "ic_launcher_round.png:${icon_size}" "ic_launcher_foreground.png:${foreground_size}"; do
               name="${item%%:*}"
               expected="${item##*:}"
