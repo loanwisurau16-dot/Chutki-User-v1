@@ -225,7 +225,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             }}
           >
             {pushPermission === 'granted'
-              ? 'ACTIVE'
+              ? 'PERMISSION ON'
               : pushPermission === 'denied'
                 ? 'BLOCKED'
                 : 'OFF'}
