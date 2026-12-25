@@ -215,8 +215,8 @@ export function usePushNotifications(
           dismissPrompt();
           const welcomeNotif: AppNotification = {
             id: `welcome_${Date.now()}`,
-            title: '🔔 Chutki Alerts Active!',
-            body: 'Aapko live order status, rider delivery PIN aur offers ke alerts milenge.',
+            title: '🔔 Chutki Notifications Active!',
+            body: 'Is device par local notifications allow hain. App band hone par remote alerts abhi configured nahi hain.',
             tag: 'gb-welcome-push',
             type: 'SYSTEM',
             targetTab: 'home',
@@ -224,7 +224,7 @@ export function usePushNotifications(
             read: false,
           };
           pushNotification(welcomeNotif, true);
-          return { granted: true, message: '🔔 Push notifications enabled!' };
+          return { granted: true, message: 'Device notifications allowed. Background remote push abhi configured nahi hai.' };
         }
         return { granted: false, message: 'Notification permission denied in phone settings.' };
       } catch (err) {
@@ -249,7 +249,7 @@ export function usePushNotifications(
         const welcomeNotif: AppNotification = {
           id: `welcome_${Date.now()}`,
           title: '🔔 Chutki Alerts Active!',
-          body: 'You will now receive live order updates, rider arrival PIN & deal alerts.',
+          body: 'Browser notifications are allowed. Background remote push is not configured yet.',
           tag: 'gb-welcome-push',
           type: 'SYSTEM',
           targetTab: 'home',
@@ -259,7 +259,7 @@ export function usePushNotifications(
         pushNotification(welcomeNotif, true);
         return {
           granted: true,
-          message: '🔔 Push notifications enabled! Check your notification tray.',
+          message: 'Browser notifications allowed. Remote alerts while Chutki is closed are not configured yet.',
         };
       }
       return {
@@ -283,8 +283,8 @@ export function usePushNotifications(
     }
     const testNotif: AppNotification = {
       id: `test_${Date.now()}`,
-      title: '⚡ 15-Min Express Order Alert',
-      body: 'Notifications working smoothly! Rider updates will arrive here.',
+      title: '🔔 Chutki Local Test Notification',
+      body: 'This local test confirms this device can show a notification. It does not verify server or background push delivery.',
       tag: `gb-test-${Date.now()}`,
       type: 'ORDER',
       targetTab: 'orders',
@@ -292,7 +292,7 @@ export function usePushNotifications(
       read: false,
     };
     pushNotification(testNotif, true);
-    return { granted: true, message: '🔔 Test notification sent!' };
+    return { granted: true, message: 'Local test notification shown. Server/background push delivery is not configured.' };
   }, [enablePushNotifications, permission, pushNotification]);
 
   return {
