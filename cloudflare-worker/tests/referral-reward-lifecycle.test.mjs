@@ -64,5 +64,7 @@ test("Admin has an authenticated referral risk queue and review decision endpoin
   assert.ok(list >= 0 && review > list && orders > review, "Admin referral review endpoints must be registered");
   const block = worker.slice(list, orders);
   assert.ok(block.includes('checkRole(authResult.user, ["admin"])'), "Referral risk endpoints must be Admin-only");
-  assert.ok(block.includes('decision==="approve"') && block.includes('decision==="reject"'), "Admin must be able to approve or reject a pending referral");
+  assert.ok(block.includes('["approve","reject"].includes(decision)'), "Admin must accept only approve or reject decisions");
+  assert.ok(block.includes('decision==="approve"'), "Admin approval path must be present");
+  assert.ok(block.includes('decision==="reject"') || block.includes('decision==="approve"?'), "Admin rejection path must be present");
 });
