@@ -43,7 +43,7 @@ import {
   sortProductsByProximity,
   sortStoresByProximity,
 } from './bazarLogic';
-import type { DeliveryPartner, MenuItem, Store } from '../types/bazar';
+import type { CartItem, DeliveryPartner, MenuItem, Store } from '../types/bazar';
 
 test('validates Indian mobile numbers and UPI IDs accurately', () => {
   assert.equal(isValidIndianMobile('9876543210'), true);
