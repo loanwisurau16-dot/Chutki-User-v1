@@ -384,6 +384,41 @@ export function matchesKeywordSearch(
   return tokens.every((tk) => haystack.includes(tk));
 }
 
+const SEARCH_ONLY_CATEGORY_PATTERN =
+  /\b(?:adult(?:\s+products?)?|sexual\s+(?:wellness|health|products?)|intimate\s+(?:products?|wellness|care|wash|hygiene)|contraceptives?|family\s+planning)\b/i;
+const SEARCH_ONLY_PRODUCT_PATTERN =
+  /\b(?:condoms?|contraceptives?|lubricants?|lubes?|sexual\s+(?:wellness|health)|intimate\s+(?:products?|wellness|care|wash|hygiene)|delay\s+sprays?|performance\s+gels?|sex\s+toys?|adult\s+toys?)\b/i;
+const SEARCH_ONLY_BRAND_PATTERN =
+  /\b(?:durex|manforce|skore|kama\s?sutra|trojan|kohinoor|nirodh|moods)\b/i;
+
+export function isSearchOnlyProduct(
+  item: Pick<MenuItem, 'name' | 'description' | 'searchKeywords' | 'category'>
+): boolean {
+  const category = String(item.category || '');
+  if (SEARCH_ONLY_CATEGORY_PATTERN.test(category)) return true;
+
+  const productText = `${item.name || ''} ${item.description || ''} ${item.searchKeywords || ''}`;
+  return SEARCH_ONLY_PRODUCT_PATTERN.test(productText) ||
+    SEARCH_ONLY_BRAND_PATTERN.test(productText);
+}
+
+export function isSearchOnlyProductVisible(
+  item: Pick<MenuItem, 'name' | 'description' | 'searchKeywords' | 'category'>,
+  query: string
+): boolean {
+  if (!isSearchOnlyProduct(item)) return true;
+  const cleanQuery = String(query || '').trim();
+  return Boolean(cleanQuery && matchesKeywordSearch(item, '', cleanQuery));
+}
+
+export function isSearchOnlyCategory(
+  category: Pick<CategoryDef, 'id' | 'name' | 'keywords'>
+): boolean {
+  const categoryText = `${category.id || ''} ${category.name || ''} ${(category.keywords || []).join(' ')}`;
+  return SEARCH_ONLY_CATEGORY_PATTERN.test(categoryText) ||
+    SEARCH_ONLY_PRODUCT_PATTERN.test(categoryText);
+}
+
 export function doesItemMatchCategory(
   item: MenuItem,
   categoryId: string,

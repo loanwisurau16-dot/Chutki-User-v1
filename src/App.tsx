@@ -29,6 +29,8 @@ import {
   getCancellableOrdersForGroup,
   groupCustomerOrders,
   isChutkiPlusActive,
+  isSearchOnlyCategory,
+  isSearchOnlyProductVisible,
   isValidIndianMobile,
   matchesKeywordSearch,
   mergePastOrderIntoCart,
@@ -747,10 +749,25 @@ export default function App() {
           active: true,
         });
       }
-      return list;
+      return list.filter((category) => !isSearchOnlyCategory(category));
     }
-    return DEFAULT_CATEGORIES;
+    return DEFAULT_CATEGORIES.filter((category) => !isSearchOnlyCategory(category));
   }, [settings.customCategories]);
+
+  // Adult / sexual-wellness products stay out of browsing until the customer
+  // searches for text that actually matches the product itself (not its store).
+  const visibleMenus = useMemo<
+    Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>
+  >(() => {
+    const query = searchQuery.trim();
+    const filteredMenus: Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>> = {};
+    Object.entries(allMenus).forEach(([storeId, items]) => {
+      filteredMenus[storeId] = Object.fromEntries(
+        Object.entries(items || {}).filter(([, item]) => isSearchOnlyProductVisible(item, query))
+      );
+    });
+    return filteredMenus;
+  }, [allMenus, searchQuery]);
 
   useEffect(() => {
     if (!categories.some((c) => c.id === currentCategoryFilter)) {
@@ -1055,7 +1072,7 @@ export default function App() {
   const filteredProducts = useMemo<MenuItem[]>(() => {
     const query = searchQuery.toLowerCase().trim();
     const list: MenuItem[] = [];
-    Object.entries(allMenus).forEach(([storeId, storeItems]) => {
+    Object.entries(visibleMenus).forEach(([storeId, storeItems]) => {
       const store = stores[storeId];
       if (
         store &&
@@ -1099,7 +1116,7 @@ export default function App() {
   }, [
     activeCustomerLat,
     activeCustomerLng,
-    allMenus,
+    visibleMenus,
     categories,
     currentCategoryFilter,
     customerProfile?.favorites,
@@ -1119,7 +1136,7 @@ export default function App() {
         (s.cuisine || '').toLowerCase().includes(query) ||
         (s.category || '').toLowerCase().includes(query);
       if (storeMetaMatches) return true;
-      return Object.values(allMenus[storeId] || {}).some(
+      return Object.values(visibleMenus[storeId] || {}).some(
         (item) =>
           item &&
           item.available !== false &&
@@ -1135,7 +1152,7 @@ export default function App() {
   }, [
     activeCustomerLat,
     activeCustomerLng,
-    allMenus,
+    visibleMenus,
     nearbyRadiusKm,
     prioritizeNearbyStores,
     searchQuery,
@@ -3189,7 +3206,7 @@ export default function App() {
             categories={categories}
             filteredProducts={filteredProducts}
             approvedStores={approvedStores}
-            allMenus={allMenus}
+            allMenus={visibleMenus}
             favorites={customerProfile?.favorites}
             favoriteStores={customerProfile?.favoriteStores}
             allowFavoriteStores={allowFavoriteStores}
@@ -3452,7 +3469,7 @@ export default function App() {
         <StoreMenuModal
           storeId={menuStoreId}
           stores={stores}
-          allMenus={allMenus}
+          allMenus={visibleMenus}
           favorites={customerProfile?.favorites}
           favoriteStores={customerProfile?.favoriteStores}
           showStockBadges={showStockBadges}
@@ -3472,7 +3489,7 @@ export default function App() {
         <ProductDetailModal
           detailRef={detailItemRef}
           stores={stores}
-          allMenus={allMenus}
+          allMenus={visibleMenus}
           favorites={customerProfile?.favorites}
           showStockBadges={showStockBadges}
           enforceStockLimits={enforceStockLimits}

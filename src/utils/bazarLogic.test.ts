@@ -34,6 +34,9 @@ import {
   groupCustomerOrders,
   isChutkiPlusActive,
   isStoreWithinRadius,
+  isSearchOnlyCategory,
+  isSearchOnlyProduct,
+  isSearchOnlyProductVisible,
   isValidIndianMobile,
   isValidUpiId,
   matchesKeywordSearch,
@@ -62,6 +65,36 @@ test('calculates haversine distance cleanly', () => {
   assert.ok(nearby !== null && nearby > 1.0 && nearby < 1.3);
 
   assert.equal(calculateDistanceKm(undefined, 89.9, 26.4, 89.9), null);
+});
+
+test('adult and sexual-wellness products are visible only on matching product searches', () => {
+  const condom: MenuItem = {
+    itemId: 'adult-1',
+    storeId: 's1',
+    name: 'Durex Extra Safe',
+    description: 'Pack of 3 condoms',
+    searchKeywords: 'condom condoms sexual wellness',
+    category: 'ADULT',
+    price: 99,
+  };
+  const milk: MenuItem = {
+    itemId: 'normal-1',
+    storeId: 's1',
+    name: 'Fresh Milk',
+    category: 'DAIRY',
+    price: 50,
+  };
+
+  assert.equal(isSearchOnlyProduct(condom), true);
+  assert.equal(isSearchOnlyProduct(milk), false);
+  assert.equal(isSearchOnlyProductVisible(condom, ''), false);
+  assert.equal(isSearchOnlyProductVisible(condom, 'condom'), true);
+  assert.equal(isSearchOnlyProductVisible(condom, 'Durex'), true);
+  assert.equal(isSearchOnlyProductVisible(condom, 'milk'), false);
+  assert.equal(isSearchOnlyProductVisible(condom, 'Raju Mart'), false);
+  assert.equal(isSearchOnlyProductVisible(milk, ''), true);
+  assert.equal(isSearchOnlyCategory({ id: 'ADULT', name: 'Adult Products', keywords: [] }), true);
+  assert.equal(isSearchOnlyCategory({ id: 'DAIRY', name: 'Milk & Dairy', keywords: ['milk'] }), false);
 });
 
 test('keyword search and category matching work across Hindi/English grocery terms', () => {
