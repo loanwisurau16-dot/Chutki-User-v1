@@ -429,6 +429,11 @@ export default function App() {
         // A slow response from an old account must never overwrite the current session.
         if (cloudflareSession.getUser()?.uid !== uid) return;
         setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+        if (typeof snapshot.firstOrderFeeOfferEligible === 'boolean') {
+          setCustomerProfile((previous) => previous
+            ? { ...previous, firstOrderFeeOfferEligible: snapshot.firstOrderFeeOfferEligible }
+            : previous);
+        }
       } catch (error) {
         console.warn('[Chutki] Fast order refresh failed; next poll will retry.', error);
       }
@@ -605,6 +610,10 @@ export default function App() {
       : 299;
   const handlingFee =
     settings.handlingFee !== undefined ? Number(settings.handlingFee) : 0;
+  const firstOrderFeeOfferEligible = customerProfile?.firstOrderFeeOfferEligible === true;
+  const firstOrderFeeOfferEnabled = settings.firstOrderFeeOfferEnabled !== false;
+  const firstOrderFreeDeliveryEnabled = settings.firstOrderFreeDeliveryEnabled !== false;
+  const firstOrderFreeHandlingEnabled = settings.firstOrderFreeHandlingEnabled !== false;
   const allowChutkiPlus = settings.allowChutkiPlus !== false;
   const plusPlanPrice =
     settings.plusPlanPrice !== undefined ? Number(settings.plusPlanPrice) : 99;
@@ -2014,8 +2023,13 @@ export default function App() {
       showToast('Is service area mein UPI payment available nahi hai. Dusra payment method choose karein.', 'danger');
       return;
     }
-    const delCharge = Number(deliveryPricing.deliveryFeePaise || 0) / 100;
-    const activeHandling = handlingFee > 0 ? handlingFee : 0;
+    const firstOrderOfferActive = firstOrderFeeOfferEligible && firstOrderFeeOfferEnabled;
+    const delCharge = firstOrderOfferActive && firstOrderFreeDeliveryEnabled
+      ? 0
+      : Number(deliveryPricing.deliveryFeePaise || 0) / 100;
+    const activeHandling = firstOrderOfferActive && firstOrderFreeHandlingEnabled
+      ? 0
+      : handlingFee > 0 ? handlingFee : 0;
     const cleanTip = allowRiderTip
       ? Math.max(0, Math.min(500, Math.round(Number(payload.riderTip || 0))))
       : 0;
@@ -3482,6 +3496,10 @@ export default function App() {
           freeDeliveryMinOrder={freeDeliveryMinOrder}
           deliveryPricingConfig={settings.deliveryPricingConfig}
           handlingFee={handlingFee}
+          firstOrderFeeOfferEligible={firstOrderFeeOfferEligible}
+          firstOrderFeeOfferEnabled={firstOrderFeeOfferEnabled}
+          firstOrderFreeDeliveryEnabled={firstOrderFreeDeliveryEnabled}
+          firstOrderFreeHandlingEnabled={firstOrderFreeHandlingEnabled}
           isPlusActive={isPlusActive}
           allowChutkiPlus={allowChutkiPlus}
           plusPlanPrice={plusPlanPrice}
