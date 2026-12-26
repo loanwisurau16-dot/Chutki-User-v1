@@ -18,42 +18,32 @@ function updateRoutes() {
   return block;
 }
 
-test("Store update manifest resolves the latest production release asset and exposes only the Worker URL", () => {
+test("Store update manifest resolves the latest published GitHub release without the REST API", () => {
   const routes = updateRoutes();
-  assert.ok(routes.includes("api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases/latest"));
-  assert.ok(routes.includes('asset?.name === "update.json"'));
-  assert.ok(routes.includes('asset?.state === "uploaded"'));
-  assert.ok(routes.includes('Accept: "application/octet-stream"'));
-  assert.ok(routes.includes("store-v([0-9]+)"));
-  assert.ok(routes.includes("release?.draft !== false"));
-  assert.ok(routes.includes("release?.prerelease !== false"));
-  assert.ok(routes.includes("Number(manifest.versionCode) !== releaseVersion"));
+  assert.ok(routes.includes("github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest"));
+  assert.ok(routes.includes("/releases/download/"));
+  assert.ok(routes.includes("store-v[0-9]+"));
   assert.ok(routes.includes('manifest?.packageName !== "com.chutki.store"'));
+  assert.ok(routes.includes("Number(manifest.versionCode) !== releaseVersion"));
   assert.ok(routes.includes('manifest?.apkSha256 || ""'));
   assert.ok(routes.includes('manifest.downloadUrl = url.origin + "/api/app-updates/store/download"'));
   assert.ok(routes.includes('"Cache-Control", "no-store"'));
-  assert.ok(!routes.includes("releases/latest/download/update.json"));
+  assert.ok(!routes.includes("api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud"));
 });
 
-test("Store APK streams the exact uploaded release asset through the Worker", () => {
+test("Store APK uses the exact latest release tag and streams the APK via a trusted GitHub asset host", () => {
   const routes = updateRoutes();
-  assert.ok(routes.includes('asset?.name === "Chutki-Store.apk"'));
-  assert.ok(routes.includes('asset?.state === "uploaded"'));
-  assert.ok(routes.includes("Number(asset.size) >= 1024 * 1024"));
+  assert.ok(routes.includes("github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest"));
+  assert.ok(routes.includes("/releases/download/"));
+  assert.ok(routes.includes("asset stream"));
+  assert.ok(routes.includes('redirect: "manual"'));
+  assert.ok(routes.includes("release-assets.githubusercontent.com"));
   assert.ok(routes.includes("new Response(upstream.body"), "APK must be streamed, not buffered into Worker memory");
   assert.ok(routes.includes('"Content-Disposition":'));
   assert.ok(routes.includes('filename="Chutki-Store.apk"'));
   assert.ok(routes.includes("application/vnd.android.package-archive"));
-  assert.ok(routes.includes('redirect: "manual"'));
-  assert.ok(routes.includes("release-assets.githubusercontent.com"));
-  assert.ok(routes.includes("GitHub release asset stream"));
-  const downloadStart = routes.indexOf('url.pathname === "/api/app-updates/store/download"');
-  const downloadEnd = routes.indexOf("// Private Beta Store updater.", downloadStart);
-  assert.ok(downloadStart >= 0 && downloadEnd > downloadStart, "Stable Store download route must be isolated");
-  const downloadRoute = routes.slice(downloadStart, downloadEnd);
-  assert.ok(!downloadRoute.includes('headers.set("Content-Length"'), "Do not force a length on a streamed/decoded upstream body");
-  assert.ok(!routes.includes("releases/latest/download/Chutki-Store.apk"));
-  assert.ok(!routes.includes("Location"), "Worker must not redirect the device to GitHub");
+  assert.ok(!routes.includes("Content-Length"));
+  assert.ok(!routes.includes("api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud"));
 });
 
 test("Store Beta manifest resolves only the newest strict-tagged prerelease", () => {

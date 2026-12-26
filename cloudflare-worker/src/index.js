@@ -1993,55 +1993,57 @@ export default {
     // The Android client still talks only to this Worker; GitHub URLs stay server-side.
     if (url.pathname === "/api/app-updates/store/manifest" && request.method === "GET") {
       try {
-        const releaseResponse = await fetch(
-          "https://api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases/latest",
+        // Resolve the newest published release with GitHub's normal redirect.
+        // Avoid unauthenticated REST API calls and their 60-request/hour limit.
+        const latestRelease = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest",
           {
-            headers: {
-              Accept: "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "Chutki-Store-Updater"
-            },
-            cf: { cacheTtl: 30, cacheEverything: true }
+            redirect: "manual",
+            headers: { Accept: "text/html", "User-Agent": "Chutki-Store-Updater" }
           }
         );
-        if (!releaseResponse.ok) {
-          return response({ success: false, message: "Store release information is temporarily unavailable" }, 502);
-        }
 
-        const release = await releaseResponse.json();
-        const tagMatch = /^store-v([0-9]+)$/.exec(String(release?.tag_name || ""));
-        const releaseVersion = tagMatch ? Number(tagMatch[1]) : 0;
-        if (
-          release?.draft !== false ||
-          release?.prerelease !== false ||
-          !Number.isSafeInteger(releaseVersion) ||
-          releaseVersion < 1
-        ) {
-          return response({ success: false, message: "No published Store production release is available" }, 502);
-        }
-
-        const manifestAsset = Array.isArray(release.assets)
-          ? release.assets.find(asset =>
-              asset?.name === "update.json" &&
-              asset?.state === "uploaded" &&
-              typeof asset?.url === "string" &&
-              Number.isSafeInteger(Number(asset?.size)) &&
-              Number(asset.size) > 0
-            )
-          : null;
-        if (!manifestAsset) {
-          return response({ success: false, message: "Store update manifest asset is missing or invalid" }, 502);
-        }
-
-        const manifestResponse = await fetch(manifestAsset.url, {
-          headers: {
-            Accept: "application/octet-stream",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Chutki-Store-Updater"
+        let releaseLocation = latestRelease.headers.get("location");
+        if (!releaseLocation && latestRelease.status === 200) {
+          const html = await latestRelease.text();
+          const htmlTag = html.match(/\/releases\/tag\/(store-v[0-9]+)/);
+          if (htmlTag) {
+            releaseLocation = "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/tag/" + htmlTag[1];
           }
-        });
+        }
+        let releaseUrl = null;
+        try {
+          if (releaseLocation) releaseUrl = new URL(releaseLocation, "https://github.com");
+          else if (latestRelease.url) releaseUrl = new URL(latestRelease.url);
+        } catch {
+          releaseUrl = null;
+        }
+        const tagMatch = releaseUrl
+          ? /^\/loanwisurau16-dot\/Chutki-store-cloud\/releases\/tag\/(store-v[0-9]+)$/.exec(releaseUrl.pathname)
+          : null;
+        if (!tagMatch) {
+          return response({
+            success: false,
+            message: "Latest Store production release could not be resolved",
+            diagnostic: { upstreamStatus: latestRelease.status }
+          }, 502);
+        }
+
+        const releaseTag = tagMatch[1];
+        const releaseVersion = Number(releaseTag.slice("store-v".length));
+        const manifestResponse = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/download/" + releaseTag + "/update.json",
+          {
+            redirect: "follow",
+            headers: { Accept: "application/json", "User-Agent": "Chutki-Store-Updater" }
+          }
+        );
         if (!manifestResponse.ok) {
-          return response({ success: false, message: "Store update manifest is temporarily unavailable" }, 502);
+          return response({
+            success: false,
+            message: "Store update manifest is temporarily unavailable",
+            diagnostic: { releaseTag, upstreamStatus: manifestResponse.status }
+          }, 502);
         }
 
         const manifest = await manifestResponse.json();
@@ -2051,7 +2053,11 @@ export default {
           Number(manifest.versionCode) !== releaseVersion ||
           !/^[a-f0-9]{64}$/i.test(String(manifest?.apkSha256 || ""))
         ) {
-          return response({ success: false, message: "Store update manifest is invalid" }, 502);
+          return response({
+            success: false,
+            message: "Store update manifest is invalid",
+            diagnostic: { releaseTag, manifestVersionCode: manifest?.versionCode ?? null }
+          }, 502);
         }
 
         manifest.downloadUrl = url.origin + "/api/app-updates/store/download";
@@ -2068,67 +2074,54 @@ export default {
     }
 
     if (url.pathname === "/api/app-updates/store/download" && request.method === "GET") {
-      let stage = "release metadata";
+      let stage = "latest release lookup";
       try {
-        const releaseResponse = await fetch(
-          "https://api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases/latest",
+        const latestRelease = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest",
           {
-            headers: {
-              Accept: "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "Chutki-Store-Updater"
-            },
-            cf: { cacheTtl: 30, cacheEverything: true }
+            redirect: "manual",
+            headers: { Accept: "text/html", "User-Agent": "Chutki-Store-Updater" }
           }
         );
-        if (!releaseResponse.ok) {
-          return response({
-            success: false,
-            message: "Store release information is temporarily unavailable",
-            diagnostic: { stage, upstreamStatus: releaseResponse.status }
-          }, 502);
-        }
 
-        const release = await releaseResponse.json();
-        const tagMatch = /^store-v([0-9]+)$/.exec(String(release?.tag_name || ""));
-        if (release?.draft !== false || release?.prerelease !== false || !tagMatch) {
-          return response({
-            success: false,
-            message: "No published Store production release is available",
-            diagnostic: { stage, releaseTag: String(release?.tag_name || ""), draft: release?.draft, prerelease: release?.prerelease }
-          }, 502);
-        }
-
-        stage = "release asset lookup";
-        const apkAsset = Array.isArray(release.assets)
-          ? release.assets.find(asset =>
-              asset?.name === "Chutki-Store.apk" &&
-              asset?.state === "uploaded" &&
-              typeof asset?.url === "string" &&
-              Number.isSafeInteger(Number(asset?.size)) &&
-              Number(asset.size) >= 1024 * 1024
-            )
-          : null;
-        if (!apkAsset) {
-          return response({
-            success: false,
-            message: "Store APK release asset is missing or invalid",
-            diagnostic: {
-              stage,
-              assets: Array.isArray(release.assets) ? release.assets.map(asset => ({ name: asset?.name, state: asset?.state, size: asset?.size })) : []
-            }
-          }, 502);
-        }
-
-        stage = "GitHub asset download";
-        let upstream = await fetch(apkAsset.url, {
-          redirect: "manual",
-          headers: {
-            Accept: "application/octet-stream",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Chutki-Store-Updater"
+        let releaseLocation = latestRelease.headers.get("location");
+        if (!releaseLocation && latestRelease.status === 200) {
+          const html = await latestRelease.text();
+          const htmlTag = html.match(/\/releases\/tag\/(store-v[0-9]+)/);
+          if (htmlTag) {
+            releaseLocation = "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/tag/" + htmlTag[1];
           }
-        });
+        }
+        let releaseUrl = null;
+        try {
+          if (releaseLocation) releaseUrl = new URL(releaseLocation, "https://github.com");
+          else if (latestRelease.url) releaseUrl = new URL(latestRelease.url);
+        } catch {
+          releaseUrl = null;
+        }
+        const tagMatch = releaseUrl
+          ? /^\/loanwisurau16-dot\/Chutki-store-cloud\/releases\/tag\/(store-v[0-9]+)$/.exec(releaseUrl.pathname)
+          : null;
+        if (!tagMatch) {
+          return response({
+            success: false,
+            message: "Latest Store production release could not be resolved",
+            diagnostic: { stage, upstreamStatus: latestRelease.status }
+          }, 502);
+        }
+
+        const releaseTag = tagMatch[1];
+        stage = "GitHub release APK download";
+        let upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/download/" + releaseTag + "/Chutki-Store.apk",
+          {
+            redirect: "manual",
+            headers: {
+              Accept: "application/vnd.android.package-archive",
+              "User-Agent": "Chutki-Store-Updater"
+            }
+          }
+        );
 
         if ([301, 302, 303, 307, 308].includes(upstream.status)) {
           const location = upstream.headers.get("location");
@@ -2136,7 +2129,7 @@ export default {
             return response({
               success: false,
               message: "GitHub did not provide a Store APK download location",
-              diagnostic: { stage, upstreamStatus: upstream.status }
+              diagnostic: { stage, upstreamStatus: upstream.status, releaseTag }
             }, 502);
           }
           let redirectUrl;
@@ -2146,7 +2139,7 @@ export default {
             return response({
               success: false,
               message: "GitHub provided an invalid Store APK download location",
-              diagnostic: { stage, upstreamStatus: upstream.status }
+              diagnostic: { stage, upstreamStatus: upstream.status, releaseTag }
             }, 502);
           }
           const allowedRedirectHosts = new Set([
@@ -2158,7 +2151,7 @@ export default {
             return response({
               success: false,
               message: "GitHub provided an untrusted Store APK download host",
-              diagnostic: { stage, redirectHost: redirectUrl.hostname }
+              diagnostic: { stage, redirectHost: redirectUrl.hostname, releaseTag }
             }, 502);
           }
           stage = "GitHub release asset stream";
@@ -2175,6 +2168,7 @@ export default {
             message: "Store APK asset stream is temporarily unavailable",
             diagnostic: {
               stage,
+              releaseTag,
               upstreamStatus: upstream.status,
               contentType: contentType || null,
               hasBody: Boolean(upstream.body)
