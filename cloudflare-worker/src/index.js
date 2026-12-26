@@ -958,6 +958,21 @@ async function applyDeliveredCustomerReferral(env, userId, customerName) {
     const riskSignal = await env.DB.prepare("SELECT status FROM referral_risk_signals WHERE referred_customer_id=? LIMIT 1").bind(userId).first();
     if (riskSignal && !["clear", "approved"].includes(String(riskSignal.status || "").toLowerCase())) return false;
 
+    // Re-screen pre-migration referrals too, so an old disposable-email signup
+    // cannot receive a bonus simply because it predates the risk-signal table.
+    if (!riskSignal) {
+      const blocklist = await loadDisposableEmailDomainList();
+      if (!blocklist.available || isDisposableEmailDomain(profile.email, blocklist.domains)) return false;
+      const legacyPhone = normalizeIndianPhone(profile.phone);
+      if (legacyPhone) {
+        const duplicatePhone = await env.DB.prepare(
+          "SELECT id FROM users WHERE role='customer' AND id<>? AND " +
+          "substr(replace(replace(replace(replace(replace(COALESCE(phone,''),'+',''),' ',''),'-',''),'(',''),')',''),-10)=? LIMIT 1"
+        ).bind(userId, legacyPhone).first();
+        if (duplicatePhone) return false;
+      }
+    }
+
     const qualifyingGroup = await env.DB.prepare(
       "SELECT COALESCE(NULLIF(batch_group_id,''),id) AS group_id, COUNT(*) AS delivered_orders, " +
       "SUM(CASE WHEN LOWER(COALESCE(payment_status,'')) IN ('cod','verified','paid','completed') THEN 1 ELSE 0 END) AS eligible_payment_orders " +
