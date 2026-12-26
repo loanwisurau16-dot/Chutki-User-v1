@@ -9,12 +9,14 @@ on:
       - main
     paths:
       - "cloudflare-worker/src/**"
+      - "cloudflare-worker/tests/customer-app-update-proxy.test.mjs"
       - ".github/workflows/cloudflare-worker-production-smoke.yml"
   pull_request:
     branches:
       - main
     paths:
       - "cloudflare-worker/src/**"
+      - "cloudflare-worker/tests/customer-app-update-proxy.test.mjs"
       - ".github/workflows/cloudflare-worker-production-smoke.yml"
   workflow_dispatch:
 
