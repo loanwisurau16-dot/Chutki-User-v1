@@ -1881,109 +1881,218 @@ export default {
       }
     }
 
-    // Public Rider updater endpoints. The Android app talks only to this Worker;
-    // the Worker fetches the current GitHub release and proxies the APK stream.
+    // Public Rider updater endpoints. Resolve the exact published GitHub release
+    // through the normal release-page redirect, not the rate-limited unauthenticated REST API.
+    // The Android app talks only to this Worker; GitHub URLs stay server-side.
     if (url.pathname === "/api/app-updates/rider/manifest" && request.method === "GET") {
       try {
-        const upstream = await fetch(
-          "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/update.json",
-          { headers: { Accept: "application/json", "Cache-Control": "no-cache" } }
+        const latestRelease = await fetch(
+          "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest",
+          {
+            redirect: "manual",
+            headers: { Accept: "text/html", "User-Agent": "Chutki-Rider-Updater" }
+          }
         );
-        if (!upstream.ok) {
-          return response({ success: false, message: "Rider update manifest is temporarily unavailable" }, 502);
+
+        let releaseLocation = latestRelease.headers.get("location");
+        if (!releaseLocation && latestRelease.status === 200) {
+          const html = await latestRelease.text();
+          const htmlTag = html.match(/\/releases\/tag\/(rider-v[0-9]+)/);
+          if (htmlTag) {
+            releaseLocation = "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/tag/" + htmlTag[1];
+          }
         }
 
-        const manifest = await upstream.json();
+        let releaseUrl = null;
+        try {
+          if (releaseLocation) releaseUrl = new URL(releaseLocation, "https://github.com");
+          else if (latestRelease.url) releaseUrl = new URL(latestRelease.url);
+        } catch {
+          releaseUrl = null;
+        }
+        const tagMatch = releaseUrl
+          ? /^\/loanwisurau16-dot\/chutki-rider-d1\/releases\/tag\/(rider-v[0-9]+)$/.exec(releaseUrl.pathname)
+          : null;
+        if (!tagMatch) {
+          return response({
+            success: false,
+            message: "Latest Rider production release could not be resolved",
+            diagnostic: { upstreamStatus: latestRelease.status }
+          }, 502);
+        }
+
+        const releaseTag = tagMatch[1];
+        const releaseVersion = Number(releaseTag.slice("rider-v".length));
+        const manifestResponse = await fetch(
+          "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/download/" + releaseTag + "/update.json",
+          {
+            redirect: "follow",
+            headers: { Accept: "application/json", "User-Agent": "Chutki-Rider-Updater" }
+          }
+        );
+        if (!manifestResponse.ok) {
+          return response({
+            success: false,
+            message: "Rider update manifest is temporarily unavailable",
+            diagnostic: { releaseTag, upstreamStatus: manifestResponse.status }
+          }, 502);
+        }
+
+        const manifest = await manifestResponse.json();
         const expectedDownloadUrl =
           "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/Chutki-Rider.apk";
         if (
           manifest?.app !== "rider" ||
           manifest?.packageName !== "com.aistudio.gossaigaonfleet.rx7k2m" ||
           !Number.isSafeInteger(Number(manifest?.versionCode)) ||
-          Number(manifest.versionCode) < 1 ||
-          manifest?.downloadUrl !== expectedDownloadUrl
+          Number(manifest.versionCode) !== releaseVersion ||
+          manifest?.downloadUrl !== expectedDownloadUrl ||
+          !/^[a-f0-9]{64}$/i.test(String(manifest?.apkSha256 || ""))
         ) {
-          return response({ success: false, message: "Rider update manifest is invalid" }, 502);
+          return response({
+            success: false,
+            message: "Rider update manifest is invalid",
+            diagnostic: { releaseTag, manifestVersionCode: manifest?.versionCode ?? null }
+          }, 502);
         }
 
         manifest.downloadUrl = url.origin + "/api/app-updates/rider/download";
         const headers = new Headers(responseHeaders);
         headers.set("Content-Type", "application/json; charset=utf-8");
         headers.set("Cache-Control", "no-store");
+        headers.set("Pragma", "no-cache");
         headers.set("X-Content-Type-Options", "nosniff");
         return new Response(JSON.stringify(manifest), { status: 200, headers });
-      } catch {
+      } catch (error) {
+        console.warn("RIDER_UPDATE_MANIFEST_PROXY_FAILED", String(error?.message || error).slice(0, 180));
         return response({ success: false, message: "Could not load Rider update information" }, 502);
       }
     }
 
     if (url.pathname === "/api/app-updates/rider/download" && request.method === "GET") {
+      let stage = "latest release lookup";
       try {
-        // Resolve the exact published APK asset via GitHub's Releases API.
-        // Avoid the large-binary /releases/latest/download redirect, which
-        // can fail while streaming through some Worker edge locations.
-        const releaseResponse = await fetch(
-          "https://api.github.com/repos/loanwisurau16-dot/chutki-rider-d1/releases/latest",
+        const latestRelease = await fetch(
+          "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest",
           {
-            headers: {
-              Accept: "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "Chutki-Rider-Updater"
-            },
-            cf: { cacheTtl: 30, cacheEverything: true }
+            redirect: "manual",
+            headers: { Accept: "text/html", "User-Agent": "Chutki-Rider-Updater" }
           }
         );
-        if (!releaseResponse.ok) {
-          return response({ success: false, message: "Rider release information is temporarily unavailable" }, 502);
-        }
 
-        const release = await releaseResponse.json();
-        if (
-          release?.draft !== false ||
-          release?.prerelease === true ||
-          !/^rider-v\\d+$/.test(String(release?.tag_name || ""))
-        ) {
-          return response({ success: false, message: "No published Rider production release is available" }, 502);
-        }
-
-        const asset = Array.isArray(release.assets)
-          ? release.assets.find(item =>
-              item?.name === "Chutki-Rider.apk" &&
-              item?.state === "uploaded" &&
-              typeof item?.url === "string"
-            )
-          : null;
-        if (!asset || !Number.isSafeInteger(Number(asset.size)) || Number(asset.size) < 1024 * 1024) {
-          return response({ success: false, message: "Rider APK release asset is missing or invalid" }, 502);
-        }
-
-        const upstream = await fetch(asset.url, {
-          headers: {
-            Accept: "application/octet-stream",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Chutki-Rider-Updater"
+        let releaseLocation = latestRelease.headers.get("location");
+        if (!releaseLocation && latestRelease.status === 200) {
+          const html = await latestRelease.text();
+          const htmlTag = html.match(/\/releases\/tag\/(rider-v[0-9]+)/);
+          if (htmlTag) {
+            releaseLocation = "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/tag/" + htmlTag[1];
           }
-        });
+        }
+
+        let releaseUrl = null;
+        try {
+          if (releaseLocation) releaseUrl = new URL(releaseLocation, "https://github.com");
+          else if (latestRelease.url) releaseUrl = new URL(latestRelease.url);
+        } catch {
+          releaseUrl = null;
+        }
+        const tagMatch = releaseUrl
+          ? /^\/loanwisurau16-dot\/chutki-rider-d1\/releases\/tag\/(rider-v[0-9]+)$/.exec(releaseUrl.pathname)
+          : null;
+        if (!tagMatch) {
+          return response({
+            success: false,
+            message: "Latest Rider production release could not be resolved",
+            diagnostic: { stage, upstreamStatus: latestRelease.status }
+          }, 502);
+        }
+
+        const releaseTag = tagMatch[1];
+        stage = "GitHub release APK download";
+        let upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/download/" + releaseTag + "/Chutki-Rider.apk",
+          {
+            redirect: "manual",
+            headers: {
+              Accept: "application/vnd.android.package-archive",
+              "User-Agent": "Chutki-Rider-Updater"
+            }
+          }
+        );
+
+        if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+          const location = upstream.headers.get("location");
+          if (!location) {
+            return response({
+              success: false,
+              message: "GitHub did not provide a Rider APK download location",
+              diagnostic: { stage, upstreamStatus: upstream.status, releaseTag }
+            }, 502);
+          }
+
+          let redirectUrl;
+          try {
+            redirectUrl = new URL(location);
+          } catch {
+            return response({
+              success: false,
+              message: "GitHub provided an invalid Rider APK download location",
+              diagnostic: { stage, upstreamStatus: upstream.status, releaseTag }
+            }, 502);
+          }
+
+          const allowedRedirectHosts = new Set([
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "github.com"
+          ]);
+          if (redirectUrl.protocol !== "https:" || !allowedRedirectHosts.has(redirectUrl.hostname)) {
+            return response({
+              success: false,
+              message: "GitHub provided an untrusted Rider APK download host",
+              diagnostic: { stage, redirectHost: redirectUrl.hostname, releaseTag }
+            }, 502);
+          }
+
+          stage = "GitHub release asset stream";
+          upstream = await fetch(redirectUrl.toString(), {
+            redirect: "follow",
+            headers: { "User-Agent": "Chutki-Rider-Updater" }
+          });
+        }
+
         const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
         if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
-          return response({ success: false, message: "Rider APK asset stream is temporarily unavailable" }, 502);
+          return response({
+            success: false,
+            message: "Rider APK asset stream is temporarily unavailable",
+            diagnostic: {
+              stage,
+              releaseTag,
+              upstreamStatus: upstream.status,
+              contentType: contentType || null,
+              hasBody: Boolean(upstream.body)
+            }
+          }, 502);
         }
 
         const headers = new Headers({
           "Content-Type": "application/vnd.android.package-archive",
-          'Content-Disposition': 'attachment; filename="Chutki-Rider.apk"',
+          "Content-Disposition": 'attachment; filename="Chutki-Rider.apk"',
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff"
         });
-        const contentLength = upstream.headers.get("content-length");
-        if (contentLength && /^\\d+$/.test(contentLength) && Number(contentLength) > 0) {
-          headers.set("Content-Length", contentLength);
-        } else {
-          headers.set("Content-Length", String(asset.size));
-        }
         return new Response(upstream.body, { status: 200, headers });
-      } catch {
-        return response({ success: false, message: "Could not download the Rider APK" }, 502);
+      } catch (error) {
+        console.warn("RIDER_APK_PROXY_FAILED", JSON.stringify({
+          stage,
+          error: String(error?.message || error).slice(0, 180)
+        }));
+        return response({
+          success: false,
+          message: "Could not download the Rider APK",
+          diagnostic: { stage }
+        }, 502);
       }
     }
 

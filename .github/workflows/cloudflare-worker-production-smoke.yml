@@ -119,6 +119,60 @@ jobs:
           console.log("Store APK proxy streamed and checksum verified.", {bytes});
           NODE
 
+      - name: Verify Rider in-app update manifest and APK proxy are live
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import crypto from "node:crypto";
+
+          const base = process.env.API_BASE_URL;
+          const manifestResponse = await fetch(base + "/api/app-updates/rider/manifest");
+          const manifestBody = await manifestResponse.text();
+          if (!manifestResponse.ok) {
+            console.error("Rider manifest HTTP", manifestResponse.status, manifestBody.slice(0, 2000));
+            process.exit(1);
+          }
+
+          const manifest = JSON.parse(manifestBody);
+          const expectedDownload = base + "/api/app-updates/rider/download";
+          assert.equal(manifest.app, "rider");
+          assert.equal(manifest.packageName, "com.aistudio.gossaigaonfleet.rx7k2m");
+          assert.ok(Number.isSafeInteger(Number(manifest.versionCode)));
+          assert.equal(manifest.downloadUrl, expectedDownload);
+          assert.match(String(manifest.apkSha256 || ""), /^[a-f0-9]{64}$/i);
+          console.log("Rider manifest is live.", {versionCode: manifest.versionCode, versionName: manifest.versionName});
+
+          const apkResponse = await fetch(manifest.downloadUrl);
+          if (!apkResponse.ok) {
+            const errorBody = await apkResponse.text();
+            console.error("Rider APK proxy HTTP", apkResponse.status, errorBody.slice(0, 2000));
+            process.exit(1);
+          }
+
+          assert.equal(apkResponse.headers.get("content-type"), "application/vnd.android.package-archive");
+          assert.match(apkResponse.headers.get("content-disposition") || "", /filename="Chutki-Rider\.apk"/i);
+          assert.ok(apkResponse.body, "Rider APK response must include a streamed body");
+
+          const hash = crypto.createHash("sha256");
+          const reader = apkResponse.body.getReader();
+          let bytes = 0;
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            hash.update(value);
+            bytes += value.byteLength;
+          }
+
+          const actual = hash.digest("hex");
+          const expected = String(manifest.apkSha256).toLowerCase();
+          if (bytes < 1024 * 1024 || actual !== expected) {
+            console.error("Rider APK checksum mismatch", {bytes, actual, expected});
+            process.exit(1);
+          }
+          console.log("Rider APK proxy streamed and checksum verified.", {bytes});
+          NODE
+
       - name: Verify Customer in-app update manifest and APK proxy are live
         shell: bash
         run: |
