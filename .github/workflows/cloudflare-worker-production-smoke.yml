@@ -87,13 +87,16 @@ jobs:
             }
             console.log("Store update manifest uses the Cloudflare download endpoint.");
           '
-          status="$(curl --silent --show-error --max-time 45 \\
-            --dump-header store-apk-headers.txt \\
-            --output store-apk.bin \\
-            --write-out "%{http_code}" \\
+          set +e
+          status="$(curl -q --silent --show-error --max-time 45 \
+            --dump-header store-apk-headers.txt \
+            --output store-apk.bin \
+            --write-out "%{http_code}" \
             "$API_BASE_URL/api/app-updates/store/download")"
-          if [[ "$status" != "200" ]]; then
-            echo "Unexpected Store APK proxy HTTP status: $status"
+          curl_status=$?
+          set -e
+          if [[ "$curl_status" -ne 0 || "$status" != "200" ]]; then
+            echo "Unexpected Store APK proxy HTTP status: $status (curl exit $curl_status)"
             cat store-apk.bin
             exit 1
           fi
