@@ -20,7 +20,7 @@ test("referral reward helper requires the first fully delivered, eligible checko
   const helper = worker.slice(start, end);
   for (const token of [
     "referral_risk_signals",
-    "status IN ('clear', 'approved')",
+    "![\"clear\", \"approved\"].includes(String(riskSignal.status || \"\").toLowerCase())",
     "LOWER(status)='delivered'",
     "'cod','verified','paid','completed'",
     "FIRST_DELIVERED_PAID_CHECKOUT",
@@ -38,7 +38,7 @@ test("customer registration records disposable-domain, phone, device and IP risk
     "normalizeIndianPhone(body.phone)",
     "loadDisposableEmailDomainList()",
     "isDisposableEmailDomain(emailDomain,blocklist.domains)",
-    "PHONE_ALREADY_USED",
+    "phoneAlreadyUsed:Boolean(existingPhone)",
     "deviceHash",
     "ipHash",
     "referral_risk_signals",
