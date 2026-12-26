@@ -24,6 +24,9 @@ test("referral reward helper requires the first fully delivered, eligible checko
     "LOWER(status)='delivered'",
     "'cod','verified','paid','completed'",
     "FIRST_DELIVERED_PAID_CHECKOUT",
+    "Re-screen pre-migration referrals too",
+    "normalizeIndianPhone(profile.phone)",
+    "isDisposableEmailDomain(profile.email, blocklist.domains)",
     "INSERT OR IGNORE INTO admin_documents",
     "referralPending',false"
   ]) assert.ok(helper.includes(token), "Missing referral reward safeguard: "+token);
