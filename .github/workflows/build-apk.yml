@@ -280,7 +280,8 @@ jobs:
                           int status = connection.getResponseCode();
                           if (status < 200 || status >= 300) throw new IllegalStateException("APK download HTTP " + status);
                           String finalHost = connection.getURL().getHost();
-                          if (!"github.com".equalsIgnoreCase(finalHost) &&
+                          if (!"chutki-api.nurhussainpramanik15.workers.dev".equalsIgnoreCase(finalHost) &&
+                                  !"github.com".equalsIgnoreCase(finalHost) &&
                                   !"release-assets.githubusercontent.com".equalsIgnoreCase(finalHost) &&
                                   !"objects.githubusercontent.com".equalsIgnoreCase(finalHost)) {
                               throw new SecurityException("APK download redirected to an untrusted host");
