@@ -1910,72 +1910,134 @@ export default {
     }
 
     if (url.pathname === "/api/app-updates/customer/download" && request.method === "GET") {
+      let stage = "latest release lookup";
+      let releaseTag = null;
       try {
-        // Resolve the release asset through GitHub's public Releases API. The
-        // direct /releases/latest/download binary redirect can be unreliable
-        // for APK streams from some Worker edge locations.
-        const releaseResponse = await fetch(
-          "https://api.github.com/repos/loanwisurau16-dot/Chutki-User-v1/releases/latest",
+        // Use the canonical GitHub Releases redirect, then follow the exact APK
+        // asset redirect explicitly. The Releases API asset stream is unreliable
+        // from some Worker edge locations and can return HTTP 502.
+        const latestRelease = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest",
           {
-            headers: {
-              Accept: "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "Chutki-Customer-Updater"
-            },
-            cf: { cacheTtl: 30, cacheEverything: true }
+            redirect: "manual",
+            headers: { Accept: "text/html", "User-Agent": "Chutki-Customer-Updater" }
           }
         );
-        if (!releaseResponse.ok) {
-          return response({ success: false, message: "Customer release information is temporarily unavailable" }, 502);
-        }
 
-        const release = await releaseResponse.json();
-        if (
-          release?.draft !== false ||
-          release?.prerelease === true ||
-          !/^customer-v\d+$/.test(String(release?.tag_name || ""))
-        ) {
-          return response({ success: false, message: "No published Customer production release is available" }, 502);
-        }
-
-        const asset = Array.isArray(release.assets)
-          ? release.assets.find(item =>
-              item?.name === "Chutki-Customer.apk" &&
-              item?.state === "uploaded" &&
-              typeof item?.url === "string"
-            )
-          : null;
-        if (!asset || !Number.isSafeInteger(Number(asset.size)) || Number(asset.size) < 1024) {
-          return response({ success: false, message: "Customer APK release asset is missing or invalid" }, 502);
-        }
-
-        const upstream = await fetch(asset.url, {
-          headers: {
-            Accept: "application/octet-stream",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Chutki-Customer-Updater"
+        let releaseLocation = latestRelease.headers.get("location");
+        if (!releaseLocation && latestRelease.status === 200) {
+          const html = await latestRelease.text();
+          const htmlTag = html.match(/\\/releases\\/tag\\/(customer-v[0-9]+)/);
+          if (htmlTag) {
+            releaseLocation = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/tag/" + htmlTag[1];
           }
-        });
+        }
+
+        let releaseUrl = null;
+        try {
+          if (releaseLocation) releaseUrl = new URL(releaseLocation, "https://github.com");
+          else if (latestRelease.url) releaseUrl = new URL(latestRelease.url);
+        } catch {
+          releaseUrl = null;
+        }
+        const tagMatch = releaseUrl
+          ? /^\\/loanwisurau16-dot\\/Chutki-User-v1\\/releases\\/tag\\/(customer-v[0-9]+)$/.exec(releaseUrl.pathname)
+          : null;
+        if (!tagMatch) {
+          return response({
+            success: false,
+            message: "Latest Customer production release could not be resolved",
+            diagnostic: { stage, upstreamStatus: latestRelease.status }
+          }, 502);
+        }
+
+        releaseTag = tagMatch[1];
+        stage = "GitHub release APK download";
+        let upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/download/" + releaseTag + "/Chutki-Customer.apk",
+          {
+            redirect: "manual",
+            headers: {
+              Accept: "application/vnd.android.package-archive",
+              "User-Agent": "Chutki-Customer-Updater"
+            }
+          }
+        );
+
+        if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+          const location = upstream.headers.get("location");
+          if (!location) {
+            return response({
+              success: false,
+              message: "GitHub did not provide a Customer APK download location",
+              diagnostic: { stage, upstreamStatus: upstream.status, releaseTag }
+            }, 502);
+          }
+
+          let redirectUrl;
+          try {
+            redirectUrl = new URL(location);
+          } catch {
+            return response({
+              success: false,
+              message: "GitHub provided an invalid Customer APK download location",
+              diagnostic: { stage, upstreamStatus: upstream.status, releaseTag }
+            }, 502);
+          }
+
+          const allowedRedirectHosts = new Set([
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "github.com"
+          ]);
+          if (redirectUrl.protocol !== "https:" || !allowedRedirectHosts.has(redirectUrl.hostname)) {
+            return response({
+              success: false,
+              message: "GitHub provided an untrusted Customer APK download host",
+              diagnostic: { stage, redirectHost: redirectUrl.hostname, releaseTag }
+            }, 502);
+          }
+
+          stage = "GitHub release asset stream";
+          upstream = await fetch(redirectUrl.toString(), {
+            redirect: "follow",
+            headers: { "User-Agent": "Chutki-Customer-Updater" }
+          });
+        }
+
         const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
         if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
-          return response({ success: false, message: "Customer APK asset stream is temporarily unavailable" }, 502);
+          return response({
+            success: false,
+            message: "Customer APK asset stream is temporarily unavailable",
+            diagnostic: {
+              stage,
+              releaseTag,
+              upstreamStatus: upstream.status,
+              contentType: contentType || null,
+              hasBody: Boolean(upstream.body)
+            }
+          }, 502);
         }
 
         const headers = new Headers({
           "Content-Type": "application/vnd.android.package-archive",
-          'Content-Disposition': 'attachment; filename="Chutki-Customer.apk"',
+          "Content-Disposition": 'attachment; filename="Chutki-Customer.apk"',
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff"
         });
-        const contentLength = upstream.headers.get("content-length");
-        if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > 0) {
-          headers.set("Content-Length", contentLength);
-        } else {
-          headers.set("Content-Length", String(asset.size));
-        }
         return new Response(upstream.body, { status: 200, headers });
-      } catch {
-        return response({ success: false, message: "Could not download the Customer APK" }, 502);
+      } catch (error) {
+        console.warn("CUSTOMER_APK_PROXY_FAILED", JSON.stringify({
+          stage,
+          releaseTag,
+          error: String(error?.message || error).slice(0, 180)
+        }));
+        return response({
+          success: false,
+          message: "Could not download the Customer APK",
+          diagnostic: { stage, releaseTag }
+        }, 502);
       }
     }
 
