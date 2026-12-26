@@ -15,6 +15,15 @@ import {
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
 import { isMaintenanceCustomerAllowed } from "./maintenance-access.mjs";
 import { decodeHeroBannerDataUrl, getHeroBannerObjectKey } from "./hero-banner-images.mjs";
+import {
+  DISPOSABLE_EMAIL_LIST_URL,
+  FALLBACK_DISPOSABLE_EMAIL_DOMAINS,
+  assessReferralRisk,
+  isDisposableEmailDomain,
+  normalizeEmailDomain,
+  normalizeIndianPhone,
+  parseDisposableEmailDomains
+} from "./referral-abuse.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
 const PAYTM_SERVER_SIDE_FLOW_IMPLEMENTED = true;
@@ -875,20 +884,89 @@ async function verifyCustomerAuthCode(env, userId, purpose, code) {
 }
 
 
-async function applyVerifiedCustomerReferral(env, userId, customerName) {
+let disposableEmailDomainMemoryCache = null;
+let disposableEmailDomainMemoryCacheAt = 0;
+
+async function loadDisposableEmailDomainList() {
+  const now = Date.now();
+  if (disposableEmailDomainMemoryCache && now - disposableEmailDomainMemoryCacheAt < 60 * 60 * 1000) return disposableEmailDomainMemoryCache;
+  const cacheKey = new Request("https://chutki-api.nurhussainpramanik15.workers.dev/__internal/referral-disposable-domains-v1");
+  try {
+    const edgeCache = globalThis.caches?.default;
+    const cached = edgeCache ? await edgeCache.match(cacheKey) : null;
+    if (cached) {
+      const domains = parseDisposableEmailDomains(await cached.text());
+      if (domains.size >= 1000) {
+        disposableEmailDomainMemoryCache = { domains, available: true };
+        disposableEmailDomainMemoryCacheAt = now;
+        return disposableEmailDomainMemoryCache;
+      }
+    }
+  } catch {}
+  try {
+    const upstream = await fetch(DISPOSABLE_EMAIL_LIST_URL, {
+      headers: { Accept: "text/plain", "User-Agent": "Chutki-Referral-Protection" },
+      cf: { cacheTtl: 86400, cacheEverything: true }
+    });
+    if (!upstream.ok) throw new Error("disposable_domain_feed_http_" + upstream.status);
+    const text = await upstream.text();
+    if (text.length > 5 * 1024 * 1024) throw new Error("disposable_domain_feed_too_large");
+    const domains = parseDisposableEmailDomains(text);
+    if (domains.size < 1000) throw new Error("disposable_domain_feed_incomplete");
+    const edgeCache = globalThis.caches?.default;
+    if (edgeCache) {
+      try {
+        await edgeCache.put(cacheKey, new Response(text, {
+          headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=86400" }
+        }));
+      } catch {}
+    }
+    disposableEmailDomainMemoryCache = { domains, available: true };
+    disposableEmailDomainMemoryCacheAt = now;
+    return disposableEmailDomainMemoryCache;
+  } catch (error) {
+    console.warn("REFERRAL_DISPOSABLE_DOMAIN_FEED_UNAVAILABLE", String(error?.message || error).slice(0, 120));
+    disposableEmailDomainMemoryCache = { domains: FALLBACK_DISPOSABLE_EMAIL_DOMAINS, available: false };
+    disposableEmailDomainMemoryCacheAt = now;
+    return disposableEmailDomainMemoryCache;
+  }
+}
+
+async function hashReferralSignal(env, kind, value) {
+  const normalized = String(value || "").trim();
+  if (!normalized || !String(env.JWT_SECRET || "")) return null;
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(String(env.JWT_SECRET)),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode("chutki-referral-" + kind + ":" + normalized));
+  return Array.from(new Uint8Array(signature)).map(value => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function applyDeliveredCustomerReferral(env, userId, customerName) {
   try {
     const profilePath = "customer/" + userId + "/profile";
-    const profileRow = await env.DB.prepare(
-      "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
-    ).bind(profilePath).first();
+    const profileRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(profilePath).first();
     const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
     const referralCode = String(profile.referredBy || "").trim().toUpperCase();
-    if (!referralCode) return false;
-
+    if (!referralCode || profile.referralPending === false) return false;
     const allowRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowReferrals'").first();
     let allow = true;
     try { if (allowRow) allow = JSON.parse(allowRow.value) !== false; } catch {}
     if (!allow) return false;
+
+    const riskSignal = await env.DB.prepare("SELECT status FROM referral_risk_signals WHERE referred_customer_id=? LIMIT 1").bind(userId).first();
+    if (riskSignal && !["clear", "approved"].includes(String(riskSignal.status || "").toLowerCase())) return false;
+
+    const qualifyingGroup = await env.DB.prepare(
+      "SELECT COALESCE(NULLIF(batch_group_id,''),id) AS group_id, COUNT(*) AS delivered_orders, " +
+      "SUM(CASE WHEN LOWER(COALESCE(payment_status,'')) IN ('cod','verified','paid','completed') THEN 1 ELSE 0 END) AS eligible_payment_orders " +
+      "FROM orders WHERE customer_id=? AND LOWER(status)='delivered' " +
+      "GROUP BY COALESCE(NULLIF(batch_group_id,''),id) " +
+      "HAVING COUNT(*)>0 AND COUNT(*)=SUM(CASE WHEN LOWER(COALESCE(payment_status,'')) IN ('cod','verified','paid','completed') THEN 1 ELSE 0 END) " +
+      "ORDER BY MIN(updated_at) ASC LIMIT 1"
+    ).bind(userId).first();
+    if (!qualifyingGroup?.group_id) return false;
 
     const referrer = await env.DB.prepare(
       "SELECT path FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1"
@@ -904,9 +982,7 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
         return Number.isFinite(amount) ? Math.max(0, Math.round(amount * 100)) : 2500;
       } catch { return 2500; }
     };
-    const [referrerBonus, refereeBonus] = await Promise.all([
-      loadBonus("referrerBonus"), loadBonus("refereeBonus")
-    ]);
+    const [referrerBonus, refereeBonus] = await Promise.all([loadBonus("referrerBonus"), loadBonus("refereeBonus")]);
     if (referrerBonus <= 0 && refereeBonus <= 0) return false;
 
     const now = new Date().toISOString();
@@ -915,21 +991,22 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
     const rewardValue = JSON.stringify({
       id: rewardId, referrerId, refereeId: userId,
       referrerBonusPaise: referrerBonus, refereeBonusPaise: refereeBonus,
-      createdAt: now, creditedAfterEmailVerification: true
+      createdAt: now, qualification: "FIRST_DELIVERED_PAID_CHECKOUT",
+      qualifiedCheckoutGroupId: String(qualifyingGroup.group_id),
+      creditedAfterEmailVerification: true, creditedAfterFirstDeliveredOrder: true
     });
     const batch = [
-      env.DB.prepare(
-        "INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
-      ).bind(rewardPath, rewardValue, userId, now, now)
+      env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+        .bind(rewardPath, rewardValue, userId, now, now)
     ];
     const rewardExists = "EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)";
-
     if (refereeBonus > 0) {
       batch.push(env.DB.prepare(
         "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND " + rewardExists
       ).bind(refereeBonus, now, userId, rewardPath, rewardId));
       batch.push(env.DB.prepare(
-        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,? WHERE " + rewardExists
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) " +
+        "SELECT ?,?,'CREDIT',?,'Welcome referral bonus after first delivered order','REFERRAL',?,?,? WHERE " + rewardExists
       ).bind(crypto.randomUUID(), userId, refereeBonus, referrerId, userId, now, rewardPath, rewardId));
       batch.push(env.DB.prepare(
         "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND " + rewardExists
@@ -940,22 +1017,28 @@ async function applyVerifiedCustomerReferral(env, userId, customerName) {
         "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND " + rewardExists
       ).bind(referrerBonus, now, referrerId, rewardPath, rewardId));
       batch.push(env.DB.prepare(
-        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,'REFERRAL',?,?,? WHERE " + rewardExists
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) " +
+        "SELECT ?,?,'CREDIT',?,?,'REFERRAL',?,?,? WHERE " + rewardExists
       ).bind(crypto.randomUUID(), referrerId, referrerBonus, "Referral bonus for " + String(customerName || "Customer"), userId, userId, now, rewardPath, rewardId));
       batch.push(env.DB.prepare(
         "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND " + rewardExists
       ).bind(referrerBonus / 100, now, referrer.path, rewardPath, rewardId));
     }
     batch.push(env.DB.prepare(
-      "UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',false),updated_at=? WHERE path=? AND " + rewardExists
-    ).bind(now, profilePath, rewardPath, rewardId));
-
+      "UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',false,'$.referralStatus','rewarded','$.referralRewardedAt',?),updated_at=? WHERE path=? AND " + rewardExists
+    ).bind(now, now, profilePath, rewardPath, rewardId));
     const results = await env.DB.batch(batch);
-    return Number(results?.[0]?.meta?.changes || 0) === 1;
-  } catch {
+    if (Number(results?.[0]?.meta?.changes || 0) !== 1) return false;
+    await env.DB.prepare(
+      "UPDATE referral_risk_signals SET status='rewarded' WHERE referred_customer_id=? AND status IN ('clear','approved')"
+    ).bind(userId).run();
+    return true;
+  } catch (error) {
+    console.warn("REFERRAL_FIRST_DELIVERY_REWARD_FAILED", String(error?.message || error).slice(0, 180));
     return false;
   }
 }
+
 
 const ACCESS_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
@@ -2617,12 +2700,12 @@ export default {
         const name = String(body.name || "").trim();
         const email = String(body.email || "").trim().toLowerCase();
         const password = String(body.password || "");
-        const phone = String(body.phone || "").trim();
+        const phone = normalizeIndianPhone(body.phone);
 
-        if (!name || !email || password.length < 10) {
+        if (!name || !email || password.length < 10 || !phone) {
           return response({
             success: false,
-            message: "Name, valid email and password of at least 10 characters required"
+            message: "Name, valid email, 10-digit Indian mobile number and password of at least 10 characters required"
           }, 400);
         }
 
@@ -2646,35 +2729,83 @@ export default {
         const now = new Date().toISOString();
         const myReferralCode="GB"+id.slice(0,6).toUpperCase();
         const submittedReferral=String(body.referralCode||"").trim().toUpperCase();
+        const emailDomain=normalizeEmailDomain(email);
         let referredBy="", refereeBonus=0, referrerId="", referrerBonus=0;
+        let referralStatus="none", referralMessage="";
+        let referralSignal=null;
         if(submittedReferral && submittedReferral!==myReferralCode) {
           const allowRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowReferrals'").first();
           let allow=true; try { if(allowRow) allow=JSON.parse(allowRow.value)!==false; } catch {}
           if(allow) {
             const referrer=await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1").bind(submittedReferral).first();
-            if(referrer) {
-              referrerId=String(referrer.path).split("/")[1];
-              if(referrerId && referrerId!==id) {
-                referredBy=submittedReferral;
-                const refBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='referrerBonus'").first();
-                const refereeBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='refereeBonus'").first();
-                try { referrerBonus=Math.max(0,Math.round(Number(JSON.parse(refBonusRow?.value||"25"))*100)); } catch { referrerBonus=2500; }
-                try { refereeBonus=Math.max(0,Math.round(Number(JSON.parse(refereeBonusRow?.value||"25"))*100)); } catch { refereeBonus=2500; }
-              }
+            const candidateReferrerId=String(referrer?.path||"").split("/")[1]||"";
+            if(candidateReferrerId && candidateReferrerId!==id) {
+              const blocklist=await loadDisposableEmailDomainList();
+              const disposableEmail=isDisposableEmailDomain(emailDomain,blocklist.domains);
+              const existingPhone=await env.DB.prepare(
+                "SELECT id FROM users WHERE role='customer' AND " +
+                "substr(replace(replace(replace(replace(replace(COALESCE(phone,''),'+',''),' ',''),'-',''),'(',''),')',''),-10)=? LIMIT 1"
+              ).bind(phone).first();
+              const rawDeviceId=String(body.deviceId||"").trim().slice(0,128);
+              const ipAddress=String(request.headers.get("CF-Connecting-IP")||"").trim().slice(0,80);
+              const phoneHash=await hashReferralSignal(env,"phone",phone);
+              const deviceHash=rawDeviceId.length>=8 ? await hashReferralSignal(env,"device",rawDeviceId) : null;
+              const ipHash=ipAddress ? await hashReferralSignal(env,"ip",ipAddress) : null;
+              const devicePrior=deviceHash ? await env.DB.prepare(
+                "SELECT referred_customer_id FROM referral_risk_signals WHERE device_hash=? AND referred_customer_id<>? " +
+                "AND datetime(created_at)>=datetime('now','-30 days') LIMIT 1"
+              ).bind(deviceHash,id).first() : null;
+              const ipCountRow=ipHash ? await env.DB.prepare(
+                "SELECT COUNT(*) AS count FROM referral_risk_signals WHERE ip_hash=? AND datetime(created_at)>=datetime('now','-24 hours')"
+              ).bind(ipHash).first() : null;
+              const risk=assessReferralRisk({
+                disposableEmail,blocklistAvailable:blocklist.available,
+                phoneAlreadyUsed:Boolean(existingPhone),deviceAlreadyUsed:Boolean(devicePrior),
+                recentIpReferralCount:Number(ipCountRow?.count||0)
+              });
+              referrerId=candidateReferrerId;
+              referralStatus=risk.status;
+              if(risk.status!=="rejected") referredBy=submittedReferral;
+              const refBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='referrerBonus'").first();
+              const refereeBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='refereeBonus'").first();
+              try { referrerBonus=Math.max(0,Math.round(Number(JSON.parse(refBonusRow?.value||"25"))*100)); } catch { referrerBonus=2500; }
+              try { refereeBonus=Math.max(0,Math.round(Number(JSON.parse(refereeBonusRow?.value||"25"))*100)); } catch { refereeBonus=2500; }
+              referralSignal={
+                id:crypto.randomUUID(),referredCustomerId:id,referrerCustomerId:candidateReferrerId,
+                referralCode:submittedReferral,emailDomain:emailDomain||"",phoneHash,deviceHash,ipHash,
+                riskScore:risk.score,reasonsJson:JSON.stringify(risk.reasons),status:risk.status
+              };
+              referralMessage=risk.status==="rejected"
+                ? "Temporary email detected. Your account was created, but this referral code was not applied."
+                : risk.status==="pending"
+                  ? "Your account was created. Referral reward is on hold for a safety review."
+                  : "Referral reward unlocks after your first successful delivered order.";
             }
           }
         }
-        const profile = {name,email,phone:phone||"",address,lat,lng,
-          locationLink:String(body.locationLink||"").slice(0,500),
-          referralCode:myReferralCode,referredBy,
-          walletBalance:0,referralPending:Boolean(referrerId),blocked:false,createdAt:Date.now()};
+        const profile={
+          name,email,phone,address,lat,lng,locationLink:String(body.locationLink||"").slice(0,500),
+          referralCode:myReferralCode,referredBy,walletBalance:0,
+          referralPending:Boolean(referrerId && referralStatus!=="rejected" && referredBy),
+          referralStatus,blocked:false,createdAt:Date.now()
+        };
         const registrationBatch=[
-          env.DB.prepare(`INSERT INTO users
-            (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude,email_verified_at,email_verification_required)
-            VALUES(?,?,?,?,?,'customer','active',?,?,NULL,1)`).bind(id,email,storedHash,name,phone||null,lat,lng),
+          env.DB.prepare("INSERT INTO users (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude,email_verified_at,email_verification_required) VALUES(?,?,?,?,?,'customer','active',?,?,NULL,1)")
+            .bind(id,email,storedHash,name,phone,lat,lng),
           env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,0,now),
-          env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
+          env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+            .bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
         ];
+        if(referralSignal) {
+          registrationBatch.push(env.DB.prepare(
+            "INSERT INTO referral_risk_signals (id,referred_customer_id,referrer_customer_id,referral_code,email_domain,phone_hash,device_hash,ip_hash,risk_score,reasons_json,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+          ).bind(
+            referralSignal.id,referralSignal.referredCustomerId,referralSignal.referrerCustomerId,
+            referralSignal.referralCode,referralSignal.emailDomain,referralSignal.phoneHash,
+            referralSignal.deviceHash,referralSignal.ipHash,referralSignal.riskScore,
+            referralSignal.reasonsJson,referralSignal.status,now
+          ));
+        }
         await env.DB.batch(registrationBatch);
         let verificationEmailSent = false;
         try {
@@ -2685,6 +2816,7 @@ export default {
         }
         return response({
           success:true,requiresEmailVerification:true,verificationEmailSent,email,
+          referralStatus,referralMessage,
           message:verificationEmailSent
             ? "Verification code sent to your email."
             : "Account created, but the verification email could not be sent. Use resend code."
@@ -3085,7 +3217,6 @@ export default {
         const verifiedUser = await env.DB.prepare(
           "SELECT id,email,name,role,status,token_version FROM users WHERE id=? LIMIT 1"
         ).bind(account.id).first();
-        await applyVerifiedCustomerReferral(env, account.id, verifiedUser.name);
         const token = await makeToken(verifiedUser, env.JWT_SECRET);
         return response({
           success:true,token,expiresIn:ACCESS_TOKEN_TTL_SECONDS,sessionMaxAge:SESSION_MAX_AGE_SECONDS,
@@ -7915,6 +8046,90 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
   }
 }
 
+// ADMIN: REFERRAL RISK REVIEW QUEUE.
+    if (url.pathname === "/api/admin/referral-risk" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["admin"]);
+      if (roleError) return roleError;
+      try {
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+        const result = await env.DB.prepare(
+          "SELECT s.id,s.referred_customer_id,s.referrer_customer_id,s.referral_code,s.email_domain," +
+          "s.risk_score,s.reasons_json,s.status,s.created_at,s.review_note," +
+          "u.email AS referred_email,u.name AS referred_name,substr(COALESCE(u.phone,''),-4) AS referred_phone_last4," +
+          "r.email AS referrer_email,r.name AS referrer_name " +
+          "FROM referral_risk_signals s JOIN users u ON u.id=s.referred_customer_id " +
+          "LEFT JOIN users r ON r.id=s.referrer_customer_id WHERE s.status='pending' ORDER BY s.created_at ASC LIMIT ?"
+        ).bind(limit).all();
+        return response({
+          success:true,count:(result.results||[]).length,
+          referrals:(result.results||[]).map(row=>{
+            let reasons=[];try{reasons=JSON.parse(row.reasons_json||"[]");}catch{}
+            return {
+              id:row.id,referredCustomerId:row.referred_customer_id,
+              referredEmail:row.referred_email,referredName:row.referred_name,
+              referredPhoneLast4:row.referred_phone_last4,
+              referrerCustomerId:row.referrer_customer_id,
+              referrerEmail:row.referrer_email,referrerName:row.referrer_name,
+              referralCode:row.referral_code,emailDomain:row.email_domain,
+              riskScore:Number(row.risk_score||0),reasons,status:row.status,
+              createdAt:row.created_at,reviewNote:row.review_note||""
+            };
+          })
+        });
+      } catch (error) {
+        return adminD1ReadFailure(error,"Could not fetch referral risk queue","referral-risk");
+      }
+    }
+
+    if (url.pathname === "/api/admin/referral-risk/review" && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["admin"]);
+      if (roleError) return roleError;
+      const body = await request.json().catch(()=>({}));
+      const signalId=String(body.signalId||"").trim().slice(0,100);
+      const decision=String(body.decision||"").trim().toLowerCase();
+      const note=String(body.note||"").trim().slice(0,500);
+      if(!signalId || !["approve","reject"].includes(decision) || note.length<5) {
+        return response({success:false,message:"Signal ID, approve/reject decision, and an audit note are required."},400);
+      }
+      try {
+        const signal=await env.DB.prepare("SELECT referred_customer_id,status FROM referral_risk_signals WHERE id=? LIMIT 1").bind(signalId).first();
+        if(!signal || String(signal.status)!=="pending") return response({success:false,message:"Referral review item is no longer pending."},409);
+        const now=new Date().toISOString();
+        const nextStatus=decision==="approve"?"approved":"rejected";
+        const profilePath="customer/"+signal.referred_customer_id+"/profile";
+        const details=JSON.stringify({signalId,decision,note,referredCustomerId:signal.referred_customer_id});
+        const results=await env.DB.batch([
+          env.DB.prepare("UPDATE referral_risk_signals SET status=?,resolved_at=?,resolved_by=?,review_note=? WHERE id=? AND status='pending'")
+            .bind(nextStatus,now,authResult.user.id,note,signalId),
+          decision==="approve"
+            ? env.DB.prepare("UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',true,'$.referralStatus','approved'),updated_at=? WHERE path=?").bind(now,profilePath)
+            : env.DB.prepare("UPDATE admin_documents SET value_json=json_set(value_json,'$.referredBy','','$.referralPending',false,'$.referralStatus','rejected'),updated_at=? WHERE path=?").bind(now,profilePath),
+          env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)")
+            .bind(crypto.randomUUID(),authResult.user.id,authResult.user.email||"",
+              decision==="approve"?"REFERRAL_RISK_APPROVED":"REFERRAL_RISK_REJECTED",
+              "referral",signal.referred_customer_id,details,now)
+        ]);
+        if(Number(results?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Referral review item changed. Refresh the queue."},409);
+        let rewardReleased=false;
+        if(decision==="approve") {
+          const customer=await env.DB.prepare("SELECT name FROM users WHERE id=? AND role='customer' LIMIT 1").bind(signal.referred_customer_id).first();
+          if(customer) rewardReleased=await applyDeliveredCustomerReferral(env,signal.referred_customer_id,customer.name);
+        }
+        return response({
+          success:true,status:nextStatus,rewardReleased,
+          message:decision==="approve"
+            ? (rewardReleased?"Referral approved and reward released.":"Referral approved; reward will release after first eligible delivery.")
+            : "Referral rejected. No referral bonus will be credited."
+        });
+      } catch {
+        return response({success:false,message:"Could not save referral review decision."},500);
+      }
+    }
+
 // ADMIN: LIST ORDERS (read-only)
     if (url.pathname === "/api/admin/orders" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
@@ -9249,7 +9464,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       const prepared=[];
       // Validate every order before changing any order, preventing partial multi-store trip completion.
       for(const id of ids){
-        const o=await env.DB.prepare("SELECT o.id,o.rider_id,o.status,o.batch_group_id,o.created_at,o.pickup_verified_at,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
+        const o=await env.DB.prepare("SELECT o.id,o.customer_id,o.payment_status,o.rider_id,o.status,o.batch_group_id,o.created_at,o.pickup_verified_at,o.delivery_latitude,o.delivery_longitude,o.delivery_otp_hash,o.delivery_otp_expires_at,s.latitude AS store_lat,s.longitude AS store_lng FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
         if(!["picked_up","out_for_delivery"].includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Order must be picked up before completion"},409);
         if(!o.delivery_otp_hash)return response({success:false,message:"Delivery PIN is unavailable for this order. Contact Admin."},409);
@@ -9280,6 +9495,8 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         if(o.delivery_latitude==null||o.delivery_longitude==null||o.store_lat==null||o.store_lng==null)return response({success:false,message:"Order delivery coordinates are missing; Admin must correct the order"},409);
         prepared.push({
           id:o.id,
+          customerId:String(o.customer_id||""),
+          paymentStatus:String(o.payment_status||""),
           status:o.status,
           batchGroupId:String(o.batch_group_id||o.id),
           store_lat:o.store_lat,
@@ -9356,6 +9573,15 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         await env.DB.batch(statements);
       }catch(error){
         return response({success:false,message:"Delivery could not be completed; order state was not changed. Refresh and retry."},409);
+      }
+      const deliveredCustomerIds=[...new Set(prepared.map(order=>order.customerId).filter(Boolean))];
+      if(deliveredCustomerIds.length===1) {
+        const deliveredCustomer=await env.DB.prepare(
+          "SELECT name FROM users WHERE id=? AND role='customer' LIMIT 1"
+        ).bind(deliveredCustomerIds[0]).first();
+        if(deliveredCustomer) await applyDeliveredCustomerReferral(
+          env,deliveredCustomerIds[0],deliveredCustomer.name
+        );
       }
       return response({
         success:true,
