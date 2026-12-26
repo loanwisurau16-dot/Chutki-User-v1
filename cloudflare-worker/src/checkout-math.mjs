@@ -102,3 +102,20 @@ export function calculateStoreDiscountPaise(subtotalPaise, percent, minimumOrder
   if (percent <= 0 || subtotalPaise < minimumOrderPaise) return 0;
   return Math.min(subtotalPaise, Math.round(subtotalPaise * percent / 100));
 }
+
+
+export function resolveFirstOrderFeeOffer({
+  isFirstOrder,
+  offerEnabled = true,
+  freeDeliveryEnabled = true,
+  freeHandlingEnabled = true
+} = {}) {
+  const offerIsEnabled = isFirstOrder === true && offerEnabled !== false;
+  const waiveDelivery = offerIsEnabled && freeDeliveryEnabled !== false;
+  const waiveHandling = offerIsEnabled && freeHandlingEnabled !== false;
+  return {
+    applies: waiveDelivery || waiveHandling,
+    waiveDelivery,
+    waiveHandling
+  };
+}
