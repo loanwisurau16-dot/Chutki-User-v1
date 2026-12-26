@@ -1933,7 +1933,7 @@ export default {
         if (
           release?.draft !== false ||
           release?.prerelease === true ||
-          !/^customer-v\\d+$/.test(String(release?.tag_name || ""))
+          !/^customer-v\d+$/.test(String(release?.tag_name || ""))
         ) {
           return response({ success: false, message: "No published Customer production release is available" }, 502);
         }
@@ -1968,7 +1968,7 @@ export default {
           "X-Content-Type-Options": "nosniff"
         });
         const contentLength = upstream.headers.get("content-length");
-        if (contentLength && /^\\d+$/.test(contentLength) && Number(contentLength) > 0) {
+        if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > 0) {
           headers.set("Content-Length", contentLength);
         } else {
           headers.set("Content-Length", String(asset.size));
