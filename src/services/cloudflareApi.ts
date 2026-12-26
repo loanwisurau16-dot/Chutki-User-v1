@@ -26,6 +26,7 @@ export interface CustomerBootstrap {
 export interface CustomerOrdersSnapshot {
   success: true;
   orders: Record<string, Record<string, unknown>>;
+  firstOrderFeeOfferEligible?: boolean;
   serverTime?: number;
 }
 
