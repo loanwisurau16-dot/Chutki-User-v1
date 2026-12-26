@@ -44,7 +44,10 @@ test("Store APK streams the exact uploaded release asset through the Worker", ()
   assert.ok(routes.includes('"Content-Disposition":'));
   assert.ok(routes.includes('filename="Chutki-Store.apk"'));
   assert.ok(routes.includes("application/vnd.android.package-archive"));
-  assert.ok(routes.includes("String(apkAsset.size)"));
+  assert.ok(routes.includes('redirect: "manual"'));
+  assert.ok(routes.includes("release-assets.githubusercontent.com"));
+  assert.ok(routes.includes("GitHub release asset stream"));
+  assert.ok(!routes.includes("Content-Length"), "Do not force a length on a streamed/decoded upstream body");
   assert.ok(!routes.includes("releases/latest/download/Chutki-Store.apk"));
   assert.ok(!routes.includes("Location"), "Worker must not redirect the device to GitHub");
 });

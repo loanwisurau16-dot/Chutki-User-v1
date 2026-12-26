@@ -86,10 +86,16 @@ jobs:
             }
             console.log("Store update manifest uses the Cloudflare download endpoint.");
           '
-          curl --silent --show-error --fail --max-time 45 \
-            --dump-header store-apk-headers.txt \
-            --output store-apk.bin \
-            "$API_BASE_URL/api/app-updates/store/download"
+          status="$(curl --silent --show-error --max-time 45 \\
+            --dump-header store-apk-headers.txt \\
+            --output store-apk.bin \\
+            --write-out "%{http_code}" \\
+            "$API_BASE_URL/api/app-updates/store/download")"
+          if [[ "$status" != "200" ]]; then
+            echo "Unexpected Store APK proxy HTTP status: $status"
+            cat store-apk.bin
+            exit 1
+          fi
           grep -qi '^content-type: application/vnd.android.package-archive' store-apk-headers.txt
           grep -qi '^content-disposition: attachment; filename="Chutki-Store.apk"' store-apk-headers.txt
           node -e '

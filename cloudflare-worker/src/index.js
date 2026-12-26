@@ -2068,6 +2068,7 @@ export default {
     }
 
     if (url.pathname === "/api/app-updates/store/download" && request.method === "GET") {
+      let stage = "release metadata";
       try {
         const releaseResponse = await fetch(
           "https://api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases/latest",
@@ -2081,15 +2082,24 @@ export default {
           }
         );
         if (!releaseResponse.ok) {
-          return response({ success: false, message: "Store release information is temporarily unavailable" }, 502);
+          return response({
+            success: false,
+            message: "Store release information is temporarily unavailable",
+            diagnostic: { stage, upstreamStatus: releaseResponse.status }
+          }, 502);
         }
 
         const release = await releaseResponse.json();
         const tagMatch = /^store-v([0-9]+)$/.exec(String(release?.tag_name || ""));
         if (release?.draft !== false || release?.prerelease !== false || !tagMatch) {
-          return response({ success: false, message: "No published Store production release is available" }, 502);
+          return response({
+            success: false,
+            message: "No published Store production release is available",
+            diagnostic: { stage, releaseTag: String(release?.tag_name || ""), draft: release?.draft, prerelease: release?.prerelease }
+          }, 502);
         }
 
+        stage = "release asset lookup";
         const apkAsset = Array.isArray(release.assets)
           ? release.assets.find(asset =>
               asset?.name === "Chutki-Store.apk" &&
@@ -2100,19 +2110,76 @@ export default {
             )
           : null;
         if (!apkAsset) {
-          return response({ success: false, message: "Store APK release asset is missing or invalid" }, 502);
+          return response({
+            success: false,
+            message: "Store APK release asset is missing or invalid",
+            diagnostic: {
+              stage,
+              assets: Array.isArray(release.assets) ? release.assets.map(asset => ({ name: asset?.name, state: asset?.state, size: asset?.size })) : []
+            }
+          }, 502);
         }
 
-        const upstream = await fetch(apkAsset.url, {
+        stage = "GitHub asset download";
+        let upstream = await fetch(apkAsset.url, {
+          redirect: "manual",
           headers: {
             Accept: "application/octet-stream",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "Chutki-Store-Updater"
           }
         });
+
+        if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+          const location = upstream.headers.get("location");
+          if (!location) {
+            return response({
+              success: false,
+              message: "GitHub did not provide a Store APK download location",
+              diagnostic: { stage, upstreamStatus: upstream.status }
+            }, 502);
+          }
+          let redirectUrl;
+          try {
+            redirectUrl = new URL(location);
+          } catch {
+            return response({
+              success: false,
+              message: "GitHub provided an invalid Store APK download location",
+              diagnostic: { stage, upstreamStatus: upstream.status }
+            }, 502);
+          }
+          const allowedRedirectHosts = new Set([
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "github.com"
+          ]);
+          if (redirectUrl.protocol !== "https:" || !allowedRedirectHosts.has(redirectUrl.hostname)) {
+            return response({
+              success: false,
+              message: "GitHub provided an untrusted Store APK download host",
+              diagnostic: { stage, redirectHost: redirectUrl.hostname }
+            }, 502);
+          }
+          stage = "GitHub release asset stream";
+          upstream = await fetch(redirectUrl.toString(), {
+            redirect: "follow",
+            headers: { "User-Agent": "Chutki-Store-Updater" }
+          });
+        }
+
         const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
         if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
-          return response({ success: false, message: "Store APK asset stream is temporarily unavailable" }, 502);
+          return response({
+            success: false,
+            message: "Store APK asset stream is temporarily unavailable",
+            diagnostic: {
+              stage,
+              upstreamStatus: upstream.status,
+              contentType: contentType || null,
+              hasBody: Boolean(upstream.body)
+            }
+          }, 502);
         }
 
         const headers = new Headers({
@@ -2121,16 +2188,17 @@ export default {
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff"
         });
-        const contentLength = upstream.headers.get("content-length");
-        if (contentLength && /^[0-9]+$/.test(contentLength) && Number(contentLength) > 0) {
-          headers.set("Content-Length", contentLength);
-        } else {
-          headers.set("Content-Length", String(apkAsset.size));
-        }
         return new Response(upstream.body, { status: 200, headers });
       } catch (error) {
-        console.warn("STORE_APK_PROXY_FAILED", String(error?.message || error).slice(0, 180));
-        return response({ success: false, message: "Could not download the Store APK" }, 502);
+        console.warn("STORE_APK_PROXY_FAILED", JSON.stringify({
+          stage,
+          error: String(error?.message || error).slice(0, 180)
+        }));
+        return response({
+          success: false,
+          message: "Could not download the Store APK",
+          diagnostic: { stage }
+        }, 502);
       }
     }
 
