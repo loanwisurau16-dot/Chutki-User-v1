@@ -369,6 +369,7 @@ export async function customerRegister(input: {
   lng?: number | null;
   locationLink?: string;
   referralCode?: string;
+  deviceId?: string;
 }) {
   return cloudflareRequest<{
     success: true;
@@ -376,6 +377,8 @@ export async function customerRegister(input: {
     verificationEmailSent: boolean;
     email: string;
     message: string;
+    referralStatus?: 'none' | 'clear' | 'pending' | 'rejected';
+    referralMessage?: string;
   }>("/api/auth/register", {
     method: "POST",
     body: JSON.stringify(input),
