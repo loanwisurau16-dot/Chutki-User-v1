@@ -4519,7 +4519,9 @@ export default {
                    WHERE oi.order_id = ? AND p.store_id = ?) !=
                   (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id = ?)
                 )
-            `).bind(eventId, orderId, order.store_id, orderId)
+            `).bind(eventId, orderId, order.store_id, orderId),
+            env.DB.prepare("DELETE FROM admin_documents WHERE path=? AND NOT EXISTS (SELECT 1 FROM orders WHERE customer_id=? AND LOWER(status) NOT IN ('cancelled','rejected'))")
+              .bind("customer_first_order_fee_claims/" + uid, uid)
           ]);
 
           if (Number(results[0]?.meta?.changes || 0) !== 1 ||
@@ -5821,7 +5823,7 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can reject orders" },403);
-    const order = await env.DB.prepare("SELECT id,status,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
+    const order = await env.DB.prepare("SELECT id,customer_id,status,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
     // The first request may have committed even when the Store app lost its HTTP
     // response. A repeated reject by the same Store must be safe and idempotent:
@@ -5869,7 +5871,9 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
              WHERE oi.order_id=? AND p.store_id=?) !=
             (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id=?)
           )
-      `).bind(eventId,orderId,store.id,orderId)
+      `).bind(eventId,orderId,store.id,orderId),
+      env.DB.prepare("DELETE FROM admin_documents WHERE path=? AND NOT EXISTS (SELECT 1 FROM orders WHERE customer_id=? AND LOWER(status) NOT IN ('cancelled','rejected'))")
+        .bind("customer_first_order_fee_claims/" + order.customer_id, order.customer_id)
     ]);
     if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
@@ -10686,6 +10690,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               "INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at"
             ).bind(order.customer_id,amount,now));
           }
+          stmts.push(env.DB.prepare("DELETE FROM admin_documents WHERE path=? AND NOT EXISTS (SELECT 1 FROM orders WHERE customer_id=? AND LOWER(status) NOT IN ('cancelled','rejected'))")
+            .bind("customer_first_order_fee_claims/" + order.customer_id, order.customer_id));
           stmts.push(audit("ORDER_CANCELLED","order",oid,{refund,amount_paise:refund?Number(order.total_paise):0,inventoryRestored:restoreInventory,pickedUp:!restoreInventory}));
           const out=await env.DB.batch(stmts);
           if(out[0]?.meta?.changes!==1 || out[1]?.meta?.changes!==1) {
@@ -10737,6 +10743,10 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             }
             statements.push(env.DB.prepare(`UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE ${qualifiedGroupFilter} AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)`)
               .bind(reviewGroupKey,now,eventIds[0]));
+          }
+          if (!approve) {
+            statements.push(env.DB.prepare("DELETE FROM admin_documents WHERE path=? AND NOT EXISTS (SELECT 1 FROM orders WHERE customer_id=? AND LOWER(status) NOT IN ('cancelled','rejected'))")
+              .bind("customer_first_order_fee_claims/" + selected.customer_id, selected.customer_id));
           }
           statements.push(env.DB.prepare(`UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status=? AND updated_at=?)`)
             .bind(approve?"paid":"rejected",reviewGroupKey,approve?"paid":"rejected",now));
