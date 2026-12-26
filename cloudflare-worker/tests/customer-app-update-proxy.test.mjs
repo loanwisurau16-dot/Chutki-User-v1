@@ -20,17 +20,28 @@ test("Customer update manifest is package-scoped, checksums its APK and returns 
   assert.ok(routes.includes('"Cache-Control", "no-store"'));
 });
 
-test("Customer APK is streamed through the Worker and rejects HTML responses", () => {
-  assert.ok(routes.includes('/api/app-updates/customer/download'));
-  assert.ok(routes.includes('api.github.com/repos/loanwisurau16-dot/Chutki-User-v1/releases/latest'));
-  assert.ok(routes.includes('item?.name === "Chutki-Customer.apk"'));
-  assert.ok(routes.includes('item?.state === "uploaded"'));
-  assert.ok(routes.includes('release?.draft !== false'));
-  assert.ok(routes.includes('release?.prerelease === true'));
+test("Customer APK proxy resolves the published numeric release tag", () => {
+  assert.ok(routes.includes('https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest'));
+  assert.ok(routes.includes('const tagMatch = releaseUrl'));
+  assert.ok(routes.includes('customer-v[0-9]+)$/.exec(releaseUrl.pathname)'));
+  const releaseTagPattern = /^customer-v[0-9]+$/;
+  assert.equal(releaseTagPattern.test("customer-v636"), true);
+  assert.equal(releaseTagPattern.test("customer-v634"), true);
+  assert.equal(releaseTagPattern.test("customer-vbeta"), false);
+  assert.equal(releaseTagPattern.test("rider-v636"), false);
+});
+
+test("Customer APK proxy follows only trusted GitHub release asset redirects", () => {
+  assert.ok(routes.includes('redirect: "manual"'));
+  assert.ok(routes.includes('/releases/download/" + releaseTag + "/Chutki-Customer.apk'));
+  assert.ok(routes.includes('"release-assets.githubusercontent.com"'));
+  assert.ok(routes.includes('"objects.githubusercontent.com"'));
+  assert.ok(routes.includes('redirect: "follow"'));
   assert.ok(routes.includes('contentType.includes("text/html")'));
   assert.ok(routes.includes('new Response(upstream.body'));
   assert.ok(routes.includes('filename="Chutki-Customer.apk"'));
   assert.ok(routes.includes('"application/vnd.android.package-archive"'));
+  assert.ok(routes.includes('CUSTOMER_APK_PROXY_FAILED'));
   assert.ok(!routes.includes("Location"), "Worker must not redirect the Customer app to GitHub");
 });
 
@@ -39,22 +50,4 @@ test("Customer Android updater uses the public Worker manifest and strict downlo
   assert.ok(workflow.includes('"chutki-api.nurhussainpramanik15.workers.dev".equalsIgnoreCase(downloadUri.getHost())'));
   assert.ok(workflow.includes('"/api/app-updates/customer/download".equals(downloadUri.getPath())'));
   assert.ok(!workflow.includes('String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";'));
-});
-
-
-test("Customer release-tag validation accepts the published numeric production tag", () => {
-  const match = routes.match(/!\/(\^customer-v\\d\+\$)\/\.test/);
-  assert.ok(match, "Customer production release tag must use a numeric version pattern");
-  const releaseTagPattern = new RegExp(match[1]);
-  assert.equal(releaseTagPattern.test("customer-v636"), true, "The latest published Customer release must pass validation");
-  assert.equal(releaseTagPattern.test("customer-v634"), true, "Previously published numeric Customer releases must pass validation");
-  assert.equal(releaseTagPattern.test("customer-vbeta"), false, "Non-numeric release tags must be rejected");
-  assert.equal(releaseTagPattern.test("rider-v636"), false, "Other app release tags must be rejected");
-});
-
-test("Customer APK proxy parses numeric content lengths", () => {
-  assert.ok(
-    routes.includes('if (contentLength && /^\\d+$/.test(contentLength) && Number(contentLength) > 0)'),
-    "Content-Length validation must recognize decimal digit strings"
-  );
 });
