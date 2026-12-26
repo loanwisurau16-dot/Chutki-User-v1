@@ -23,7 +23,7 @@ test("Customer update manifest is package-scoped, checksums its APK and returns 
 test("Customer APK proxy resolves the published numeric release tag", () => {
   assert.ok(routes.includes('https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest'));
   assert.ok(routes.includes('const tagMatch = releaseUrl'));
-  assert.ok(routes.includes('customer-v[0-9]+)$/.exec(releaseUrl.pathname)'));
+  assert.ok(routes.includes('customer-v[0-9]+)$").exec(releaseUrl.pathname)'));
   const releaseTagPattern = /^customer-v[0-9]+$/;
   assert.equal(releaseTagPattern.test("customer-v636"), true);
   assert.equal(releaseTagPattern.test("customer-v634"), true);
