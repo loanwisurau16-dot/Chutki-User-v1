@@ -69,53 +69,55 @@ jobs:
       - name: Verify Store in-app update manifest and APK proxy are live
         shell: bash
         run: |
-          set -euo pipefail
-          curl --silent --show-error --fail --retry 3 --retry-all-errors --max-time 20 \
-            "$API_BASE_URL/api/app-updates/store/manifest" \
-            --output store-update-manifest.json
-          node -e '
-            const manifest = require("./store-update-manifest.json");
-            const expected = process.env.API_BASE_URL + "/api/app-updates/store/download";
-            if (manifest.success === false ||
-                manifest.packageName !== "com.chutki.store" ||
-                !Number.isSafeInteger(Number(manifest.versionCode)) ||
-                manifest.downloadUrl !== expected ||
-                String(manifest.downloadUrl).includes("github.com") ||
-                !/^[a-f0-9]{64}$/i.test(String(manifest.apkSha256 || ""))) {
-              console.error("Unexpected Store update manifest:", manifest);
-              process.exit(1);
-            }
-            console.log("Store update manifest uses the Cloudflare download endpoint.");
-          '
-          set +e
-          status="$(curl -q --silent --show-error --max-time 45 \
-            --dump-header store-apk-headers.txt \
-            --output store-apk.bin \
-            --write-out "%{http_code}" \
-            "$API_BASE_URL/api/app-updates/store/download")"
-          curl_status=$?
-          set -e
-          if [[ "$curl_status" -ne 0 || "$status" != "200" ]]; then
-            echo "Unexpected Store APK proxy HTTP status: $status (curl exit $curl_status)"
-            cat store-apk.bin
-            exit 1
-          fi
-          grep -qi '^content-type: application/vnd.android.package-archive' store-apk-headers.txt
-          grep -qi '^content-disposition: attachment; filename="Chutki-Store.apk"' store-apk-headers.txt
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
-            const manifest = require("./store-update-manifest.json");
-            const apk = fs.readFileSync("store-apk.bin");
-            const actual = crypto.createHash("sha256").update(apk).digest("hex");
-            const expected = String(manifest.apkSha256 || "").replace(/^sha256:/i, "").toLowerCase();
-            if (!apk.length || actual !== expected) {
-              console.error("Store APK SHA-256 mismatch:", {actual, expected, bytes: apk.length});
-              process.exit(1);
-            }
-            console.log("Live Store APK bytes match the release manifest SHA-256.", {bytes: apk.length});
-          '
-          echo "Store APK proxy streams the verified Android package without a GitHub redirect."
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import crypto from "node:crypto";
+
+          const base = process.env.API_BASE_URL;
+          const manifestResponse = await fetch(base + "/api/app-updates/store/manifest");
+          const manifestBody = await manifestResponse.text();
+          if (!manifestResponse.ok) {
+            console.error("Store manifest HTTP", manifestResponse.status, manifestBody.slice(0, 2000));
+            process.exit(1);
+          }
+
+          const manifest = JSON.parse(manifestBody);
+          const expectedDownload = base + "/api/app-updates/store/download";
+          assert.equal(manifest.packageName, "com.chutki.store");
+          assert.ok(Number.isSafeInteger(Number(manifest.versionCode)));
+          assert.equal(manifest.downloadUrl, expectedDownload);
+          assert.match(String(manifest.apkSha256 || ""), /^[a-f0-9]{64}$/i);
+          console.log("Store manifest is live.", {versionCode: manifest.versionCode, versionName: manifest.versionName});
+
+          const apkResponse = await fetch(manifest.downloadUrl);
+          if (!apkResponse.ok) {
+            const errorBody = await apkResponse.text();
+            console.error("Store APK proxy HTTP", apkResponse.status, errorBody.slice(0, 2000));
+            process.exit(1);
+          }
+
+          assert.equal(apkResponse.headers.get("content-type"), "application/vnd.android.package-archive");
+          assert.match(apkResponse.headers.get("content-disposition") || "", /filename="Chutki-Store\.apk"/i);
+          assert.ok(apkResponse.body, "Store APK response must include a streamed body");
+
+          const hash = crypto.createHash("sha256");
+          const reader = apkResponse.body.getReader();
+          let bytes = 0;
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            hash.update(value);
+            bytes += value.byteLength;
+          }
+
+          const actual = hash.digest("hex");
+          const expected = String(manifest.apkSha256).replace(/^sha256:/i, "").toLowerCase();
+          if (bytes < 1024 * 1024 || actual !== expected) {
+            console.error("Store APK checksum mismatch", {bytes, actual, expected});
+            process.exit(1);
+          }
+          console.log("Store APK proxy streamed and checksum verified.", {bytes});
+          NODE
 
       - name: Verify Customer in-app update manifest and APK proxy are live
         shell: bash
