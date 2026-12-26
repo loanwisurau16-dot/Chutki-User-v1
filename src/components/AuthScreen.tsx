@@ -13,6 +13,21 @@ import { triggerHaptic } from '../utils/haptics';
 import { PWAInstallButton } from './PWAControls';
 
 const AUTH_GUARD_KEY = 'gb_auth_guard';
+const REFERRAL_DEVICE_KEY = 'chutki_referral_device_id';
+
+function getReferralDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(REFERRAL_DEVICE_KEY);
+    if (existing && existing.length >= 16 && existing.length <= 128) return existing;
+    const generated = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `chutki-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(REFERRAL_DEVICE_KEY, generated);
+    return generated;
+  } catch {
+    return '';
+  }
+}
 
 function loadAuthGuard(): AuthAttemptState {
   try {
@@ -260,6 +275,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         name, email, password: signupPassword, phone, address,
         lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
         referralCode: refCodeInput,
+        deviceId: getReferralDeviceId(),
       });
       setFlowEmail(result.email || email);
       setFlowCode('');
@@ -271,6 +287,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           : 'Account created. Email delivery failed; use Resend Code to retry.',
         result.verificationEmailSent ? 'success' : 'danger'
       );
+      if (refCodeInput && result.referralMessage) {
+        showToast(
+          result.referralMessage,
+          result.referralStatus === 'rejected' ? 'danger' : 'info'
+        );
+      }
     } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'signup'));
     } finally {
