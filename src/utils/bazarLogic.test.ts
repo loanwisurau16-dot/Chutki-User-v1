@@ -1065,3 +1065,59 @@ test('calculates Store-wide discounts with paise precision instead of whole-rupe
   // The second Store is under its ₹100 minimum and gets no discount.
   assert.equal(calculateStoreDiscounts(grouped, stores), 0.15);
 });
+
+
+test('first-order fee offer waives delivery and handling fees independently', () => {
+  const items: CartItem[] = [
+    { itemId: 'first-order-item', storeId: 'first-order-store', storeName: 'First Store', name: 'Rice', price: 100, qty: 1, imageUrl: '' },
+  ];
+  const stores: Record<string, Store> = { 'first-order-store': { name: 'First Store' } };
+  const base = {
+    items,
+    stores,
+    baseDeliveryCharge: 25,
+    freeDeliveryMinOrder: 299,
+    handlingFee: 10,
+    appliedDiscount: 0,
+    firstOrderFeeOfferEligible: true,
+  };
+  const bothFree = calculateCheckoutSummary(base);
+  assert.equal(bothFree.deliveryCharge, 0);
+  assert.equal(bothFree.handlingFee, 0);
+  assert.equal(bothFree.isFirstOrderFreeDelivery, true);
+  assert.equal(bothFree.isFirstOrderFreeHandling, true);
+
+  const deliveryOnly = calculateCheckoutSummary({
+    ...base,
+    firstOrderFreeHandlingEnabled: false,
+  });
+  assert.equal(deliveryOnly.deliveryCharge, 0);
+  assert.equal(deliveryOnly.handlingFee, 10);
+  assert.equal(deliveryOnly.isFirstOrderFreeDelivery, true);
+  assert.equal(deliveryOnly.isFirstOrderFreeHandling, false);
+
+  const handlingOnly = calculateCheckoutSummary({
+    ...base,
+    firstOrderFreeDeliveryEnabled: false,
+  });
+  assert.equal(handlingOnly.deliveryCharge, 25);
+  assert.equal(handlingOnly.handlingFee, 0);
+  assert.equal(handlingOnly.isFirstOrderFreeDelivery, false);
+  assert.equal(handlingOnly.isFirstOrderFreeHandling, true);
+});
+
+test('repeat orders do not receive first-order fee waivers', () => {
+  const summary = calculateCheckoutSummary({
+    items: [{ itemId: 'repeat-item', storeId: 'repeat-store', storeName: 'Store', name: 'Milk', price: 100, qty: 1, imageUrl: '' }],
+    stores: { 'repeat-store': { name: 'Store' } },
+    baseDeliveryCharge: 25,
+    freeDeliveryMinOrder: 299,
+    handlingFee: 10,
+    appliedDiscount: 0,
+    firstOrderFeeOfferEligible: false,
+  });
+  assert.equal(summary.deliveryCharge, 25);
+  assert.equal(summary.handlingFee, 10);
+  assert.equal(summary.isFirstOrderFreeDelivery, false);
+  assert.equal(summary.isFirstOrderFreeHandling, false);
+});
