@@ -18,21 +18,34 @@ function updateRoutes() {
   return block;
 }
 
-test("Store update manifest exposes only the Cloudflare download URL", () => {
+test("Store update manifest resolves the latest production release asset and exposes only the Worker URL", () => {
   const routes = updateRoutes();
-  assert.ok(routes.includes("releases/latest/download/update.json"));
-  assert.ok(routes.includes('manifest.downloadUrl = url.origin + "/api/app-updates/store/download"'));
+  assert.ok(routes.includes("api.github.com/repos/loanwisurau16-dot/Chutki-store-cloud/releases/latest"));
+  assert.ok(routes.includes('asset?.name === "update.json"'));
+  assert.ok(routes.includes('asset?.state === "uploaded"'));
+  assert.ok(routes.includes('Accept: "application/octet-stream"'));
+  assert.ok(routes.includes("store-v([0-9]+)"));
+  assert.ok(routes.includes("release?.draft !== false"));
+  assert.ok(routes.includes("release?.prerelease !== false"));
+  assert.ok(routes.includes("Number(manifest.versionCode) !== releaseVersion"));
   assert.ok(routes.includes('manifest?.packageName !== "com.chutki.store"'));
-  assert.ok(routes.includes('manifest.versionCode'));
+  assert.ok(routes.includes('manifest?.apkSha256 || ""'));
+  assert.ok(routes.includes('manifest.downloadUrl = url.origin + "/api/app-updates/store/download"'));
+  assert.ok(routes.includes('"Cache-Control", "no-store"'));
+  assert.ok(!routes.includes("releases/latest/download/update.json"));
 });
 
-test("Store APK is streamed through the Worker without a GitHub redirect", () => {
+test("Store APK streams the exact uploaded release asset through the Worker", () => {
   const routes = updateRoutes();
-  assert.ok(routes.includes("releases/latest/download/Chutki-Store.apk"));
+  assert.ok(routes.includes('asset?.name === "Chutki-Store.apk"'));
+  assert.ok(routes.includes('asset?.state === "uploaded"'));
+  assert.ok(routes.includes("Number(asset.size) >= 1024 * 1024"));
   assert.ok(routes.includes("new Response(upstream.body"), "APK must be streamed, not buffered into Worker memory");
   assert.ok(routes.includes('"Content-Disposition":'));
   assert.ok(routes.includes('filename="Chutki-Store.apk"'));
   assert.ok(routes.includes("application/vnd.android.package-archive"));
+  assert.ok(routes.includes("String(apkAsset.size)"));
+  assert.ok(!routes.includes("releases/latest/download/Chutki-Store.apk"));
   assert.ok(!routes.includes("Location"), "Worker must not redirect the device to GitHub");
 });
 
