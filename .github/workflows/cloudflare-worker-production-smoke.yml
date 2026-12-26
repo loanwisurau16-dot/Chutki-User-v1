@@ -49,6 +49,8 @@ jobs:
         run: node --test cloudflare-worker/tests/customer-app-update-proxy.test.mjs
       - name: Rider COD depositable balance summary regression tests
         run: node --test cloudflare-worker/tests/rider-cod-depositable-balance-summary.test.mjs
+      - name: Referral disposable-email and first-delivery reward regression tests
+        run: node --test cloudflare-worker/tests/referral-abuse.test.mjs cloudflare-worker/tests/referral-reward-lifecycle.test.mjs
 
       - name: Check production Worker and D1 health
         shell: bash
