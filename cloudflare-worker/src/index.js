@@ -1,5 +1,5 @@
 import { generatePaytmSignature, verifyPaytmSignature, verifyPaytmCallback } from "./paytm-checksum.mjs";
-import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise } from "./checkout-math.mjs";
+import { aggregateCheckoutQuantities, buildStoreOrderTotals, calculateStoreDiscountPaise, resolveFirstOrderFeeOffer } from "./checkout-math.mjs";
 import { chooseRiderCandidate, isWithinStorePickupGeofence } from "./rider-dispatch.mjs";
 import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-crypto.mjs";
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
@@ -4109,14 +4109,21 @@ export default {
             totalStoreDiscountPaise += group.storeDiscount;
           }
           actionStage = "checkout:load-settings";
-          const [settingRows, publicSettings, deliveryAreaRows]=await Promise.all([
+          const [settingRows, publicSettings, deliveryAreaRows, firstExistingOrder]=await Promise.all([
             env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
             getPublicSettings(),
-            env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 200").all()
+            env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path='admin/serviceAreaConfig' OR path GLOB 'admin/serviceAreas/*' ORDER BY path LIMIT 200").all(),
+            env.DB.prepare("SELECT id FROM orders WHERE customer_id=? AND LOWER(status) NOT IN ('cancelled','rejected') LIMIT 1").bind(uid).first()
           ]);
           const settings={};
           for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           Object.assign(settings, publicSettings);
+          const firstOrderFeeOffer = resolveFirstOrderFeeOffer({
+            isFirstOrder: !firstExistingOrder,
+            offerEnabled: settings.firstOrderFeeOfferEnabled,
+            freeDeliveryEnabled: settings.firstOrderFreeDeliveryEnabled,
+            freeHandlingEnabled: settings.firstOrderFreeHandlingEnabled
+          });
           const deliveryPricingConfig = { zones: [], restrictOrdersToSelectedAreas: false };
           for (const row of deliveryAreaRows.results || []) {
             try {
@@ -4144,8 +4151,8 @@ export default {
           if (!deliveryPricing.available) {
             return response({success:false,code:deliveryPricing.code,message:deliveryPricing.message},403);
           }
-          const deliveryFee = deliveryPricing.deliveryFeePaise;
-          const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
+          const deliveryFee = firstOrderFeeOffer.waiveDelivery ? 0 : deliveryPricing.deliveryFeePaise;
+          const handlingFee = firstOrderFeeOffer.waiveHandling ? 0 : Math.round(Number(settings.handlingFee||0)*100);
           const tip=Math.round(Number(body.riderTip||0)*100);
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
           const submittedCoupon=String(body.couponCode||"").trim().toUpperCase();
