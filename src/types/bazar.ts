@@ -61,6 +61,7 @@ export interface CustomerProfile {
   email?: string;
   phone?: string;
   address?: string;
+  firstOrderFeeOfferEligible?: boolean;
   lat?: number | null;
   lng?: number | null;
   locationLink?: string;
@@ -259,6 +260,9 @@ export interface AdminSettings {
   deliveryCharge?: number;
   freeDeliveryAbove?: number;
   handlingFee?: number;
+  firstOrderFeeOfferEnabled?: boolean;
+  firstOrderFreeDeliveryEnabled?: boolean;
+  firstOrderFreeHandlingEnabled?: boolean;
   allowChutkiPlus?: boolean;
   plusPlanPrice?: number;
   plusValidityDays?: number;
