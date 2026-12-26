@@ -678,3 +678,44 @@ jobs:
             }
           '
           echo "Deployed Admin fleet and Rider duty routes reject unauthenticated requests."
+      - name: Verify referral risk queue and review actions require Admin authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 20 \
+            --output referral-risk-auth.json \
+            --write-out "%{http_code}" \
+            "$API_BASE_URL/api/admin/referral-risk")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated referral risk queue to return 401, got $status"
+            cat referral-risk-auth.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./referral-risk-auth.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected referral risk queue authentication response:", result);
+              process.exit(1);
+            }
+          '
+
+          status="$(curl --silent --show-error --max-time 20 \
+            --output referral-risk-review-auth.json \
+            --write-out "%{http_code}" \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data '{"signalId":"smoke-probe","decision":"approve","note":"unauthenticated smoke probe"}' \
+            "$API_BASE_URL/api/admin/referral-risk/review")"
+          if [[ "$status" != "401" ]]; then
+            echo "Expected unauthenticated referral review action to return 401, got $status"
+            cat referral-risk-review-auth.json
+            exit 1
+          fi
+          node -e '
+            const result = require("./referral-risk-review-auth.json");
+            if (result.success !== false || result.message !== "Unauthorized") {
+              console.error("Unexpected referral risk review authentication response:", result);
+              process.exit(1);
+            }
+          '
+          echo "Referral risk queue and review actions are protected by Admin JWT."
