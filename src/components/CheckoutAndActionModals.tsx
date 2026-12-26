@@ -73,6 +73,10 @@ interface CheckoutModalProps {
   freeDeliveryMinOrder: number;
   deliveryPricingConfig?: DeliveryPricingConfig;
   handlingFee: number;
+  firstOrderFeeOfferEligible?: boolean;
+  firstOrderFeeOfferEnabled?: boolean;
+  firstOrderFreeDeliveryEnabled?: boolean;
+  firstOrderFreeHandlingEnabled?: boolean;
   isPlusActive: boolean;
   allowChutkiPlus?: boolean;
   plusPlanPrice: number;
@@ -135,6 +139,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   freeDeliveryMinOrder,
   deliveryPricingConfig,
   handlingFee,
+  firstOrderFeeOfferEligible = false,
+  firstOrderFeeOfferEnabled = true,
+  firstOrderFreeDeliveryEnabled = true,
+  firstOrderFreeHandlingEnabled = true,
   isPlusActive,
   allowChutkiPlus = true,
   plusPlanPrice,
@@ -388,6 +396,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     freeDeliveryMinOrder: quoteFreeDeliveryAbove,
     handlingFee,
     appliedDiscount,
+    firstOrderFeeOfferEligible: firstOrderFeeOfferEligible && firstOrderFeeOfferEnabled,
+    firstOrderFreeDeliveryEnabled,
+    firstOrderFreeHandlingEnabled,
     riderTip: effectiveTip,
     isPlusActive,
     paymentMode,
@@ -1575,7 +1586,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <td id="checkout-delivery-charge">
                   {summary.deliveryCharge === 0 ? (
                     <span className="summary-free-tag">
-                      {summary.isPlusFreeDelivery ? 'FREE (Chutki Plus)' : 'FREE'}
+                      {summary.isFirstOrderFreeDelivery ? 'FREE (First Order)' : summary.isPlusFreeDelivery ? 'FREE (Chutki Plus)' : 'FREE'}
                     </span>
                   ) : (
                     `₹${summary.deliveryCharge.toFixed(0)}`
@@ -1586,7 +1597,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <th scope="row">Handling Fee</th>
                 <td id="checkout-handling-fee">
                   {summary.handlingFee === 0 ? (
-                    <span className="summary-free-tag">FREE</span>
+                    <span className="summary-free-tag">{summary.isFirstOrderFreeHandling ? "FREE (First Order)" : "FREE"}</span>
                   ) : (
                     `₹${summary.handlingFee.toFixed(0)}`
                   )}
