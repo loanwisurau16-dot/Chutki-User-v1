@@ -51,3 +51,15 @@ test("Customer Android updater uses the public Worker manifest and strict downlo
   assert.ok(workflow.includes('"/api/app-updates/customer/download".equals(downloadUri.getPath())'));
   assert.ok(!workflow.includes('String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";'));
 });
+
+
+test("Customer native updater trusts the Cloudflare APK stream host", () => {
+  assert.ok(
+    workflow.includes('"chutki-api.nurhussainpramanik15.workers.dev".equalsIgnoreCase(finalHost)'),
+    "Native updater must allow the Worker host because it streams the APK without redirecting to GitHub"
+  );
+  assert.ok(
+    workflow.includes('APK download redirected to an untrusted host'),
+    "Native updater must retain rejection for unexpected download hosts"
+  );
+});
