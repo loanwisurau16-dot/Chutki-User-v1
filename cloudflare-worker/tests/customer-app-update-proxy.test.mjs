@@ -40,3 +40,21 @@ test("Customer Android updater uses the public Worker manifest and strict downlo
   assert.ok(workflow.includes('"/api/app-updates/customer/download".equals(downloadUri.getPath())'));
   assert.ok(!workflow.includes('String manifestUrl = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/latest/download/update.json";'));
 });
+
+
+test("Customer release-tag validation accepts the published numeric production tag", () => {
+  const match = routes.match(/!\/(\^customer-v\\d\+\$)\/\.test/);
+  assert.ok(match, "Customer production release tag must use a numeric version pattern");
+  const releaseTagPattern = new RegExp(match[1]);
+  assert.equal(releaseTagPattern.test("customer-v636"), true, "The latest published Customer release must pass validation");
+  assert.equal(releaseTagPattern.test("customer-v634"), true, "Previously published numeric Customer releases must pass validation");
+  assert.equal(releaseTagPattern.test("customer-vbeta"), false, "Non-numeric release tags must be rejected");
+  assert.equal(releaseTagPattern.test("rider-v636"), false, "Other app release tags must be rejected");
+});
+
+test("Customer APK proxy parses numeric content lengths", () => {
+  assert.ok(
+    routes.includes('if (contentLength && /^\\d+$/.test(contentLength) && Number(contentLength) > 0)'),
+    "Content-Length validation must recognize decimal digit strings"
+  );
+});
