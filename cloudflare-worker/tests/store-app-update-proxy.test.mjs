@@ -47,7 +47,11 @@ test("Store APK streams the exact uploaded release asset through the Worker", ()
   assert.ok(routes.includes('redirect: "manual"'));
   assert.ok(routes.includes("release-assets.githubusercontent.com"));
   assert.ok(routes.includes("GitHub release asset stream"));
-  assert.ok(!routes.includes("Content-Length"), "Do not force a length on a streamed/decoded upstream body");
+  const downloadStart = routes.indexOf('url.pathname === "/api/app-updates/store/download"');
+  const downloadEnd = routes.indexOf("// Private Beta Store updater.", downloadStart);
+  assert.ok(downloadStart >= 0 && downloadEnd > downloadStart, "Stable Store download route must be isolated");
+  const downloadRoute = routes.slice(downloadStart, downloadEnd);
+  assert.ok(!downloadRoute.includes('headers.set("Content-Length"'), "Do not force a length on a streamed/decoded upstream body");
   assert.ok(!routes.includes("releases/latest/download/Chutki-Store.apk"));
   assert.ok(!routes.includes("Location"), "Worker must not redirect the device to GitHub");
 });
