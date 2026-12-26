@@ -43,6 +43,8 @@ jobs:
         run: node --test cloudflare-worker/tests/store-order-rejection-idempotency.test.mjs
       - name: Store in-app update proxy regression tests
         run: node --test cloudflare-worker/tests/store-app-update-proxy.test.mjs
+      - name: Rider in-app update proxy regression tests
+        run: node --test cloudflare-worker/tests/rider-app-updates.test.mjs
       - name: Customer in-app update proxy regression tests
         run: node --test cloudflare-worker/tests/customer-app-update-proxy.test.mjs
       - name: Rider COD depositable balance summary regression tests
