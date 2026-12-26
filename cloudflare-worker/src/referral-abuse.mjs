@@ -25,21 +25,19 @@ export const FALLBACK_DISPOSABLE_EMAIL_DOMAINS = new Set([
   "yopmail.com"
 ]);
 
-const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$/i;
+const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 export function normalizeEmailDomain(emailOrDomain) {
   const value = String(emailOrDomain || "").trim().toLowerCase();
   const at = value.lastIndexOf("@");
-  const domain = (at >= 0 ? value.slice(at + 1) : value)
-    .replace(/^\.+|\.+$/g, "")
-    .replace(/\.$/, "");
+  const domain = (at >= 0 ? value.slice(at + 1) : value).replace(/^\.+|\.+$/g, "");
   return DOMAIN_PATTERN.test(domain) ? domain : "";
 }
 
 export function parseDisposableEmailDomains(source) {
   const input = Array.isArray(source)
     ? source
-    : String(source || "").split(/[\\r\\n,;\\s]+/);
+    : String(source || "").split(/[\r\n,;\s]+/);
   const domains = new Set();
   for (const value of input) {
     const domain = normalizeEmailDomain(value);
@@ -52,18 +50,22 @@ export function parseDisposableEmailDomains(source) {
 export function isDisposableEmailDomain(emailOrDomain, domains) {
   const domain = normalizeEmailDomain(emailOrDomain);
   if (!domain || !(domains instanceof Set)) return false;
-  for (const blocked of domains) {
-    if (domain === blocked || domain.endsWith("." + blocked)) return true;
+  let candidate = domain;
+  while (candidate) {
+    if (domains.has(candidate)) return true;
+    const dot = candidate.indexOf(".");
+    if (dot < 0) break;
+    candidate = candidate.slice(dot + 1);
   }
   return false;
 }
 
 export function normalizeIndianPhone(value) {
-  let digits = String(value || "").replace(/\\D/g, "");
+  let digits = String(value || "").replace(/\D/g, "");
   if (digits.startsWith("0091")) digits = digits.slice(4);
   else if (digits.startsWith("91") && digits.length === 12) digits = digits.slice(2);
   else if (digits.startsWith("0") && digits.length === 11) digits = digits.slice(1);
-  return /^[6-9]\\d{9}$/.test(digits) ? digits : "";
+  return /^[6-9]\d{9}$/.test(digits) ? digits : "";
 }
 
 export function assessReferralRisk({
