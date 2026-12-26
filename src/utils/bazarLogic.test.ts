@@ -88,10 +88,25 @@ test('adult and sexual-wellness products are visible only on matching product se
   assert.equal(isSearchOnlyProduct(condom), true);
   assert.equal(isSearchOnlyProduct(milk), false);
   assert.equal(isSearchOnlyProductVisible(condom, ''), false);
+  assert.equal(isSearchOnlyProductVisible(condom, 'Con'), false);
+  assert.equal(isSearchOnlyProductVisible(condom, 'Condo'), false);
   assert.equal(isSearchOnlyProductVisible(condom, 'condom'), true);
+  assert.equal(isSearchOnlyProductVisible(condom, 'Condoms'), true);
   assert.equal(isSearchOnlyProductVisible(condom, 'Durex'), true);
+  assert.equal(isSearchOnlyProductVisible(condom, 'Dure'), false);
+  assert.equal(isSearchOnlyProductVisible(condom, 'sexual wellness'), true);
   assert.equal(isSearchOnlyProductVisible(condom, 'milk'), false);
   assert.equal(isSearchOnlyProductVisible(condom, 'Raju Mart'), false);
+
+  const pluralOnlyCondom: MenuItem = {
+    itemId: 'adult-2',
+    storeId: 's1',
+    name: 'Durex Extra Time Condoms',
+    category: 'ADULT',
+    price: 99,
+  };
+  assert.equal(isSearchOnlyProductVisible(pluralOnlyCondom, 'condom'), true);
+  assert.equal(isSearchOnlyProductVisible(pluralOnlyCondom, 'Con'), false);
   assert.equal(isSearchOnlyProductVisible(milk, ''), true);
   assert.equal(isSearchOnlyCategory({ id: 'ADULT', name: 'Adult Products', keywords: [] }), true);
   assert.equal(isSearchOnlyCategory({ id: 'DAIRY', name: 'Milk & Dairy', keywords: ['milk'] }), false);

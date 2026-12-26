@@ -402,13 +402,42 @@ export function isSearchOnlyProduct(
     SEARCH_ONLY_BRAND_PATTERN.test(productText);
 }
 
+function normalizeSearchOnlyProductToken(token: string): string {
+  const normalized = token.toLowerCase();
+  // Treat common English plurals as the same product keyword (condom/condoms),
+  // but do not truncate words such as "wellness".
+  if (
+    /^[a-z0-9]+$/.test(normalized) &&
+    normalized.length > 4 &&
+    normalized.endsWith('s') &&
+    !normalized.endsWith('ss')
+  ) {
+    return normalized.slice(0, -1);
+  }
+  return normalized;
+}
+
+function getSearchOnlyProductTokens(value: string): string[] {
+  return (String(value || '').toLowerCase().match(/[a-z0-9]+/g) || [])
+    .map(normalizeSearchOnlyProductToken);
+}
+
 export function isSearchOnlyProductVisible(
   item: Pick<MenuItem, 'name' | 'description' | 'searchKeywords' | 'category'>,
   query: string
 ): boolean {
   if (!isSearchOnlyProduct(item)) return true;
   const cleanQuery = String(query || '').trim();
-  return Boolean(cleanQuery && matchesKeywordSearch(item, '', cleanQuery));
+  if (!cleanQuery) return false;
+
+  // Adult items require complete product/brand tokens. Substring matching here
+  // made a generic partial query such as "Con" expose "Condoms".
+  const queryTokens = getSearchOnlyProductTokens(cleanQuery);
+  if (queryTokens.length === 0) return false;
+
+  const productText = `${item.name || ''} ${item.description || ''} ${item.searchKeywords || ''} ${item.category || ''}`;
+  const productTokens = new Set(getSearchOnlyProductTokens(productText));
+  return queryTokens.every((token) => productTokens.has(token));
 }
 
 export function isSearchOnlyCategory(
