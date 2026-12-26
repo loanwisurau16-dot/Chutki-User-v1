@@ -1927,7 +1927,7 @@ export default {
         let releaseLocation = latestRelease.headers.get("location");
         if (!releaseLocation && latestRelease.status === 200) {
           const html = await latestRelease.text();
-          const htmlTag = html.match(/\\/releases\\/tag\\/(customer-v[0-9]+)/);
+          const htmlTag = html.match(new RegExp("/releases/tag/(customer-v[0-9]+)"));
           if (htmlTag) {
             releaseLocation = "https://github.com/loanwisurau16-dot/Chutki-User-v1/releases/tag/" + htmlTag[1];
           }
@@ -1941,6 +1941,8 @@ export default {
           releaseUrl = null;
         }
         const tagMatch = releaseUrl
+          ? new RegExp("^/loanwisurau16-dot/Chutki-User-v1/releases/tag/(customer-v[0-9]+)$").exec(releaseUrl.pathname)
+          : null;
           ? /^\\/loanwisurau16-dot\\/Chutki-User-v1\\/releases\\/tag\\/(customer-v[0-9]+)$/.exec(releaseUrl.pathname)
           : null;
         if (!tagMatch) {
