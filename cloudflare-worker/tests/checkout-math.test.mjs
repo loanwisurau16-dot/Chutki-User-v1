@@ -98,3 +98,40 @@ test("calculates Store-wide discounts as a true percentage of paise subtotal", (
   assert.equal(calculateStoreDiscountPaise(0, 80, 0), 0);
   assert.throws(() => calculateStoreDiscountPaise(10000, 81, 0), /Invalid Store discount input/);
 });
+
+
+test("first-order fee offer waives both fees only for an eligible first order", async () => {
+  const { resolveFirstOrderFeeOffer } = await import("../src/checkout-math.mjs");
+  assert.deepEqual(resolveFirstOrderFeeOffer({ isFirstOrder: true }), {
+    applies: true,
+    waiveDelivery: true,
+    waiveHandling: true
+  });
+});
+
+test("first-order fee offer supports independent Admin switches", async () => {
+  const { resolveFirstOrderFeeOffer } = await import("../src/checkout-math.mjs");
+  assert.deepEqual(resolveFirstOrderFeeOffer({
+    isFirstOrder: true,
+    freeDeliveryEnabled: false,
+    freeHandlingEnabled: true
+  }), { applies: true, waiveDelivery: false, waiveHandling: true });
+  assert.deepEqual(resolveFirstOrderFeeOffer({
+    isFirstOrder: true,
+    freeDeliveryEnabled: true,
+    freeHandlingEnabled: false
+  }), { applies: true, waiveDelivery: true, waiveHandling: false });
+});
+
+test("first-order fee offer is disabled for repeat orders or when the master switch is off", async () => {
+  const { resolveFirstOrderFeeOffer } = await import("../src/checkout-math.mjs");
+  assert.deepEqual(resolveFirstOrderFeeOffer({ isFirstOrder: false }), {
+    applies: false,
+    waiveDelivery: false,
+    waiveHandling: false
+  });
+  assert.deepEqual(resolveFirstOrderFeeOffer({
+    isFirstOrder: true,
+    offerEnabled: false
+  }), { applies: false, waiveDelivery: false, waiveHandling: false });
+});
