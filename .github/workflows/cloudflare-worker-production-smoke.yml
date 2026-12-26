@@ -1,4 +1,4 @@
-# Store updater live check is intentionally run before other app APK proxy checks.
+# Store updater live check runs before the other app APK proxy checks; it verifies the exact release asset stream.
 name: Cloudflare Worker Production Smoke
 # Post-deploy live health, D1 connectivity and protected-route smoke for canonical Worker v192; verifies current Store production and Beta release manifests/APK streams.
 # Includes Admin full-ledger Store payout, checkout-group and protected-route checks.
