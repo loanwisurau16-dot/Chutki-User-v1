@@ -19,6 +19,9 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
   deliveryCharge: 25,
   freeDeliveryAbove: 299,
   handlingFee: 0,
+  firstOrderFeeOfferEnabled: true,
+  firstOrderFreeDeliveryEnabled: true,
+  firstOrderFreeHandlingEnabled: true,
   allowChutkiPlus: true,
   plusPlanPrice: 99,
   plusValidityDays: 30,
@@ -847,6 +850,8 @@ export interface CheckoutSummary {
   couponDiscount: number;
   netPayable: number;
   isPlusFreeDelivery: boolean;
+  isFirstOrderFreeDelivery: boolean;
+  isFirstOrderFreeHandling: boolean;
   cashbackEarned: number;
   freeDeliveryProgressPercent: number;
   freeDeliveryRemaining: number;
@@ -861,6 +866,9 @@ export function calculateCheckoutSummary(params: {
   appliedDiscount: number;
   riderTip?: number;
   isPlusActive?: boolean;
+  firstOrderFeeOfferEligible?: boolean;
+  firstOrderFreeDeliveryEnabled?: boolean;
+  firstOrderFreeHandlingEnabled?: boolean;
   paymentMode?: string;
   allowCashback?: boolean;
   cashbackPercent?: number;
@@ -869,11 +877,13 @@ export function calculateCheckoutSummary(params: {
   const subtotal = params.items.reduce((acc, curr) => acc + curr.price * curr.qty, 0);
   const storeDiscount = calculateStoreDiscounts(grouped, params.stores);
   const isPlusFreeDelivery = Boolean(params.isPlusActive);
+  const isFirstOrderFreeDelivery = params.firstOrderFeeOfferEligible === true && params.firstOrderFreeDeliveryEnabled !== false;
+  const isFirstOrderFreeHandling = params.firstOrderFeeOfferEligible === true && params.firstOrderFreeHandlingEnabled !== false;
   const deliveryCharge =
-    isPlusFreeDelivery || subtotal >= params.freeDeliveryMinOrder
+    isPlusFreeDelivery || isFirstOrderFreeDelivery || subtotal >= params.freeDeliveryMinOrder
       ? 0
       : params.baseDeliveryCharge;
-  const activeHandling = params.handlingFee > 0 ? params.handlingFee : 0;
+  const activeHandling = isFirstOrderFreeHandling ? 0 : params.handlingFee > 0 ? params.handlingFee : 0;
   const riderTip = Math.max(0, Math.round(Number(params.riderTip || 0)));
   const effectiveCouponDiscount = Math.min(
     Math.max(0, Number(params.appliedDiscount || 0)),
@@ -916,6 +926,8 @@ export function calculateCheckoutSummary(params: {
     couponDiscount: params.appliedDiscount,
     netPayable,
     isPlusFreeDelivery,
+    isFirstOrderFreeDelivery,
+    isFirstOrderFreeHandling,
     cashbackEarned,
     freeDeliveryProgressPercent,
     freeDeliveryRemaining,
