@@ -1943,8 +1943,6 @@ export default {
         const tagMatch = releaseUrl
           ? new RegExp("^/loanwisurau16-dot/Chutki-User-v1/releases/tag/(customer-v[0-9]+)$").exec(releaseUrl.pathname)
           : null;
-          ? /^\\/loanwisurau16-dot\\/Chutki-User-v1\\/releases\\/tag\\/(customer-v[0-9]+)$/.exec(releaseUrl.pathname)
-          : null;
         if (!tagMatch) {
           return response({
             success: false,
