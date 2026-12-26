@@ -42,7 +42,7 @@ test("Customer APK proxy follows only trusted GitHub release asset redirects", (
   assert.ok(routes.includes('filename="Chutki-Customer.apk"'));
   assert.ok(routes.includes('"application/vnd.android.package-archive"'));
   assert.ok(routes.includes('CUSTOMER_APK_PROXY_FAILED'));
-  assert.ok(!routes.includes("Location"), "Worker must not redirect the Customer app to GitHub");
+  assert.ok(!routes.includes('headers.set("Location"'), "Worker must stream the APK instead of returning a redirect");
 });
 
 test("Customer Android updater uses the public Worker manifest and strict download allow-list", () => {
