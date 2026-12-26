@@ -4173,7 +4173,7 @@ export default {
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
           const priorCheckout=await env.DB.prepare("SELECT id,payment_method,transaction_id,total_paise,cashback_paise FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=?").bind(uid,idempotencyKey).first();
           if(priorCheckout) {
-            if(priorCheckout.payment_method!==checkoutRequestPaymentMethod || Number(priorCheckout.total_paise)!==total || (mode==="UPI" && priorCheckout.transaction_id!==utr)) return response({success:false,message:"This checkout key was already used for a different order. Refresh checkout and retry."},409);
+            if(priorCheckout.payment_method!==checkoutRequestPaymentMethod || (mode==="UPI" && priorCheckout.transaction_id!==utr)) return response({success:false,message:"This checkout key was already used for a different order. Refresh checkout and retry."},409);
             const priorOrders=await env.DB.prepare("SELECT id,batch_group_id FROM orders WHERE checkout_request_id=? AND customer_id=? ORDER BY created_at ASC").bind(priorCheckout.id,uid).all();
             if(!priorOrders.results?.length) return response({success:false,message:"Previous checkout is still being reconciled. Contact support before retrying."},409);
             let priorMeta={};
@@ -4181,7 +4181,7 @@ export default {
               const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+priorOrders.results[0].id).first();
               priorMeta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
             } catch {}
-            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
+            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:Number(priorCheckout.total_paise),cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod",firstOrderFeeOfferApplied:priorMeta.firstOrderFeeOfferApplied===true,firstOrderFreeDeliveryApplied:priorMeta.firstOrderFreeDeliveryApplied===true,firstOrderFreeHandlingApplied:priorMeta.firstOrderFreeHandlingApplied===true,idempotentReplay:true});
           }
           const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount-totalStoreDiscountPaise)*Math.max(0,Number(settings.cashbackPercent??5))/100);
           const expected=Number(body.expectedTotalPaise);
@@ -4252,6 +4252,15 @@ export default {
           actionStage = "checkout:build-order-batch";
           const statements=[];
           const checkoutRequestId=crypto.randomUUID();
+          const firstOrderFeeClaimPath = "customer_first_order_fee_claims/" + uid;
+          if (firstOrderFeeOffer.applies) {
+            statements.push(env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+              .bind(firstOrderFeeClaimPath,JSON.stringify({checkoutRequestId,groupId,deliveryFeeWaived:firstOrderFeeOffer.waiveDelivery,handlingFeeWaived:firstOrderFeeOffer.waiveHandling,claimedAt:nowIso}),uid,nowIso,nowIso));
+            // A concurrent second checkout cannot reuse this customer's one-time offer.
+            // The deliberate invalid payment insert rolls back its complete D1 batch if another request won.
+            statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'FIRST_ORDER_FEE_CLAIM_GUARD',NULL,NULL,NULL WHERE NOT EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.checkoutRequestId')=?)")
+              .bind(firstOrderFeeClaimPath,checkoutRequestId));
+          }
           // Persist verified checkout contact details for the customer's next order.
           const checkoutProfile = {...savedProfile,address,phone,lat:deliveryLatitude,lng:deliveryLongitude};
           statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(checkoutProfile),uid,nowIso,nowIso));
@@ -4275,7 +4284,7 @@ export default {
             statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
               .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,(mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY")?"pending_verification":mode==="WALLET"?"verified":"cod",mode,deliveryLatitude,deliveryLongitude,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount+order.storeDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
-            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),lat:deliveryLatitude,lng:deliveryLongitude,deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,deliveryPricing:{zoneId:deliveryPricing.zoneId,zoneName:deliveryPricing.zoneName,areaCode:deliveryPricing.areaCode,feeSource:deliveryPricing.feeSource,matchedBy:deliveryPricing.matchedBy,baseDeliveryFeePaise:deliveryPricing.baseDeliveryFeePaise,freeDeliveryThresholdPaise:deliveryPricing.freeDeliveryThresholdPaise},createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),lat:deliveryLatitude,lng:deliveryLongitude,deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,firstOrderFeeOfferApplied:firstOrderFeeOffer.applies,firstOrderFreeDeliveryApplied:firstOrderFeeOffer.waiveDelivery,firstOrderFreeHandlingApplied:firstOrderFeeOffer.waiveHandling,couponDiscountPaise:order.couponDiscount,storeDiscountPaise:order.storeDiscount,deliveryPricing:{zoneId:deliveryPricing.zoneId,zoneName:deliveryPricing.zoneName,areaCode:deliveryPricing.areaCode,feeSource:deliveryPricing.feeSource,matchedBy:deliveryPricing.matchedBy,baseDeliveryFeePaise:deliveryPricing.baseDeliveryFeePaise,freeDeliveryThresholdPaise:deliveryPricing.freeDeliveryThresholdPaise},createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
           }
           if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
@@ -4302,7 +4311,7 @@ export default {
             profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
             await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
           }
-          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,storeDiscountPaise:totalStoreDiscountPaise,cashbackPaise:["UPI","PAYTM","FAMGATEWAY"].includes(mode)?0:cashback,groupId,deliveryOtp,firstOrderFeeOfferApplied:firstOrderFeeOffer.applies,firstOrderFreeDeliveryApplied:firstOrderFeeOffer.waiveDelivery,firstOrderFreeHandlingApplied:firstOrderFeeOffer.waiveHandling,paymentStatus:mode==="UPI"||mode==="PAYTM"||mode==="FAMGATEWAY"?"pending_verification":mode==="WALLET"?"verified":"cod"});
         }
 
         if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
