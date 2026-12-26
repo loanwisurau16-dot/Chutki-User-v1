@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import type { AdminSettings, CustomerProfile, FeedbackItem } from '../types/bazar';
 import type { PushPermissionState } from '../hooks/usePushNotifications';
 import { PWAInstallButton } from './PWAControls';
-import { checkAccount30DayAutoDeleteStatus } from '../utils/dataRetention';
 
 interface ProfileTabProps {
   profile: CustomerProfile;
@@ -56,13 +55,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onOpenNotificationInbox,
   onSendPasswordReset,
   onLogout,
-  onScheduleAccountDelete,
-  onCancelAccountDelete,
 }) => {
   const [name, setName] = useState(profile.name || '');
   const [phone, setPhone] = useState(profile.phone || '');
   const [address, setAddress] = useState(profile.address || '');
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   useEffect(() => {
     setName(profile.name || '');
@@ -494,127 +490,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           <i className="fa-solid fa-key" aria-hidden="true" /> Send Password Reset Code
         </button>
       </section>
-
-      {/* Account deletion request and 30-day cancellation window */}
-      {(() => {
-        const deleteStatus = checkAccount30DayAutoDeleteStatus(profile);
-        return (
-          <section
-            className="security-shield-card"
-            style={{ borderColor: deleteStatus.isScheduled ? '#f59e0b' : 'var(--border)' }}
-            aria-label="Account deletion request"
-            data-testid="data-retention-card"
-          >
-            <div className="security-shield-head">
-              <strong>
-                <i className="fa-solid fa-user-shield" aria-hidden="true" style={{ color: 'var(--brand-green)' }} />{' '}
-                Account & Data Deletion
-              </strong>
-              <span
-                className="security-shield-badge"
-                style={{
-                  background: deleteStatus.isScheduled ? '#fef3c7' : 'var(--brand-green-light)',
-                  color: deleteStatus.isScheduled ? '#b45309' : 'var(--brand-green)',
-                }}
-              >
-                {deleteStatus.isScheduled ? 'REQUEST SUBMITTED' : 'AVAILABLE'}
-              </span>
-            </div>
-
-            <ul className="security-shield-rules">
-              <li>
-                <strong>How deletion works:</strong> Your request is saved to your account with a 30-day cancellation window. Automatic account erasure is not enabled yet; support must verify and complete the request.
-              </li>
-              <li>
-                <strong>Records:</strong> Some order, transaction, dispute, or security records may need to be retained. This request does not promise that every record will be immediately erased.
-              </li>
-            </ul>
-
-            {deleteStatus.isScheduled ? (
-              <div
-                style={{
-                  background: '#fffbeb',
-                  border: '1px solid #fde68a',
-                  borderRadius: '12px',
-                  padding: '10px 12px',
-                  margin: '10px 0',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontWeight: 800, fontSize: '0.82rem' }}>
-                  <span>⏳</span>
-                  <span>Deletion Request Recorded</span>
-                </div>
-                <p style={{ fontSize: '0.76rem', color: '#78350f', margin: '4px 0 8px' }}>
-                  {deleteStatus.isExpired
-                    ? 'The 30-day cancellation window has elapsed. Your account has not been automatically erased. Contact support to verify and complete deletion.'
-                    : <>You can cancel this request for <strong>{deleteStatus.daysRemaining} more days</strong> (through {deleteStatus.scheduledPurgeDateStr}). Support must still verify and complete account erasure.</>}
-                </p>
-                {onCancelAccountDelete && !deleteStatus.isExpired && (
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    style={{ width: '100%', borderColor: 'var(--brand-green)', color: 'var(--brand-green)' }}
-                    onClick={onCancelAccountDelete}
-                  >
-                    <i className="fa-solid fa-rotate-left" /> Cancel Deletion Request
-                  </button>
-                )}
-              </div>
-            ) : showDeleteConfirm ? (
-              <div
-                style={{
-                  background: '#fef2f2',
-                  border: '1px solid #fecaca',
-                  borderRadius: '12px',
-                  padding: '10px 12px',
-                  margin: '10px 0',
-                }}
-              >
-                <div style={{ color: 'var(--danger)', fontWeight: 800, fontSize: '0.82rem', marginBottom: '4px' }}>
-                  ⚠️ Submit account deletion request?
-                </div>
-                <p style={{ fontSize: '0.75rem', color: '#991b1b', marginBottom: '8px' }}>
-                  This records your request and starts a 30-day cancellation window. It does not automatically erase your account after 30 days. Support must verify and complete the request.
-                </p>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    style={{ flex: 1, background: 'var(--danger)', borderColor: 'var(--danger)' }}
-                    onClick={() => {
-                      setShowDeleteConfirm(false);
-                      onScheduleAccountDelete?.();
-                    }}
-                  >
-                    Submit Request
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    style={{ flex: 1 }}
-                    onClick={() => setShowDeleteConfirm(false)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            {!deleteStatus.isScheduled && !showDeleteConfirm && onScheduleAccountDelete && (
-              <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  style={{ flex: 1, minWidth: '140px', color: '#b91c1c', borderColor: '#fca5a5' }}
-                  onClick={() => setShowDeleteConfirm(true)}
-                >
-                  <i className="fa-solid fa-user-xmark" /> Request Account Deletion
-                </button>
-              </div>
-            )}
-          </section>
-        );
-      })()}
 
       <button
         type="button"
