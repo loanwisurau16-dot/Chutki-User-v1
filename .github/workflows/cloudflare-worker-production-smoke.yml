@@ -1,6 +1,6 @@
 # Rider and Store updater live checks verify the exact published release APK streams after Worker deployment.
 name: Cloudflare Worker Production Smoke
-# Post-deploy live health, D1 connectivity and protected-route smoke; verifies Rider, Store production and Beta release manifests/APK streams.
+# Post-deploy live health, D1 connectivity and protected-route smoke; verifies Rider, Store, referral anti-abuse and protected Admin routes.
 # Includes Admin full-ledger Store payout, checkout-group and protected-route checks.
 
 on:
